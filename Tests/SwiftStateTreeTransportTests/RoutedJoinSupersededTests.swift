@@ -613,6 +613,219 @@ struct RoutedJoinSupersededAtFlipTests {
         #expect(events == supersededAnswer, "\(events)")
         await adapter.setJoinFlipHeldForTesting(false)
     }
+
+    /// #1069 §6: admitted in turn, its flip held; the host then removes the player's entry on
+    /// the keeper alone. The retire takes the owed router answer and sends the router's prebuilt
+    /// JOIN_DENIED with the 4018 close as one writer element; the router's flip answer
+    /// (`.removedByHost`) sends nothing. One answer, one close.
+    @Test("A flip-stage retire: JOIN_DENIED is the session's last frame, before the 4018 close (#1069)")
+    func flipStageRetireOrder() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == [
+            "error:\(ErrorCode.joinDenied.rawValue):Join ended: the host removed the player from the land",
+            "close:\(SessionClose.Code.removedByHost)",
+        ], "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 1)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// #1069 §6: admitted, the join answer's decision held before its step: the retire takes
+    /// the router's answer (JOIN_DENIED with 4018), and the decision then lands in the retired
+    /// cell: no second answer, no second close, one OnLeave.
+    @Test("A retire before the join answer's decision: JOIN_DENIED and 4018 once; the decision adds nothing (#1069)")
+    func retireBeforeTheDecision() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let decision = TestGate()
+        defer { decision.open() }
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await decision.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await decision.waitForArrivals(1) else { Issue.record("the join answer's decision never came"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
+        decision.open()
+        #expect(await routedEnded.waitForArrivals(1), "the routed join's handler didn't return")
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
+        #expect(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        await adapter.waitForOutboundIdleForTesting()
+        await h.container.keeper.waitForInFlightWorkForTesting()
+        let events = await connection.events
+        #expect(events == [
+            "error:\(ErrorCode.joinDenied.rawValue):Join ended: the host removed the player from the land",
+            "close:\(SessionClose.Code.removedByHost)",
+        ], "\(events)")
+        #expect(await h.container.keeper.playerCount() == 0)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// #1069 MF1: ownership exactly once, delivery best-effort. The writer refuses the retire's
+    /// element (here: finished), so the 4018 close goes out detached, without the JOIN_DENIED;
+    /// the router's later answer finds the answer taken and sends nothing.
+    @Test("A flip-stage retire the writer refuses: one detached 4018, no JOIN_DENIED, nothing from the router (#1069)")
+    func flipStageRetireWriterRefused() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        _ = await adapter.outboundWriter.finish(timeout: .seconds(1))
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
+        await h.transport.flushSessionQueues()
+        let events = await connection.events
+        #expect(events == ["close:\(SessionClose.Code.removedByHost)"], "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 1)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// #1069, the router's side: a retire's `.removedByHost` closes the session, so the router
+    /// marks it refused when it answers the flip. A frame that arrives before the transport
+    /// reports the 4018 close is dropped, never counted: with the budget at 0 a counted refusal
+    /// would close with 1008 ahead of the queued denial.
+    @Test("A frame after a flip-stage retire, before its close is reported: dropped, no 1008 (#1069)")
+    func frameAfterARetireBeforeItsCloseIsDropped() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate(), disconnect = TestGate()
+        admitted.open()
+        defer { disconnect.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
+        // Before the transport's report of the close reaches the router.
+        let frame = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-again", landType: "routed-supersede", landInstanceId: "one",
+            playerID: "p1", deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
+        let droppedBefore = await h.router.framesDroppedAfterRefusalForTesting
+        await h.router.onMessage(frame, from: session)
+        // Dropped as a refused session's frame (`refusedSessions`, set because `.removedByHost`
+        // closes the session), not handled in the handshake the attempt's end returned it to.
+        #expect(await h.router.framesDroppedAfterRefusalForTesting == droppedBefore + 1, "the frame wasn't dropped as a refused session's")
+        #expect(await h.router.refusedHandshakeFramesForTesting(session) == 0, "the frame was counted as a refusal")
+        disconnect.open()
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events.filter { $0.hasPrefix("close:") } == ["close:\(SessionClose.Code.removedByHost)"], "\(events)")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// #1069, a takeover's worst exit: the kick removes the old session's entry (a
+    /// `takenOver` notice, which retires nothing), then the newer join's connection goes before
+    /// its admission. The old session must still end: the takeover's retirement at the kick
+    /// ends it with 4017, whatever becomes of the newer join.
+    @Test("A takeover whose joining connection goes after the kick, before its admission: the old session still ends with 4017 (#1069)")
+    func takeoverJoinerGoneBeforeAdmissionStillEndsTheOldSession() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        let (old, oldConnection, oldGate) = await h.connect()
+        oldGate.open()
+        let oldEnded = TestGate()
+        defer { oldEnded.open() }
+        let oldJoin = try h.startRoutedJoin(old, ended: oldEnded)
+        defer { oldJoin.cancel() }
+        #expect(await oldEnded.waitForArrivals(1), "the old join's handler didn't return")
+        #expect(await withinHangBound { await oldConnection.waitFor { $0.contains("joinResponse") } }, "control: the old join wasn't answered")
+        // The newer join of p1 parks in its OnJoin resolvers: intake ran, so the kick did.
+        let (new, _, newGate) = await h.connect()
+        defer { newGate.open() }
+        let newEnded = TestGate()
+        defer { newEnded.open() }
+        let newJoin = try h.startRoutedJoin(new, ended: newEnded)
+        defer { newJoin.cancel() }
+        guard await newGate.waitForArrivals(1) else {
+            Issue.record("the newer join's OnJoin resolver never ran")
+            return
+        }
+        await h.transport.handleDisconnection(sessionID: new)
+        newGate.open()
+        let closed = await withinHangBound { await oldConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the old session was never closed"); return }
+        let oldEvents = await oldConnection.events
+        #expect(oldEvents.last == "close:\(SessionClose.Code.superseded)", "\(oldEvents)")
+        #expect(await adapter.isJoined(sessionID: old) == false, "the old session is still bound")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// #1069 §6: flipped, then the host removes the player's entry: the router answered the
+    /// join's success already, so the retire closes the session only, behind its frames.
+    @Test("A retire after the flip: the join's frames, then the 4018 close, no JOIN_DENIED (#1069)")
+    func retireAfterTheFlipClosesOnly() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        #expect(await routedEnded.waitForArrivals(1), "the routed join's handler didn't return")
+        #expect(await withinHangBound { await connection.waitFor { $0.contains("joinResponse") } }, "the join wasn't answered")
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        let events = await connection.events
+        #expect(events.first == "joinResponse", "\(events)")
+        #expect(events.last == "close:\(SessionClose.Code.removedByHost)", "\(events)")
+        #expect(!events.contains { $0.hasPrefix("error:") }, "a JOIN_DENIED after the flip's success: \(events)")
+        #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
+    }
 }
 
 // DEBUG only from here: these rows drive the adapter's test seams (commit seams, the writer-input
@@ -1663,3 +1876,121 @@ extension RoutedJoinSupersededAtFlipTests {
     }
 }
 #endif
+
+/// #1069 r1: Codex's probes P1, P2 and P4 on #1623, as rows.
+extension RoutedJoinSupersededAtFlipTests {
+    /// P1 (H1): an overflow-refused join's owed leave, held at the keeper's `.leave` after the
+    /// adapter marked it; the teardown, then the release. The decided answer stands: the
+    /// overflow's error and close 1000, no 4018.
+    @Test("A decided overflow's owed leave across the teardown: the overflow's answer and 1000, no 4018 (#1069 r1)")
+    func decidedAnswerOwedLeaveAcrossTheTeardown() async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let leaving = TestGate()
+        defer { leaving.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound), "the owed leave never reached the keeper")
+        await adapter.endSessionTicketsForTeardown()
+        leaving.open()
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the session wasn't closed: \(await connection.events)"); return }
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"], "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// P2 (S1): a host's removal pending when the teardown latches, before the join answer's
+    /// decision: the teardown owns the session's end, so the decision answers landClosed and
+    /// nothing closes it with 4018.
+    @Test("A host's removal pending at the teardown: the teardown's answer, no 4018 (#1069 r1)")
+    func pendingRemovalAtTheTeardown() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let decision = TestGate()
+        defer { decision.open() }
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await decision.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await decision.waitForArrivals(1) else { Issue.record("the join answer's decision never came"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        let parked = adapter.holdEntryNoticesForTesting()
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        await adapter.releaseThenTeardownForRetireTests(parked)
+        decision.open()
+        #expect(await routedEnded.waitForArrivals(1), "the routed join's handler didn't return")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        #expect(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(!events.contains("close:\(SessionClose.Code.removedByHost)"), "\(events)")
+        #expect(!events.contains { $0.contains("the host removed the player") }, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// P4 (Q3): a newer admission supersedes the old session while the old session's removal is
+    /// released into the mailbox from inside the admission (`setBeforeAdmissionAdvanceForTesting`).
+    /// The supersede unbinds before its first core query, so the removal's retire finds nothing:
+    /// one JOIN_DENIED and one 4017, one close element.
+    @Test("A supersede raced by its session's pending removal: one denial, one 4017, one close (#1069 r1)")
+    func supersedeRacedByAPendingRemoval() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        let held = adapter.holdEntryNoticesForTesting()
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        await adapter.trackDetachedClosesForTesting()
+        await adapter.setBeforeAdmissionAdvanceForTesting { _ in held.release() }
+        let (newer, _, newerGate) = await h.connect()
+        newerGate.open()
+        let newerEnded = TestGate()
+        newerEnded.open()
+        let newerJoin = try h.startRoutedJoin(newer, ended: newerEnded)
+        defer { newerJoin.cancel() }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the old session wasn't closed: \(await connection.events)"); return }
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        #expect(await adapter.queuedClosesForTesting().filter { $0.sessionID == session }.count == 1, "two closes were queued for the old session")
+    }
+}
+
+private extension TransportAdapter {
+    /// Releases the parked notices into the mailbox, then latches the teardown, in one segment:
+    /// the removal is stepped after the latch.
+    func releaseThenTeardownForRetireTests(_ parked: EntryNoticeHold) {
+        parked.release()
+        endSessionTicketsForTeardown()
+    }
+}

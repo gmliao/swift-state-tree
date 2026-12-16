@@ -447,8 +447,11 @@ extension KeeperModel {
             holdsPlace = true
         case let .takeOver(clientID, sessionID, generation):
             behavior.logger.info("Duplicate playerID login detected: \(player.rawValue), taking over from client: \(clientID.rawValue)")
+            // The kick's notice is a takeover's (#1069) only when the kick's retirement will end
+            // the old session (`retireKickedSessionBody` acts only with an attached in-turn
+            // transport); otherwise it is a plain removal, which an adapter retires with 4018.
             let request = frame.withSideAndOutputs { side, outputs in
-                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
+                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation, byTakeover: side.storedSyncsInTurn)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
             // #1414: the takeover's leave is begun and filed for the `.join` step to drive.

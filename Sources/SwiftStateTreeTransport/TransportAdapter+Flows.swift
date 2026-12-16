@@ -300,6 +300,7 @@ extension AdapterFlowBehavior {
                 let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
                                      memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
                 guard let clientID = item.clientID else { return none }
+                await holds.at(.disconnectBeforeDetach)
                 return await worker.interimAct { access in
                     access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
                 } ?? none

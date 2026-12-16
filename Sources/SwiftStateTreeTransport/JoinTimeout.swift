@@ -256,6 +256,12 @@ final class JoinAttemptEnd: @unchecked Sendable {
     var supersededAnswer: Data? { lock.withLock { superseded } }
     func setSupersededAnswer(_ data: Data?) { lock.withLock { superseded = data } }
 
+    /// The same for a retire (#1069): the host removed the player's keeper entry after the
+    /// admission, and the adapter closes the session with 4018. Prebuilt at the same point.
+    private var removed: Data?
+    var removedAnswer: Data? { lock.withLock { removed } }
+    func setRemovedAnswer(_ data: Data?) { lock.withLock { removed = data } }
+
     /// The key of the attempt's join start item (#1295), set once by `admitJoin` in the segment
     /// that submits the start's begin (#546 B3-2b): the budget's expiry ends that item, and no
     /// other start queued under the same session ID.

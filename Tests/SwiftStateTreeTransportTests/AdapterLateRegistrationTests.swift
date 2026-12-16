@@ -353,9 +353,11 @@ struct AdapterEntryNoticeSinkTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
 
     /// MF2: a repeat registration of a bound session, refused after the transport's answer,
-    /// undoes only a mapping it inserted: the earlier, committed one stays.
-    @Test("A refused repeat registration keeps the committed transport mapping")
-    func refusedReregistrationPreservesCommittedTransportMapping() async throws {
+    /// undoes only a mapping it inserted. Since #1069 the keeper-only leave that refused it
+    /// also retires the session it repeats (4018), so the committed mapping goes with the
+    /// retire's close, and the repeat is refused as an ended session's.
+    @Test("A repeat registration held across a keeper-only leave of its session's entry is refused as ended: the retire closed the session (#1069)")
+    func repeatRegistrationAcrossAKeeperOnlyLeaveIsRefusedAsEnded() async throws {
         let f = await LateRegistrationFixture()
         await f.connect(s1)
         try await f.keeperJoin(s1, c1, as: player)
@@ -368,13 +370,28 @@ struct AdapterEntryNoticeSinkTests {
             await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
         }
         #expect(await gate.waitForArrivals(1))
-        // The player's entry moves on (a keeper leave): the repeat's bind refuses.
+        // The player's entry moves on (a keeper leave): the repeat's bind refuses. Since #1069
+        // the removal also retires s1 (bound to that entry) and closes it with 4018. The notice
+        // is parked across the leave, so the adapter reads as before it, then stepped while the
+        // repeat is still held: the retire runs first, and the repeat's bind reads the raised
+        // mark and refuses.
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        let marks = await f.adapter.entryMarksForRetireTests(player)
         try await f.keeper.leave(playerID: player, clientID: c1, sessionID: s1)
+        #expect(await f.adapter.entryMarksForRetireTests(player) == marks, "control: the removal notice wasn't parked")
+        #expect(await f.adapter.isJoined(sessionID: s1), "control: s1 was unbound before its notice was stepped")
+        hold.release()
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal didn't retire s1")
         gate.open()
-        #expect(await again.value == .refused(.entryReplaced))
-        #expect(await f.transport.playerSessionsForTesting(player) == [s1], "the refused repeat removed the committed mapping")
-        let record = await f.transport.mappingRecordForTesting(s1, for: player)
-        #expect(record.map { $0.holds == 0 && $0.active } == true, "the refused repeat's hold leaked: \(String(describing: record))")
+        let outcome = await again.value
+        // The retire ended s1 first, so the repeat is refused as an ended session's, and the
+        // retire's close took the committed mapping with the connection: no mapping and no
+        // hold of the repeat's remain. The rollback of a refused bind that keeps a mapping it
+        // didn't insert is `refusedBindUndoesItsTransportMapping`'s.
+        #expect(outcome == .refused(.ended), "\(outcome)")
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty, "the retired session's mapping stayed")
+        #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "a hold on the retired session's mapping leaked")
     }
 
     /// MF3: the keeper isn't attached to this adapter (its first requester), yet the keeper's
@@ -544,4 +561,22 @@ struct AdapterEntryNoticeSinkTests {
         #expect(await registration.value == .refused(.entryReplaced))
         #expect(await f.adapter.syncNowReportingOutcome() == .skipped, "A holds no attachment")
     }
+}
+
+/// #1069 r1 (Q4): a keeper with no attached in-turn adapter has no kick retirement, so its
+/// takeover's kick posts a plain removal, and the adapter retires the old session with 4018:
+/// every removal has exactly one ender.
+@Test("An unattached adapter's session, taken over by a raw keeper join: retired with 4018 (#1069)")
+func unattachedTakeoverRetiresTheOldSession() async throws {
+    let f = await LateRegistrationFixture(attach: false)
+    let player = PlayerID("p1"), s1 = SessionID("s1"), c1 = ClientID("c1")
+    let connection = HostRemovalConnection()
+    _ = await f.transport.handleConnection(sessionID: s1, connection: connection)
+    try await f.keeperJoin(s1, c1, as: player)
+    try #require(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
+    try await f.keeperJoin(SessionID("s2"), ClientID("c2"), as: player)
+    _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+    #expect(await f.adapter.isJoined(sessionID: s1) == false, "the taken-over session stayed bound")
+    #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "the taken-over session was never closed")
+    #expect(await connection.closes == [SessionClose.Code.removedByHost])
 }

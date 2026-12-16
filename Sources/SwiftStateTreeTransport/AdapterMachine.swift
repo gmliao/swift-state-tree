@@ -139,6 +139,9 @@ package struct AdapterMachine: FlowHost {
         case decideJoinAnswer(JoinAttemptIdentity)
         /// The closed admission's last-session clear after its owed leave (`clearPlayerAfterJoinLeave`).
         case clearPlayerAfterJoinLeave(SessionID, PlayerID)
+        /// The keeper removed `player`'s entry of this generation (#1069): `flush` ends every
+        /// session the adapter holds bound to exactly that entry and closes it with 4018.
+        case retireSessionsOfEntry(PlayerID, Epoch)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -190,6 +193,9 @@ package struct AdapterMachine: FlowHost {
         case inboundQueueEnd(SessionID)
         /// Every inbound queue ends (the land's teardown): `.count` of the frames they held.
         case inboundQueueEndAll
+        /// Nothing but the entry's mailbox take (#1069): the keeper's notices posted before it
+        /// are stepped, and their outputs flushed, when it returns. `.done`.
+        case takeMailbox
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -198,6 +204,9 @@ package struct AdapterMachine: FlowHost {
     package enum Mail: Sendable {
         case entryInserted(PlayerID, Epoch)
         case entryRemoved(PlayerID, Epoch)
+        /// Removed by a takeover's kick (`KeeperEntryNotice.takenOver`): a removal for the fence
+        /// only; the takeover ends the old session itself.
+        case entryTakenOver(PlayerID, Epoch)
         /// Every entry was cleared (the land's end). Terminal; the keeper's slot latches it too.
         case entriesCleared
         /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
@@ -235,6 +244,10 @@ package struct AdapterMachine: FlowHost {
         /// step, never ended while the adapter lives, so an answer taken after the membership
         /// teardown still reaches its flush.
         case joinAnswers
+        /// The retires of sessions whose keeper entry was removed (#1069): started by the first
+        /// removal notice's step, never ended while the adapter lives (as `.joinAnswers`), so a
+        /// retire's output is never dropped for a key that isn't live.
+        case entryRetires
         /// An inbound drain (#1312 M1): live from its start until the result of its last
         /// dispatch, so it always has one dispatch out.
         case inboundDrain(UInt64)
@@ -544,6 +557,8 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
+        case .takeMailbox:
+            return .done
         case .entryReadBinds(let player, let entry, let lastIssued):
             if entriesClearedForGood { return .applied(false) }
             return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
@@ -561,7 +576,8 @@ package struct AdapterMachine: FlowHost {
         return answerLag(query, &turn)
     }
 
-    /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough`.
+    /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough` and asks
+    /// for the retire of the sessions bound to the removed entry (#1069).
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
         // The core takes its mailbox: an overflowed notice sink is current again under a new
         // generation (Review on #1269), so only reads from after the gap bind.
@@ -570,6 +586,15 @@ package struct AdapterMachine: FlowHost {
         case .entryInserted(let player, let generation):
             entryMarks[player, default: EntryMarks()].currentAt = max(entryMarks[player]?.currentAt ?? Epoch(rawValue: 0), generation)
         case .entryRemoved(let player, let generation):
+            entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
+            // Every removal, whoever made it: the flush finds no session when the adapter's own
+            // leave, disconnect or supersede unbound it first (idempotent by generation).
+            if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }
+            turn.emit(.retireSessionsOfEntry(player, generation), for: .entryRetires)
+        case .entryTakenOver(let player, let generation):
+            // A takeover's kick: the takeover's own retirement ends the old session, as a
+            // supersede (4017), at the kick or at the newer session's admission. Retiring it
+            // here, between the two, would close it with 4018 instead.
             entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
         case .entriesCleared:
             entriesClearedForGood = true

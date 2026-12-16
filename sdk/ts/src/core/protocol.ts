@@ -382,6 +382,14 @@ export const LAND_FAILED_CLOSE_CODE = 4016
  */
 export const SUPERSEDED_CLOSE_CODE = 4017
 
+/**
+ * The close code the server sends to a session whose player the host removed from the land
+ * (#1069): a leave on the server's side that the session didn't ask for. Only this connection is
+ * gone. Don't rejoin on this code by yourself: the host removed the player and decides whether
+ * it comes back.
+ */
+export const REMOVED_BY_HOST_CLOSE_CODE = 4018
+
 /** The longest close reason a WebSocket close frame carries, in UTF-8 bytes. */
 const MAX_CLOSE_REASON_BYTES = 123
 

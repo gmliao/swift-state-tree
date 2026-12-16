@@ -288,6 +288,10 @@ public struct SessionClose: Sendable, Equatable {
     /// player, newest wins). The same short close grace as `landStopped`.
     package static let superseded = SessionClose(code: Code.superseded, reason: "logged in elsewhere", closeGrace: .milliseconds(500))
 
+    /// 4018: the host removed the session's player from the keeper behind the adapter (#1069).
+    /// The same short close grace as `superseded`.
+    package static let removedByHost = SessionClose(code: Code.removedByHost, reason: "removed by the host", closeGrace: .milliseconds(500))
+
     /// Application close codes (4000–4999). 4008 is `SendBacklogBound`'s, written by the NIO
     /// handler itself; the sync-lag codes (#332) are sent through `closeSession(_:with:)`.
     public enum Code {
@@ -319,6 +323,11 @@ public struct SessionClose: Sendable, Equatable {
         /// newer session. A client doesn't reconnect on it, or two clients of one player would
         /// replace each other in a loop.
         public static let superseded: UInt16 = 4017
+        /// The host removed the session's player from the land (a keeper leave the session
+        /// didn't ask for, #1069). Only this connection closes. A client doesn't rejoin on its
+        /// own: the host decides whether the player comes back. Only removals the adapter is
+        /// told of close a session: a removal notice lost to a full mailbox closes nothing.
+        public static let removedByHost: UInt16 = 4018
     }
 
     private static func truncated(_ reason: String) -> String {

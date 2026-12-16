@@ -1183,6 +1183,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // Sent by the adapter with the 4017 close if a newer join supersedes this one after its
         // admission (#1443): the adapter decides that close, so the frame goes in its element.
         admissionEnd?.setSupersededAnswer(joinErrorData(requestID: requestID, code: .joinDenied, message: "Join superseded by a newer join of the player"))
+        // And with the 4018 close if the host removes the player's entry after the admission (#1069).
+        admissionEnd?.setRemovedAnswer(joinErrorData(requestID: requestID, code: .joinDenied, message: "Join ended: the host removed the player from the land"))
         let admission: Result<TransportAdapter.JoinResult?, any Error>
         do {
             admission = .success(try await adapter.admitJoin(
@@ -1694,11 +1696,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         case .disconnected:
             // The client is gone.
             break
-        case .superseded:
-            // A newer join of the player replaced this session. The adapter decided that
-            // supersede's 4017 close and sent this join's JOIN_DENIED ahead of it, in one writer
-            // element (`JoinAttemptEnd.supersededAnswer`, #1443): the transport drops the
-            // session when it runs that close, so a frame sent from here would be lost.
+        case .superseded, .removedByHost:
+            // A newer join of the player replaced this session, or the host removed its player
+            // (#1069). The adapter decided that 4017 or 4018 close and sent this join's
+            // JOIN_DENIED ahead of it, in one writer element (`JoinAttemptEnd.supersededAnswer`,
+            // `removedAnswer`, #1443): the transport drops the session when it runs that close,
+            // so a frame sent from here would be lost.
             break
         case .landClosed:
             // The router owns this answer: it takes the owed answer first, so an owner that
@@ -2165,11 +2168,11 @@ enum LandRouterHoldPoint: Hashable, Sendable {
 
 extension JoinFlipError {
     /// Whether the failure ends with the session's connection closed by the server: the
-    /// router's final error frame and its close, or the supersede's 4017. A disconnected
+    /// router's final error frame and its close, the supersede's 4017 or the retire's 4018. A disconnected
     /// session is gone already, and a land that closed leaves the connection open for a retry.
     fileprivate var closesSession: Bool {
         switch self {
-        case .superseded, .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow, .notAttached: true
+        case .superseded, .removedByHost, .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow, .notAttached: true
         case .disconnected, .landClosed: false
         }
     }

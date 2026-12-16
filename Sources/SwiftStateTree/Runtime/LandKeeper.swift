@@ -5261,7 +5261,10 @@ extension KeeperModel {
         // through the identity checks below, with the caller's client and session IDs, in this
         // same step (`leaveEntryOrIdentity`, #1586). Those are the ordinary leave's checks: a
         // newer entry of the same client with no recorded session is left by the client match.
-        identityIfMoved: Bool = false
+        identityIfMoved: Bool = false,
+        // A takeover's kick (`joinIntakeApply`): the removal notice says so, and the adapter
+        // leaves the old session to the takeover's own retirement (#1069).
+        byTakeover: Bool = false
     ) -> KeeperLeaveRequest {
         // Without a generation, the entry's own identity would skip every check below and
         // remove by the player's key alone.
@@ -5332,7 +5335,7 @@ extension KeeperModel {
         players.removeValue(forKey: playerID)
         side.removePlayerServices(of: playerID, generation: session.generation)
         // Row c's notice, in the step of the removal (#546): posted to the adapter's sink.
-        behavior.entryNotices.post(.removed(playerID, session.generation))
+        behavior.entryNotices.post(byTakeover ? .takenOver(playerID, session.generation) : .removed(playerID, session.generation))
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 

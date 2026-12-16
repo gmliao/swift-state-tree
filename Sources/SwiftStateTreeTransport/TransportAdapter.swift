@@ -96,6 +96,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
+    /// The disconnect's detach worker, after the disconnect's entry took the mailbox and before
+    /// its `interimAct` (#1069, Codex D3 on #1623): a removal can be appended in between, since
+    /// the flow fence's read takes no mail.
+    case disconnectBeforeDetach
     /// A membership item, after its place on its session's lane is taken (its chain's `queued`
     /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
@@ -164,6 +168,18 @@ package actor TransportAdapter: TransportDelegate {
     /// the core's mailbox. A registration's bind needs the ticket it took before its keeper read
     /// to be still current (`KeeperEntryNoticeSink`).
     package nonisolated var entryNoticeSink: KeeperEntryNoticeSink { flowBehavior.entryNoticeSink }
+    /// Tests: where the deliver parks the keeper's entry notices while held (#1069,
+    /// `holdEntryNoticesForTesting`). In every build, as the adapter's hold points are
+    /// (`installHolds`): a row's hold works in the release run too; unheld, the deliver's check
+    /// is one lock read.
+    nonisolated let entryNoticePark = EntryNoticePark()
+
+    /// Tests (#1069): parks this adapter's entry notices from now until the hold's `release()`
+    /// (`EntryNoticePark`).
+    nonisolated func holdEntryNoticesForTesting() -> EntryNoticeHold {
+        entryNoticePark.hold()
+        return EntryNoticeHold(park: entryNoticePark, sink: entryNoticeSink)
+    }
     /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
     /// steps read it as `turn.now`, and the plan's classification here.
     private let coreClock: any TurnClock
@@ -1475,9 +1491,11 @@ package actor TransportAdapter: TransportDelegate {
         let noticeLogger = logger
         entryNoticeSink.setDeliver({ [weak self] notice in
             guard let self else { return false }
+            if self.entryNoticePark.parks(notice) { return true }
             switch notice {
             case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
             case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
+            case .takenOver(let player, let generation): return self.post(.entryTakenOver(player, generation))
             case .cleared: return self.post(.entriesCleared)
             }
         }, report: { event in
@@ -1604,7 +1622,11 @@ package actor TransportAdapter: TransportDelegate {
     /// connection generation, its tombstone, its in-turn join, its inbound drain, its tickets,
     /// its lag state and its pending action responses. Shared by the disconnect's item and by
     /// a join's end that finds its connection closed (#1097, I1).
-    private func endSessionOwnState(_ sessionID: SessionID) {
+    ///
+    /// `unbind` runs after the parts that need the membership and before the first core query
+    /// (#1069 r1): a query takes the core's mailbox first, and a removal notice stepped there
+    /// must find the session unbound, or it retires the session in the middle of its end.
+    private func endSessionOwnState(_ sessionID: SessionID, unbind: () -> Void) {
         // Late frames for this connection (e.g. an action response still in flight) are dropped,
         // so they cannot reach a later connection that reuses the SessionID.
         connectionGenerations.removeValue(forKey: sessionID)
@@ -1614,6 +1636,7 @@ package actor TransportAdapter: TransportDelegate {
         routerAnswerOwed.removeValue(forKey: sessionID)
         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
         joiningSessions.removeValue(forKey: sessionID)
+        unbind()
         // A drain in progress stops at its next step (its queue's entry goes); what it still
         // holds is dropped now.
         endInboundQueue(sessionID)
@@ -1680,22 +1703,29 @@ package actor TransportAdapter: TransportDelegate {
         // and would remove an entry the join inserted under the same client and session.
         let memberEntry: Epoch?
         if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else { memberEntry = nil }
-        endSessionOwnState(sessionID)
-        guard let playerID = membershipCoordinator.playerID(for: sessionID) else {
+        // The player and its dropped events are read, and the membership goes, inside the own
+        // state's end, before its core queries (#1069 r1: no mailbox-taking query while bound).
+        var player: PlayerID?
+        var droppedPlayerEvents = 0
+        endSessionOwnState(sessionID) {
+            player = membershipCoordinator.playerID(for: sessionID)
+            if let playerID = player {
+                // Invalidating the membership bumps the player's version, so its queued `.player`
+                // events are dropped for every session of the player, a remaining one included.
+                droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
+                    membershipCoordinator.isPlayerCurrent(player, expected: version)
+                }
+                membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
+            }
             membershipCoordinator.unregisterSession(sessionID: sessionID)
+        }
+        guard let playerID = player else {
             logger.info("Client disconnected (was not joined): session=\(sessionID.rawValue)")
             return none
         }
         if logger.logLevel <= .debug {
             logger.debug("Player \(playerID.rawValue) disconnecting: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
         }
-        // Invalidating the membership bumps the player's version, so its queued `.player`
-        // events are dropped for every session of the player, a remaining one included.
-        let droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
-            membershipCoordinator.isPlayerCurrent(player, expected: version)
-        }
-        membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
-        membershipCoordinator.unregisterSession(sessionID: sessionID)
         return LeavePlan(sessionID: sessionID, clientID: clientID, playerID: playerID, memberEntry: memberEntry,
                          attemptInFlight: attemptInFlight, droppedPlayerEvents: droppedPlayerEvents)
     }
@@ -2754,46 +2784,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Ends one superseded session: see `supersedeSessions`.
     private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) {
-        // The close runs later, behind the frames queued for the session: it closes only
-        // this connection, never a later one that reuses the ID (#531).
-        let generation = closeGeneration(of: old)
-        // A routed in-turn join whose router answer is still owed, its waiter resolved or not,
-        // carries that answer, prebuilt: it goes with the close below (#1443). The supersede
-        // takes the answer first, so the router's later answer finds it taken and sends nothing
-        // (#1451): exactly once rests on the obligation, not on `endedSessions`.
-        let answer = routerAnswerOwed[old].flatMap { owed in
-            takeRouterAnswer(old, attemptEnd: owed) ? owed.supersededAnswer : nil
-        }
-        // Before the membership goes: its queued targeted events still match it, and are
-        // counted with its held ones.
-        failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
-        endInboundQueue(old)
-        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
-        membershipCoordinator.unregisterSession(sessionID: old)
-        sessionTickets.end(SessionLifeKey(old))
-        _ = lagQuery("endSyncLag", .lagEnd(old))
-        connectionGenerations.removeValue(forKey: old)
-        // The join's JOIN_DENIED and the 4017 close as one writer element, so the close can't
-        // overtake it (#1443); before the session is marked ended, which drops its frames.
-        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
-        // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
-        let answered = answer.map { data in
-            #if DEBUG
-            noteOutboundInputForTesting([SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)])
-            #endif
-            let result = outboundWriter.enqueue(
-                [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
-                closingSessions: [ClosingSession(sessionID: old, generation: generation, close: .superseded)]
-            )
-            if result != .accepted {
-                closeSessionDetached(old, generation: generation, with: .superseded)
-            } else if tracksDetachedClosesForTesting {
-                queuedCloses.append((old, generation))
-            }
-            return true
-        } ?? false
-        endedSessions.insert(old)
-        memberJoinAttempts.removeValue(forKey: old)
+        endServerClosedSession(old, of: playerID, reason: .superseded, close: .superseded) { $0.supersededAnswer }
         supersededSessionCount += 1
         // Written at once, unless a sync commit is in progress (then when it ends). In a kick's
         // retirement no commit is in progress, so the line is written inside the keeper's step.
@@ -2806,7 +2797,142 @@ package actor TransportAdapter: TransportDelegate {
                 "supersededTotal": .stringConvertible(total),
             ])
         }
-        if !answered { closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded) }
+    }
+
+    /// A keeper entry, by its player and generation.
+    struct EntryOfPlayer: Hashable {
+        let player: PlayerID
+        let generation: Epoch
+    }
+
+    /// The entries a join answer's owed leave is removing (#1069), from the keeper call until
+    /// its return: the retire leaves those to the answer, whose own path ends the session (the
+    /// router's final frame and close, the land's teardown, or whatever ended its ticket). The
+    /// return drops the mark after a core entry has taken the mailbox (`leaveForJoinAnswer`),
+    /// so a delivered notice has consumed it and a lost one leaves none.
+    private var ownEntryLeaves: Set<EntryOfPlayer> = []
+
+    /// How deep the keeper's in-step port calls are nested on this adapter (#1069): above zero,
+    /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
+    var keeperStepDepth = 0
+
+    /// Retires stepped inside a keeper step, run by a later adapter job, in order.
+    private var deferredRetires: [EntryOfPlayer] = []
+
+    private func runDeferredRetires() {
+        let retires = deferredRetires
+        deferredRetires = []
+        for retire in retires { retireSessions(of: retire.player, entry: retire.generation) }
+    }
+
+    /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
+    package private(set) var sessionsRemovedByHost = 0
+
+    /// The keeper removed `playerID`'s entry of `generation` (#1069; the flush of the machine's
+    /// `.retireSessionsOfEntry`). Every session the coordinator holds bound to exactly that
+    /// entry is ended as a supersede ends its old session, with `removedByHost` and the 4018
+    /// close; when it was the player's last, the player's own state goes too.
+    ///
+    /// The compare is on the stored ticket, `.entry(generation)`: a binding of another
+    /// generation (the player's newer entry), an `.unfenced` one (a registration that read no
+    /// entry; no notice names it) and another player's are kept. The adapter's own leave,
+    /// disconnect or supersede unbinds its session before the notice is stepped, so then this
+    /// finds nothing; a join answer's owed leave is skipped by its mark (`ownEntryLeaves`), and
+    /// a takeover's kick posts another notice (`entryTakenOver`), which retires nothing. From
+    /// the land's closing latch on, the teardown owns every session's end, so a retire does
+    /// nothing. A retire stepped inside a keeper step (an in-step port call's core query takes
+    /// the mailbox) runs in a later adapter job instead, since its clear calls the keeper. It makes no keeper membership call (the binding names exactly one entry,
+    /// so there is no identity fallback); its only keeper call is the sync stream's clear in
+    /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
+    func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
+        // A join answer's own leave of the entry: its decision answered the join already.
+        if ownEntryLeaves.remove(EntryOfPlayer(player: playerID, generation: generation)) != nil { return }
+        // The land's end owns every session's end from its latch on (the teardown's close).
+        if landClosingLatch { return }
+        // Inside the keeper's step (a port call whose core query took the mailbox): the retire's
+        // clear would call the keeper from its own step. It runs in a later adapter job,
+        // after that step, and is idempotent by generation then too.
+        if keeperStepDepth > 0 {
+            deferredRetires.append(EntryOfPlayer(player: playerID, generation: generation))
+            if deferredRetires.count == 1 { Task { self.runDeferredRetires() } }
+            return
+        }
+        let retired = membershipCoordinator.sessionIDs(for: playerID).filter {
+            membershipCoordinator.admittedTicket(for: $0) == .entry(generation)
+        }
+        guard !retired.isEmpty else { return }
+        for session in retired {
+            endServerClosedSession(session, of: playerID, reason: .removedByHost, close: .removedByHost) { $0.removedAnswer }
+            sessionsRemovedByHost += 1
+            let total = sessionsRemovedByHost
+            logAfterCommit { [logger] in
+                logger.info("Session closed: the host removed its player from the land", metadata: [
+                    "playerID": .string(playerID.rawValue),
+                    "sessionID": .string(session.rawValue),
+                    "entryGeneration": .stringConvertible(generation.rawValue),
+                    "removedByHostTotal": .stringConvertible(total),
+                ])
+            }
+        }
+        _ = clearPlayerStateIfLastSession(playerID)
+    }
+
+    /// Ends a bound session the server closes (a supersede, a retire): its join, inbound queue,
+    /// membership, ticket and lag state, with `reason` for a join still in progress and `close`
+    /// for its connection. The player's own state is the caller's.
+    ///
+    /// No mailbox-taking query before the binding is gone (#1069 r1): every core query takes the
+    /// mailbox first, and a removal notice stepped there would retire this session a second time.
+    private func endServerClosedSession(
+        _ old: SessionID, of playerID: PlayerID, reason: JoinFlipError, close: SessionClose,
+        answer prebuilt: (JoinAttemptEnd) -> Data?
+    ) {
+        // The close runs later, behind the frames queued for the session: it closes only
+        // this connection, never a later one that reuses the ID (#531).
+        let generation = closeGeneration(of: old)
+        // A routed in-turn join whose router answer is still owed, its waiter resolved or not,
+        // carries that answer, prebuilt: it goes with the close below (#1443). The close's
+        // owner takes the answer first, so the router's later answer finds it taken and sends
+        // nothing (#1451): exactly once rests on the obligation, not on `endedSessions`.
+        let answer = routerAnswerOwed[old].flatMap { owed in
+            takeRouterAnswer(old, attemptEnd: owed) ? prebuilt(owed) : nil
+        }
+        // Before the membership goes: its queued targeted events still match it, and are
+        // counted with its held ones.
+        failInTurnJoin(sessionID: old, reason: reason, removeRecord: true)
+        // The binding goes before the first core query (#1069 r1, F1): a query takes the core's
+        // mailbox first, and a removal notice stepped there would retire this session again
+        // (a second close) while this end is half done. Unbound, a nested retire finds nothing.
+        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
+        membershipCoordinator.unregisterSession(sessionID: old)
+        sessionTickets.end(SessionLifeKey(old))
+        endInboundQueue(old)
+        _ = lagQuery("endSyncLag", .lagEnd(old))
+        connectionGenerations.removeValue(forKey: old)
+        // The join's JOIN_DENIED and the close as one writer element, so the close can't
+        // overtake it (#1443); before the session is marked ended, which drops its frames.
+        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
+        // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
+        // Delivery is the writer's: refused (past its ceiling, or finished), the close goes
+        // out detached, without the frame.
+        let answered = answer.map { data in
+            #if DEBUG
+            noteOutboundInputForTesting([SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)])
+            #endif
+            let result = outboundWriter.enqueue(
+                [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
+                closingSessions: [ClosingSession(sessionID: old, generation: generation, close: close)]
+            )
+            if result != .accepted {
+                closeSessionDetached(old, generation: generation, with: close)
+            } else if tracksDetachedClosesForTesting {
+                queuedCloses.append((old, generation))
+            }
+            return true
+        } ?? false
+        endedSessions.insert(old)
+        memberJoinAttempts.removeValue(forKey: old)
+        if !answered { closeSessionBehindQueuedFrames(old, generation: generation, with: close) }
     }
 
     /// A close decided outside the membership queue (a land failure, a lag close, the outbound
@@ -4050,7 +4176,19 @@ package actor TransportAdapter: TransportDelegate {
 
     private func leaveForJoinAnswer(_ keeper: any AdapterKeeperPort, _ plan: JoinEndPlan, _ generation: Epoch) async {
         await holds.at(.joinAnswerOwedLeave)
-        guard let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
+        // The adapter's own leave (#1069): its removal notice retires nothing, since the join's
+        // answer was decided already. Marked in the segment that makes the keeper call, so
+        // before the keeper's step posts the notice.
+        let own = EntryOfPlayer(player: plan.playerID, generation: generation)
+        ownEntryLeaves.insert(own)
+        let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation)
+        // The keeper's step posted the notice before this return (or posted none: a failed
+        // leave, or a notice lost to a full mailbox). A core entry takes the mailbox first, so
+        // a delivered notice is stepped here and its retire consumes the mark; what is left is
+        // dropped in the same segment. No mark outlives its leave.
+        _ = query(.takeMailbox)
+        ownEntryLeaves.remove(own)
+        guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)
     }
 
@@ -4118,12 +4256,13 @@ package actor TransportAdapter: TransportDelegate {
         let sessionID = plan.sessionID
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
-        endSessionOwnState(sessionID)
+        endSessionOwnState(sessionID) {
+            membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: plan.playerID)
+            membershipCoordinator.unregisterSession(sessionID: sessionID)
+        }
         // The waiter was resolved just above. The join's caller gets the refusal and nobody
         // awaits the flip, so nothing else would remove it.
         joinWaiters.removeValue(forKey: sessionID)
-        membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: plan.playerID)
-        membershipCoordinator.unregisterSession(sessionID: sessionID)
     }
 
     /// A keeper leave of an entry a join's end leaves, by its generation; a failure of OnLeave is
@@ -5934,6 +6073,9 @@ package actor TransportAdapter: TransportDelegate {
             sink.drafts.append(draft)
             return
         }
+        // Never from inside the keeper's step (#1069 r1): the call re-enters the keeper there,
+        // which ends the land. A path that reaches this in a step must defer, as a retire does.
+        assert(keeperStepDepth == 0, "a sync stream clear submitted to the keeper from inside its step")
         keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
     }
 
