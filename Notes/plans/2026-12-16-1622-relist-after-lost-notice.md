@@ -1,6 +1,6 @@
 # #1622: relist the keeper's entries after a lost entry notice
 
-Status: rev 0.3, plan only (rev 0.3: Review's NOT GO on rev 0.2, the in-step take of keeper mail (MUST), and shoulds 1–6; probe Q3. Rev 0.2: Review's NOT GO on rev 0.1. M1: the snapshot carries the keeper's generation mark, since an in-step admission binds before the snapshot is stepped; S1: the replay lens; S2: T8's case for bindings newer than the mark; N1; probe Q2). Rev 0.1: Follows #1069 (PR #1623, the retire on `.entryRemoved`) and #1333's C-3 (plan rev 1.5 r2: one entry notice kind, the fence's generation and marks deleted). Written against main 4dfad41bb, with #1623's head 798120917 for the retire's code. Gate: Review. Lands after #1623 and C-3 (W4 above); it edits the same notice file and the adapter's mail.
+Status: rev 0.3, plan only (rev 0.3: Review's NOT GO on rev 0.2, the in-step take of keeper mail (MUST), and shoulds 1–6; probe Q3; T8 builds on #1635's `FixtureCores`, Main's item. Rev 0.2: Review's NOT GO on rev 0.1. M1: the snapshot carries the keeper's generation mark, since an in-step admission binds before the snapshot is stepped; S1: the replay lens; S2: T8's case for bindings newer than the mark; N1; probe Q2). Rev 0.1: Follows #1069 (PR #1623, the retire on `.entryRemoved`) and #1333's C-3 (plan rev 1.5 r2: one entry notice kind, the fence's generation and marks deleted). Written against main 4dfad41bb, with #1623's head 798120917 for the retire's code. Gate: Review. Lands after #1623 and C-3 (W4 above); it edits the same notice file and the adapter's mail.
 
 ## Problem
 
@@ -48,7 +48,7 @@ So any entry inserted after the snapshot's step has a generation above the mark,
 - **R5.** `.entriesListed`'s step emits `.retireSessionsOfEntry(p, g)` for each stale `.entry(g)` binding with `g ≤ mark`. It reads the bindings the membership already holds, through the machine's read of the adapter's members or through an output the flush expands; implementation picks one and the review reads it. Nothing else changes in the retire.
 - **R5b.** The own-leave mark stops being consumed by a retire. Today `retireSessions` removes it on a match (TA :2837), but a `.removed(p, g)` and a `.listed` can both name (p, g), so the second would find no mark and replace the decided answer. The retire only reads it (`contains`); `leaveForJoinAnswer` removes it at the leave's return (:4169), as it does now.
 - **R6.** Docs: remove the Known limit in `docs/core/failure-handling.md` and `docs/transport/README.md` and their `.zh-TW.md` twins, and say that a lost removal notice is retired after the mailbox recovers.
-- **R7.** The cross-core invariant (below) as a permanent debug-only test helper, with its rows.
+- **R7.** The cross-core invariant (below) as a capability of #1635's `FixtureCores` (no second helper), with its rows; the relist credit's read goes on that handle.
 
 ### What C-3 leaves for it
 
@@ -62,7 +62,7 @@ It needs none of the fence that C-3 deletes. With one notice kind (W5), `.listed
 ## Pull requests
 
 - **PR 1, the relist:** R1–R6 with T1–T7 and the mutants MR1–MR4, one commit per side (keeper: R1–R3; adapter: R4–R5; docs: R6). Cut after #1623 and #1333's C-3 merge.
-- **PR 2, the invariant helper:** R7 and T8. It can ride in PR 1 if Review prefers one review. It is separate by default because `TurnMailbox.contentsForTesting` touches SwiftStateTurns and D3 waits on the maintainer.
+- **PR 2, the invariant on `FixtureCores`:** R7 and T8, after #1635's handle lands. It can ride in PR 1 if Review prefers one review. It is separate by default because it waits on #1635 and on D3.
 
 ## Tests
 
@@ -92,7 +92,7 @@ Each row is red first at the base (#1623 and C-3 merged), unless it says otherwi
 
   T8 also runs over T3b, non-vacuously: the run asserts that its transition check saw at least one `.entriesListed` step with a binding newer than its mark (q's), and that it emitted no retire for it.
 
-  It needs `TurnMailbox.contentsForTesting`, debug only and package level, to read the adapter's mail (P4's `contentsForProbe`). It runs over two scenarios: #1069's keeper-only leave, and T1's lost notice, each also with a final check after the notices settle. Acceptance: zero violations at every segment end in both. At the base, the lost-notice scenario fails at the step after the recovery (case (e) no longer holds and nothing retires). That is P4's "lost final VIOLATION" line, now at the step that makes it.
+  **It builds on #1635's `FixtureCores`**, the fixture handle for a land's two cores. Its in-flight reads (the adapter's mailbox, `deferredRetires`, the own-leave marks) live in one place there. #1635's settle (quiescence) and T8's invariant (validity at each segment end) are two capabilities of that one handle, as Review settled on #1635. T8 adds no helper of its own: it adds the relist credit's read (spent or armed) to `FixtureCores`, next to the mailbox read, and installs its segment-end check through the handle. The adapter's mail is read with `TurnMailbox.contentsForTesting`, debug only and package level (P4's `contentsForProbe`); `FixtureCores` owns that read too. It runs over two scenarios: #1069's keeper-only leave, and T1's lost notice, each also with a final check after the notices settle. Acceptance: zero violations at every segment end in both. At the base, the lost-notice scenario fails at the step after the recovery (case (e) no longer holds and nothing retires). That is P4's "lost final VIOLATION" line, now at the step that makes it.
 
   P4's caveat applies: a nested entry into a sibling core that takes the other core's mail (#1625) reads as a lost notice unless the check counts mail a sibling took as delivered. T8 runs on scenarios that make no such entry; if #1625's fix changes that, T8 gains the case.
 
@@ -124,7 +124,7 @@ R6 (docs) has its own checklist row in the PR: the four pages' Known limit remov
 
 - **D1.** A keeper-pushed snapshot in the notice channel (the marker), over an adapter pull with a ticket fence. Recommended: the marker, because it is ordered by construction.
 - **D2.** The request through a standing credit, over plain keeper mail. Recommended: the credit, because a full keeper mailbox can't lose the request.
-- **D3.** T8's invariant helper stays in the test support permanently, debug only, as #1626's (d) recommends. It is the first cross-core invariant kept in the tree. #1626's survey has the maintainer's decision pending; if the maintainer declines (d), T8 runs as a single row instead of a helper other rows can install.
+- **D3.** T8's invariant stays in the test support permanently, as a capability of #1635's `FixtureCores`, debug only, as #1626's (d) recommends. It is the first cross-core invariant kept in the tree. #1626's survey has the maintainer's decision pending; if the maintainer declines (d), T8 runs as a single row instead of a helper other rows can install.
 
 ## Probes
 
@@ -149,3 +149,5 @@ R6 (docs) has its own checklist row in the PR: the four pages' Known limit remov
   - The in-step admission binds (`registerPlayer`, :2427) before its mailbox-taking `endInboundQueue` (:2437, whose `lagQuery` is at :725–:726). That is M1's window.
 
 Read, not run: the FIFO order of the slot's post into the adapter's mailbox (`KeeperEntryNoticeSlot.post` delivers under its lock, and the mailbox appends in order); that a keeper mail step can post through the slot (`leaveBegin` posts `.removed` from a step, `LandKeeper` :5338); that a mail step records nothing (`handleMail`'s other arms record nothing unless they queue an input). T3 and T8 run the first two.
+
+Probes: none — T8's move onto #1635's `FixtureCores` is a placement settled by Review on #1635; it changes no claim the probes check.
