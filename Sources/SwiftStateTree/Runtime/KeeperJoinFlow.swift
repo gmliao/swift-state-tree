@@ -448,7 +448,7 @@ extension KeeperModel {
         case let .takeOver(clientID, sessionID, generation):
             behavior.logger.info("Duplicate playerID login detected: \(player.rawValue), taking over from client: \(clientID.rawValue)")
             let request = frame.withSideAndOutputs { side, outputs in
-                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
+                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation, byTakeover: true)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
             // #1414: the takeover's leave is begun and filed for the `.join` step to drive.

@@ -1,0 +1,305 @@
+// Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+//
+// #1069: a host's keeper-only leave removes the player's entry behind the adapter. The keeper's
+// removal notice (`.entryRemoved(player, generation)`) now retires every session the adapter
+// holds bound to exactly that entry: its state ends as a supersede's old session's does, and its
+// connection closes with 4018 `removedByHost`. Before, the session stayed bound and each later
+// frame was refused at the keeper's intake, with nothing to tell the client.
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+
+@StateNodeBuilder
+struct HostRemovalState: StateNodeProtocol {
+    @Sync(.broadcast) var joins: Int = 0
+    @Sync(.broadcast) var leaves: Int = 0
+    init() {}
+}
+
+/// A connection that records its closes' codes and arrives at `closed` on each.
+actor HostRemovalConnection: WebSocketConnection {
+    private(set) var closes: [UInt16] = []
+    private(set) var sent: [Data] = []
+    let closed = TestGate()
+
+    init() { closed.open() }
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { sent.append(data) }
+    func close() async throws { await record(1000) }
+    func close(with close: SessionClose) async throws { await record(close.code) }
+
+    private func record(_ code: UInt16) async {
+        closes.append(code)
+        await closed.arrive()
+    }
+
+    /// The text frames sent, decoded as JSON objects, for a row that reads an error's code.
+    var sentTexts: [String] { sent.compactMap { String(data: $0, encoding: .utf8) } }
+}
+
+/// A land with OnJoin and OnLeave counters, its adapter over a `WebSocketTransport`, and one
+/// connected session per call to `connect`.
+struct HostRemovalFixture {
+    let harness: AdapterTestHarness<HostRemovalState>
+    let transport: WebSocketTransport
+    var keeper: LandKeeper<HostRemovalState> { harness.land.keeper }
+    var adapter: TransportAdapter { harness.adapter }
+
+    init(recording: Bool = false) async throws {
+        let definition = Land("keeper-only-leave", using: HostRemovalState.self) {
+            AccessControl { UnverifiedTakeover() }
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+                OnLeave { state, _ in state.leaves += 1 }
+            }
+        }
+        let transport = WebSocketTransport()
+        await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
+        harness = try await AdapterTestHarness(
+            definition, initialState: HostRemovalState(), transport: transport, landID: "keeper-only-leave", recording: recording)
+        self.transport = transport
+    }
+
+    /// Connects `session` (client `c<n>`, the n-th connection) and returns its connection.
+    func connect(_ session: SessionID) async -> HostRemovalConnection {
+        let connection = HostRemovalConnection()
+        _ = await transport.handleConnection(sessionID: session, connection: connection)
+        return connection
+    }
+
+    /// Connects `session` and joins it as `player` through the adapter (bound `.entry(g)`).
+    func join(_ player: String, session: String, client: String) async throws -> HostRemovalConnection {
+        let connection = await connect(SessionID(session))
+        let joined = try await harness.join(player, session: session, client: client, connect: false)
+        #expect(joined?.completedInTurn == true, "control: the join of \(session) didn't complete")
+        return connection
+    }
+
+    /// A host's keeper-only leave, without the adapter.
+    func keeperLeave(_ player: String, client: String, session: String) async throws {
+        try await keeper.leave(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(session)) // keeper-entry: allow the row is about a host's keeper-only leave
+    }
+
+    /// A host's keeper-only join, without the adapter.
+    func keeperJoin(_ player: String, client: String, session: String) async throws {
+        let decision = try await keeper.join( // keeper-entry: allow the row is about a host's keeper-only join
+            session: PlayerSession(playerID: player, deviceID: "dev", metadata: [:], isVerified: true),
+            clientID: ClientID(client), sessionID: SessionID(session), services: LandServices())
+        guard case .allow = decision else {
+            Issue.record("control: the keeper's join of \(session) was denied")
+            return
+        }
+    }
+
+    /// The adapter's core takes its mailbox (a query does, first) and flushes what it emitted:
+    /// every notice posted before this call is stepped when it returns.
+    func takeNotices() async {
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+    }
+
+    /// The generation of `player`'s keeper entry; nil when it has none.
+    func generation(_ player: String) async -> Epoch? {
+        await keeper.entryGenerationForRetireTests(PlayerID(player))
+    }
+
+    func isJoined(_ session: String) async -> Bool {
+        await adapter.isJoined(sessionID: SessionID(session))
+    }
+
+    func marks(_ player: String) async -> EntryMarks {
+        await adapter.entryMarksForRetireTests(PlayerID(player))
+    }
+
+    func counts() async -> (players: Int, joins: Int, leaves: Int) {
+        await keeper.waitForInFlightWorkForTesting()
+        let state = await keeper.currentState()
+        return (await keeper.playerCount(), state.joins, state.leaves)
+    }
+}
+
+extension LandKeeper {
+    /// The generation of `player`'s entry; nil when it has none.
+    func entryGenerationForRetireTests(_ player: PlayerID) async -> Epoch? {
+        await liveTurns?.entryGenerationForRetireTests(player)
+    }
+}
+
+extension LiveLandTurns {
+    func entryGenerationForRetireTests(_ player: PlayerID) -> Epoch? { core.read { $0.players[player]?.generation } }
+}
+
+extension TransportAdapter {
+    func entryMarksForRetireTests(_ player: PlayerID) -> EntryMarks {
+        core.read { $0.entryMarks[player] } ?? EntryMarks()
+    }
+}
+
+@Suite("#1069: a keeper-only leave retires the adapter's session", .timeLimit(.minutes(2)))
+struct KeeperOnlyLeaveRetireTests {
+    /// P1 kept: the session is unbound and closed with 4018; the player's state is cleared;
+    /// no output is dropped for a key that isn't live.
+    @Test("A host's keeper-only leave unbinds the session and closes it with 4018")
+    func keeperOnlyLeaveRetiresTheSession() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let generation = try #require(await f.generation("p1"), "control: no keeper entry")
+        let dropped = await f.adapter.coreDroppedOutputsForTesting
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        await f.takeNotices()
+        #expect(await f.adapter.isJoined(sessionID: SessionID("s1")) == false, "the session is still bound")
+        #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await f.adapter.sessionsRemovedByHost == 1)
+        #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the retire's output was dropped")
+        #expect(await f.marks("p1").retiredThrough == generation)
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "no close reached the connection")
+        #expect(await connection.closes == [SessionClose.Code.removedByHost])
+        let counts = await f.counts()
+        #expect(counts.players == 0 && counts.joins == 1 && counts.leaves == 1, "\(counts)")
+    }
+
+    /// §3: the player's last session retired: its state goes, and the sync stream's clear is
+    /// recorded once (the flush's one keeper call, as `.clearPlayerAfterJoinLeave`'s).
+    @Test("With recording on, the retire of the player's last session records the sync stream's clear once")
+    func retireRecordsTheClearOnce() async throws {
+        let f = try await HostRemovalFixture(recording: true)
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        // The leave's own entries, with the notice parked: the baseline.
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        _ = await f.counts()
+        let before = await f.keeper.syncStreamCounterForTesting()
+        hold.release()
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the retire didn't run")
+        _ = await f.counts()
+        #expect(await f.keeper.syncStreamCounterForTesting() == before + 1, "the retire's clear wasn't recorded exactly once")
+    }
+
+    /// §4: the adapter's own disconnect unbinds the session first; the notice finds nothing.
+    @Test("The adapter's disconnect before the notice: one OnLeave, no 4018")
+    func disconnectBeforeTheNotice() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await connection.closes.isEmpty)
+        let counts = await f.counts()
+        #expect(counts.players == 0 && counts.leaves == 1, "\(counts)")
+    }
+
+    /// §4: the notice held while the adapter disconnects, then released: the disconnect's leave
+    /// finds the entry gone, and the retire finds no binding.
+    @Test("The notice held across the adapter's disconnect: one OnLeave, no 4018")
+    func noticeHeldAcrossTheDisconnect() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        #expect(hold.parked.count == 1, "control: the removal wasn't parked: \(hold.parked)")
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        hold.release()
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await connection.closes.isEmpty)
+        let counts = await f.counts()
+        #expect(counts.players == 0 && counts.leaves == 1, "\(counts)")
+    }
+
+    /// §4, §5: the player's newer entry is untouched. g1's notice is held while s1 disconnects
+    /// and p1 rejoins on s2 under g2; g1's retire then finds s2 bound to g2 and keeps it.
+    @Test("An older entry's removal keeps the player's session bound to a newer entry")
+    func olderRemovalKeepsTheNewerBinding() async throws {
+        let f = try await HostRemovalFixture()
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        let g1 = try #require(await f.generation("p1"), "control: no keeper entry")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        let s2 = try await f.join("p1", session: "s2", client: "c2")
+        guard let g2 = await f.generation("p1"), g2 > g1, await f.isJoined("s2") else {
+            Issue.record("control: s2 isn't joined under a newer entry")
+            hold.release()
+            return
+        }
+        #expect(hold.parked.contains(.removed(PlayerID("p1"), g1)), "control: g1's removal wasn't parked: \(hold.parked)")
+        hold.release()
+        await f.takeNotices()
+        #expect(await f.isJoined("s2"), "g1's removal unbound s2")
+        #expect(await f.generation("p1") == g2)
+        #expect(await s2.closes.isEmpty)
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// §5, the reverse case: a removal of a newer generation than the binding's keeps it.
+    @Test("A newer entry's removal keeps a session bound to an older entry")
+    func newerRemovalKeepsTheOlderBinding() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let g1 = try #require(await f.generation("p1"), "control: no keeper entry")
+        await f.adapter.retireSessions(of: PlayerID("p1"), entry: Epoch(rawValue: g1.rawValue + 1))
+        #expect(await f.isJoined("s1"), "a newer generation's retire unbound s1")
+        #expect(await connection.closes.isEmpty)
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// §5: an `.unfenced` registration (it read no keeper entry) isn't retired: no notice names it.
+    @Test("A session registered unfenced is kept across a removal of its player's entry")
+    func unfencedBindingIsKept() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = await f.connect(SessionID("s1"))
+        #expect(await f.adapter.registerSession(sessionID: SessionID("s1"), clientID: ClientID("c1"), playerID: PlayerID("p1"), authInfo: nil) == .registered)
+        #expect(await f.isJoined("s1"), "control: the registration didn't bind")
+        try await f.keeperJoin("p1", client: "cx", session: "sx")
+        try await f.keeperLeave("p1", client: "cx", session: "sx")
+        await f.takeNotices()
+        #expect(await f.isJoined("s1"), "the unfenced binding was retired")
+        #expect(await connection.closes.isEmpty)
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+    }
+}
+
+extension LandKeeper where State == HostRemovalState {
+    /// Tests: fills `adapter`'s mailbox (posting to it directly, past the sink and its park)
+    /// until it refuses, then releases `hold`, in one segment of the executor the adapter's core
+    /// shares with this keeper, so the core can't take its mailbox in between: the parked
+    /// notices meet a full mailbox.
+    fileprivate func fillThenRelease(_ adapter: TransportAdapter, _ hold: EntryNoticeHold) -> (refusedBefore: Int, refusedAfter: Int) {
+        let sink = adapter.entryNoticeSink
+        var posted = 0
+        while adapter.post(.entryInserted(PlayerID("junk-\(posted)"), Epoch(rawValue: 1))), posted < 1 << 16 {
+            posted += 1
+        }
+        let before = sink.refusedDeliveries
+        hold.release()
+        return (before, sink.refusedDeliveries)
+    }
+}
+
+@Suite("#1069: a lost removal notice retires nothing (Known limit)", .timeLimit(.minutes(2)))
+struct KeeperOnlyLeaveLostNoticeTests {
+    /// Review S2: a removal notice refused by a full mailbox is never re-derived, so its session
+    /// stays bound (#1069's bug, for that session). This pins today's outcome; the relist
+    /// follow-up flips it.
+    @Test("A removal notice refused by a full mailbox: the binding survives, no 4018, and the sink recovers under a new generation")
+    func lostRemovalNoticeRetiresNothing() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let sink = f.adapter.entryNoticeSink
+        let ticket = try #require(sink.ticket, "control: the sink isn't live")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        #expect(hold.parked.count == 1, "control: the removal wasn't parked: \(hold.parked)")
+        let refused = await f.keeper.fillThenRelease(f.adapter, hold)
+        #expect(refused.refusedAfter == refused.refusedBefore + 1, "control: the removal wasn't refused: \(refused)")
+        await f.takeNotices()
+        #expect(sink.phase == .live, "the sink didn't recover")
+        #expect(sink.ticket != nil && sink.ticket != ticket, "the recovery didn't raise the sink's generation")
+        #expect(await f.isJoined("s1"), "a lost notice retired the session: the Known limit moved, update the row and the docs")
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await connection.closes.isEmpty)
+    }
+}

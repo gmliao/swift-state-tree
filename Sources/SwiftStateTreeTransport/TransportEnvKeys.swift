@@ -109,4 +109,7 @@ public enum JoinFlipError: Error, Sendable, Hashable {
     /// The adapter isn't its keeper's transport, so no keeper step can admit the join (#546
     /// B3-3d 1c-2c, §R16.4.8): attach the adapter (`attachTransport`) before joining.
     case notAttached
+    /// The host removed the player's keeper entry behind the adapter (a keeper-only leave,
+    /// #1069): the session was closed with 4018 `removedByHost`.
+    case removedByHost
 }

@@ -594,7 +594,35 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundDroppedForJoiningSessions + applied == 3, "a frame was lost: applied \(applied)")
     }
 
-    @Test("Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)")
+    /// #1069 (Review S1): the retire ends the session's inbound queue while its drain is held
+    /// mid-dispatch. The frame the drain popped is dropped at its entry check; the frames still
+    /// queued are counted as dropped; none is applied.
+    @Test("A retire while the session's drain is held mid-dispatch: the popped frame is dropped, the queued ones are counted, none is applied (#1069)")
+    func retireEndsAHeldDrain() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b", "c"] { try await h.send(tag) }
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "control: the drain didn't pop the first frame")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 2, "control: b and c aren't queued")
+        let dropped = await h.adapter.inboundDroppedForJoiningSessions
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        _ = await h.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await h.adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
+        #expect(await h.adapter.inboundDroppedForJoiningSessions == dropped + 2, "the queued frames weren't counted as dropped")
+        gate.open()
+        try await bounded("the drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        await h.container.keeper.waitForInFlightWorkForTesting()
+        #expect(await h.log == ["joined"], "a frame of the retired session was applied")
+    }
+
+    @Test("Every site that renews, issues or ends a session's ticket is listed; those that replace or end a live ticket end its inbound queue (#1609, #1069)")
     func sessionTicketSiteCensus() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/TransportAdapter.swift"), encoding: .utf8)
@@ -607,7 +635,7 @@ struct JoinPendingInboundTests {
                 function = String(name)
             }
             bodies[function, default: ""] += line + "\n"
-            for kind in ["renew", "issue"] {
+            for kind in ["renew", "issue", "end"] {
                 let count = line.components(separatedBy: "sessionTickets.\(kind)(").count - 1
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
@@ -615,13 +643,22 @@ struct JoinPendingInboundTests {
         // `registerBind`, `bindJoin` and `admitJoining` replace a live ticket and end the
         // session's inbound queue there (`endInboundQueue`). `_registerSessionQueued` and
         // `withInitialSync` issue only when the session has no ticket, so it has no queue.
+        // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
+        // supersede, a retire) end a member's ticket and its inbound queue with it.
+        // `releaseRegistrationTicket` ends a ticket only when the session isn't a member, and
+        // `abandonJoining` before the join's flip: neither session has a flipped queue (the
+        // abandon discards the deferred frames, `discardDeferredInbound`).
         #expect(sites == [
-            "_registerSessionQueued issue", "registerBind renew", "withInitialSync issue",
-            "admitJoining issue", "bindJoin renew",
-        ], "a new site that renews or issues the session's ticket must end its inbound queue; list it here")
+            "endSessionOwnState end", "_registerSessionQueued issue", "registerBind renew",
+            "releaseRegistrationTicket end", "withInitialSync issue", "admitJoining issue",
+            "endServerClosedSession end", "abandonJoining end", "bindJoin renew",
+        ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
         for replacing in ["registerBind", "bindJoin", "admitJoining"] {
             #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
         }
+        #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
+        #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
+        #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")
     }
 
     // `setCommitSeamForTesting` is a debug build's hook.

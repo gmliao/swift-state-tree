@@ -47,8 +47,64 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
             "players=\(players) state=\(state.joins)j/\(state.leaves)l")
 }
 
-@Test("A host's keeper-only leave and rejoin under the session's own IDs moves the entry on: the session's disconnect still leaves it")
-func rejoinedEntryUnderTheSameIDsIsLeftByDisconnect() async throws {
+/// #1069: the host's keeper-only leave retires the session (4018) before its rejoin is stepped,
+/// so the session's later disconnect finds no member and leaves nothing: the rejoined entry is
+/// the host's to leave (`registerSession`'s contract). Before #1069 the disconnect left it.
+@Test("A host's keeper-only leave and rejoin under the session's own IDs: the leave retires the session, and the rejoined entry stays the host's (#1069)")
+func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
+    let f = try await rejoinFixture()
+    try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
+    // The retire runs before the rejoin: the removal notice is stepped first.
+    _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+    #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
+    try await f.rejoin()
+    #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: f.session) }, "the disconnect never ended")
+    await f.keeper.waitForInFlightWorkForTesting()
+    let state = await f.keeper.currentState()
+    let players = await f.keeper.playerCount()
+    #expect(players == 1 && state.joins == 2 && state.leaves == 1,
+            "players=\(players) state=\(state.joins)j/\(state.leaves)l")
+}
+
+/// #1069, the other order: the disconnect takes its leave plan while the removal notice is
+/// held, so its identity fallback still reaches the rejoined entry; the retire then finds no
+/// binding.
+@Test("A host's keeper-only leave and rejoin under the session's own IDs, the disconnect before the notice: the disconnect leaves the rejoined entry (#1069)")
+func rejoinedEntryIsLeftByADisconnectBeforeTheNotice() async throws {
+    let f = try await rejoinFixture()
+    let hold = f.adapter.holdEntryNoticesForTesting()
+    try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
+    try await f.rejoin()
+    #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: f.session) }, "the disconnect never ended")
+    await f.keeper.waitForInFlightWorkForTesting()
+    hold.release()
+    _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+    #expect(await f.adapter.sessionsRemovedByHost == 0)
+    let state = await f.keeper.currentState()
+    let players = await f.keeper.playerCount()
+    #expect(players == 0 && state.joins == 2 && state.leaves == 2,
+            "players=\(players) state=\(state.joins)j/\(state.leaves)l")
+}
+
+private struct RejoinFixture {
+    let harness: AdapterTestHarness<LeaveByEntryState>
+    let transport: WebSocketTransport
+    let session = SessionID("s1")
+    var keeper: LandKeeper<LeaveByEntryState> { harness.land.keeper }
+    var adapter: TransportAdapter { harness.adapter }
+
+    /// The host's keeper-only rejoin under s1's own IDs: the entry is epoch 2.
+    func rejoin() async throws {
+        let decision = try await keeper.join( // keeper-entry: allow the row is about a host's keeper-only rejoin
+            session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
+            clientID: ClientID("c1"), sessionID: session, services: LandServices())
+        guard case .allow = decision else { Issue.record("control: the keeper's rejoin was denied"); return }
+        #expect(await keeper.playerCount() == 1, "control: the rejoin left no keeper entry")
+    }
+}
+
+/// p1 joined on s1 (client c1) through the adapter.
+private func rejoinFixture() async throws -> RejoinFixture {
     let definition = Land("leave-by-entry", using: LeaveByEntryState.self) {
         Rules {
             OnJoin { state, _ in state.joins += 1 }
@@ -59,22 +115,8 @@ func rejoinedEntryUnderTheSameIDsIsLeftByDisconnect() async throws {
     await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
     let harness = try await AdapterTestHarness(
         definition, initialState: LeaveByEntryState(), transport: transport, landID: "leave-by-entry")
-    let keeper = harness.land.keeper
-    let session = SessionID("s1")
-    _ = await transport.handleConnection(sessionID: session, connection: LeaveByEntryConnection())
+    _ = await transport.handleConnection(sessionID: SessionID("s1"), connection: LeaveByEntryConnection())
     let joined = try await harness.join("p1", session: "s1", client: "c1", connect: false)
     #expect(joined?.completedInTurn == true, "control: the join didn't complete")
-    // The host leaves and rejoins on the keeper alone, under the same IDs: the entry is epoch 2.
-    try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: session) // keeper-entry: allow the row is about a host's keeper-only leave
-    let decision = try await keeper.join( // keeper-entry: allow the row is about a host's keeper-only rejoin
-        session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-        clientID: ClientID("c1"), sessionID: session, services: LandServices())
-    guard case .allow = decision else { Issue.record("control: the keeper's rejoin was denied"); return }
-    #expect(await keeper.playerCount() == 1, "control: the rejoin left no keeper entry")
-    #expect(await withinHangBound { await transport.handleDisconnection(sessionID: session) }, "the disconnect never ended")
-    await keeper.waitForInFlightWorkForTesting()
-    let state = await keeper.currentState()
-    let players = await keeper.playerCount()
-    #expect(players == 0 && state.joins == 2 && state.leaves == 2,
-            "players=\(players) state=\(state.joins)j/\(state.leaves)l")
+    return RejoinFixture(harness: harness, transport: transport)
 }

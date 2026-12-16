@@ -7,9 +7,13 @@ import SwiftStateTurns
 package enum KeeperEntryNotice: Sendable, Equatable {
     /// `player`'s entry of this generation was inserted (any join: the transport's or a host's).
     case inserted(PlayerID, Epoch)
-    /// `player`'s entry of this generation was removed (a leave, a takeover's kick, a rolled-back
-    /// join).
+    /// `player`'s entry of this generation was removed (a leave, a rolled-back join).
     case removed(PlayerID, Epoch)
+    /// `player`'s entry of this generation was removed by a takeover's kick: a newer join of the
+    /// player is taking it over (#1069). The transport's takeover ends the old session (at the
+    /// kick, `retireSessionInStep`, or at the newer session's admission), so the adapter reads
+    /// this as a removal for its fence only and retires nothing on it.
+    case takenOver(PlayerID, Epoch)
     /// Every entry was cleared (the land's shutdown or failure). Terminal: no entry is inserted
     /// after it.
     case cleared

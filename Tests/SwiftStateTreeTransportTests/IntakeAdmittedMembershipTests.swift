@@ -197,6 +197,11 @@ extension LiveLandTurns {
     func generationForIntakeFence(_ playerID: PlayerID) -> Epoch? { core.read { $0.players[playerID]?.generation } }
 }
 
+/// Where a fixture keeps its notice hold (#1069).
+private final class NoticeHoldBox: Sendable {
+    let hold = Mutex<EntryNoticeHold?>(nil)
+}
+
 private struct IntakeFenceFixture {
     let landID: String
     let keeper: LandKeeper<IntakeFenceState>
@@ -266,11 +271,31 @@ private struct IntakeFenceFixture {
         }
     }
 
-    /// The keeper's leave alone: a change the adapter doesn't see.
+    /// The keeper's entry notices, parked from the first keeper-only leave on (#1069).
+    let noticeHold = NoticeHoldBox()
+
+    /// The keeper's leave alone: a change the adapter doesn't see. Since #1069 the keeper's
+    /// removal notice retires a session bound to the entry and closes it with 4018; these rows
+    /// test the intake's stamp fence, which covers the frames stepped between the removal and
+    /// that retire, so the notices are parked from here on (`holdEntryNoticesForTesting`): the
+    /// adapter's marks and bindings stay as they were before the leave. `releaseNotices` steps
+    /// them.
     func keeperLeave(_ player: PlayerID? = nil, _ client: ClientID? = nil) async throws {
         let player = player ?? self.player, client = client ?? self.client
+        let adapter = adapter
+        noticeHold.hold.withLock { if $0 == nil { $0 = adapter.holdEntryNoticesForTesting() } }
+        let before = await adapter.entryMarksForRetireTests(player)
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
         #expect(await generation(of: player) == nil, "control: the leave removed the entry")
+        #expect(await adapter.entryMarksForRetireTests(player) == before, "control: the removal notice wasn't parked")
+    }
+
+    /// Posts the parked notices and steps them (#1069): returns how many sessions they retired.
+    func releaseNotices() async -> Int {
+        let before = await adapter.sessionsRemovedByHost
+        noticeHold.hold.withLock { $0.take() }?.release()
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        return await adapter.sessionsRemovedByHost - before
     }
 
     func frame(_ input: IntakeFenceInput, amount: Int) throws -> Data {
@@ -440,6 +465,9 @@ struct IntakeAdmittedMembershipTests {
 
             #expect(await f.state.total == 0, "the frame of a membership that ended isn't applied (rejoins: \(rejoins))")
             #expect(f.refusals == [rejoins ? "replaced" : "left"])
+            // #1069: the removal, stepped now, retires the session still bound to the ended entry.
+            #expect(await f.releaseNotices() == 1, "the session wasn't retired (rejoins: \(rejoins))")
+            #expect(await f.adapter.isJoined(sessionID: f.session) == false)
         }
     }
 
@@ -658,6 +686,21 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 107)
     }
 
+    /// #1069: the removal notice stepped before the frame: the retire ended the session, so the
+    /// frame is dropped as an ended session's at the adapter and never reaches the intake.
+    @Test("T4d: the retire runs first: a frame sent after a keeper-only leave is dropped at the adapter, and the session is closed (#1069)")
+    func retireBeforeTheFrame() async throws {
+        let f = await IntakeFenceFixture()
+        try await f.libraryJoin()
+        try await f.keeper.leave(playerID: f.player, clientID: f.client, sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
+        try await f.send(.action, amount: 7).value
+        #expect(f.intakeTickets.isEmpty, "the frame of a retired session reached the intake: \(f.intakeTickets)")
+        #expect(f.refusals.isEmpty)
+        #expect(await f.state.total == 0)
+    }
+
     @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration")
     func neverDowngradeKeepsDeadGeneration() async throws {
         // Both paths since #700 4d-5 PR C (`entrySession`, as T6).
@@ -680,6 +723,9 @@ struct IntakeAdmittedMembershipTests {
         try await f.send(.action, amount: 100).value
         #expect(f.intakeTickets.last == "\(SenderTicket.entry(second))")
         #expect(await f.state.total == 100)
+        // #1069: the first entry's removal, stepped now, finds the session bound to the second.
+        #expect(await f.releaseNotices() == 0, "the first entry's removal retired the session bound to the second")
+        #expect(await f.adapter.isJoined(sessionID: f.session))
     }
 
     // MARK: Guards
