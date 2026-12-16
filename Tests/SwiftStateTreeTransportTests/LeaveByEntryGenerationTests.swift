@@ -47,15 +47,16 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
             "players=\(players) state=\(state.joins)j/\(state.leaves)l")
 }
 
-/// #1069: the host's keeper-only leave retires the session (4018) before its rejoin is stepped,
+/// #1069: wait for the host's keeper-only leave to retire the session (4018) before rejoining,
 /// so the session's later disconnect finds no member and leaves nothing: the rejoined entry is
 /// the host's to leave (`registerSession`'s contract). Before #1069 the disconnect left it.
 @Test("A host's keeper-only leave and rejoin under the session's own IDs: the leave retires the session, and the rejoined entry stays the host's (#1069)")
 func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
     let f = try await rejoinFixture()
     try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
-    // The retire runs before the rejoin: the removal notice is stepped first.
+    // Taking the notice can defer the retire to the adapter's next job.
     _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+    try #require(await f.connection.closed.waitForArrivals(1), "the session never closed")
     #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
     try await f.rejoin()
     #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: f.session) }, "the disconnect never ended")
@@ -91,6 +92,7 @@ func rejoinedEntryIsLeftByADisconnectBeforeTheNotice() async throws {
 private struct RejoinFixture {
     let harness: AdapterTestHarness<LeaveByEntryState>
     let transport: WebSocketTransport
+    let connection: HostRemovalConnection
     let session = SessionID("s1")
     var keeper: LandKeeper<LeaveByEntryState> { harness.land.keeper }
     var adapter: TransportAdapter { harness.adapter }
@@ -117,8 +119,9 @@ private func rejoinFixture() async throws -> RejoinFixture {
     await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
     let harness = try await AdapterTestHarness(
         definition, initialState: LeaveByEntryState(), transport: transport, landID: "leave-by-entry")
-    _ = await transport.handleConnection(sessionID: SessionID("s1"), connection: LeaveByEntryConnection())
+    let connection = HostRemovalConnection()
+    _ = await transport.handleConnection(sessionID: SessionID("s1"), connection: connection)
     let joined = try await harness.join("p1", session: "s1", client: "c1", connect: false)
     #expect(joined?.completedInTurn == true, "control: the join didn't complete")
-    return RejoinFixture(harness: harness, transport: transport)
+    return RejoinFixture(harness: harness, transport: transport, connection: connection)
 }

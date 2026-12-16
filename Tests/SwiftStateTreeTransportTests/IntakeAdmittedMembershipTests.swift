@@ -181,10 +181,15 @@ private actor IntakeFenceTransport: Transport {
     func start() async throws {}
     func stop() async throws {}
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
+    let closed = TestGate()
+
+    init() { closed.open() }
+
     /// The close codes sent, per session (#1069: T4d reads the retire's 4018).
     private(set) var closeCodes: [SessionID: [UInt16]] = [:]
     func closeSession(_ sessionID: SessionID, with close: SessionClose) async {
         closeCodes[sessionID, default: []].append(close.code)
+        await closed.arrive()
     }
     nonisolated var supportsCloseSession: Bool { true }
 }
@@ -293,6 +298,8 @@ private struct IntakeFenceFixture {
         #expect(await generation(of: player) == nil, "control: the leave removed the entry")
         #expect(await adapter.entryMarksForRetireTests(player) == before, "control: the removal notice wasn't parked")
     }
+
+    var closed: TestGate { transport.closed }
 
     /// The close codes the transport sent the session.
     func closeCodes(_ session: SessionID) async -> [UInt16] { await transport.closeCodes[session] ?? [] }
@@ -701,6 +708,7 @@ struct IntakeAdmittedMembershipTests {
         try await f.libraryJoin()
         try await f.keeper.leave(playerID: f.player, clientID: f.client, sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
         _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        try #require(await f.closed.waitForArrivals(1), "the session never closed")
         #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
         try await f.send(.action, amount: 7).value
         #expect(f.intakeTickets.isEmpty, "the frame of a retired session reached the intake: \(f.intakeTickets)")
