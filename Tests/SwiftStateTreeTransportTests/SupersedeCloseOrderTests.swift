@@ -657,6 +657,40 @@ struct CloseDecisionOrderTests {
         #expect(await old.closes == [SessionClose.Code.landFailed])
         await f.keeper.forceShutdown()
     }
+
+    /// The row above leaves one order to the scheduler: whether the writer had handed A's error
+    /// to the transport's session queue before the 4016 (#1603). This row forces the order that
+    /// leaked: the writer is idle, so the error and the ordered close's marker sit in the session
+    /// queue behind the held frame, and the at-once close cancels the drain with both buffered.
+    /// A cancelled drain reads its buffered elements (an `AsyncStream` delivers them after
+    /// `finish`), so only the drain's own check of its cancellation keeps them from going out.
+    @Test("An at-once close cancels the drain: a frame and a close marker already in the session queue never go out")
+    func atOnceCloseDropsFramesAlreadyInTheSessionQueue() async throws {
+        let f = await SupersedeFixture()
+        let bound = await f.transport.holdBoundClosesForTesting()
+        defer { bound.open() }
+        let old = HeldSendConnection()
+        let (generation, last) = try await joinWithHeldFrame(f, old)
+        await f.adapter.sendFinalFrameAndClose(error, kind: .text, to: a, generation: generation)
+        // The order the scheduler left open: the writer has handed the error and the ordered
+        // close to the transport, which queued both behind the held send.
+        await f.adapter.waitForOutboundIdleForTesting()
+        let drainEnd = try #require(await f.transport.drainEndForTesting(a))
+        await f.adapter.closeSessionsForLandFailure(
+            LandFailure(kind: .syncPlan, detail: "#1603", position: LandFailurePosition(stage: .syncPhase))
+        )
+        #expect(await old.closes == [SessionClose.Code.landFailed], "4016 while A's frame is held")
+        await old.releaseSends()
+        // The drain's end, not a wait on the writer: the drain is what could still send.
+        #expect(await drainEnd.value == .streamEnded, "the cancelled drain reached the close marker")
+        let events = await old.events
+        // The held send was already with the connection when the drain was cancelled: it ends,
+        // after the close, and nothing follows it.
+        #expect(events.suffix(2) == [.closed(SessionClose.Code.landFailed), .sent(last)], "\(events)")
+        #expect(!events.contains(.sent(error)), "the error went out after the 4016: \(events)")
+        #expect(await old.closes == [SessionClose.Code.landFailed])
+        await f.keeper.forceShutdown()
+    }
 }
 
 /// The adapter's retirement, called from the fence case in the adapter's isolation.
