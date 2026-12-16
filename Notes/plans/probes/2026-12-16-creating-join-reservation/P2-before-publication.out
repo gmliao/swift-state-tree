@@ -1,0 +1,11 @@
+# commit 738365467707c4a7f84102abaa21bb4e2810fd5d · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P2 timed=true publish held destructionCause=emptyTimeout
+P2 timed published=false
+P2 timed=false publish held destructionCause=nil
+P2 control afterLand published=true
+
+# Earlier ungated observation only. Cause unknown.
+# commit d95f6ede6cc59a84f8c4308982414f01ba5fe020 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+LandKeeper(join-attempt:one): attach refused (landEnded); a keeper's transport is attached once (#1522) landID=join-attempt:one, refusal=landEnded
+Created land was torn down before it was published (its initialization failed) landID=join-attempt:one
+Expectation failed: await gate.waitForArrivals(1)
