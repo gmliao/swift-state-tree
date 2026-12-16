@@ -31,7 +31,7 @@ related:
 
 **Fix.**
 - For every order a removed lock gave, write the row that holds the old waiter **past** the new one, across the window the lock spanned (r6b: at the keeper's facade, after the act, before the intake). Run it on the change before claiming another mechanism orders it.
-- Close the window where the old waiter still waits: here, the newer attempt's act voids the player's older attempts still at `keeperStarted` (`JoinAttemptEnd.voidBySupersede()`), and the keeper refuses a voided join at its begin. Mutant: no void → r6b red.
+- Check the order at the owner of the effect, with a fencing token: here, the router's attempt number reaches the keeper (`KeeperJoinCall.routerAttempt`), stored on the player's entry and on its in-flight attempts, and the keeper's intake refuses a numbered join older than either as stale (`isOlderThanPlayersRouterAttempts`, #548). A first fix voided the older attempts from the newer one's act (`voidBySupersede`); it closed this window but left the owner unchecked, and #548 replaced it. Mutant: `isOlderThanPlayersRouterAttempts` → `false` → r6b red.
 - Re-anchor each row that queued behind another owner on what still orders it: an item of the same session (a registration held after its keeper read), or the keeper's own order (a join parked behind the player's leave in flight). Give each family one mutant on its new anchor, shown red, so a re-anchor that lost its teeth shows.
 - Say which behaviour changed and is kept, rather than re-anchoring it silently: direct joins (no attempt number) are now ordered by their arrival at the intake, and a registration beside another session's held join registers and is superseded later.
 

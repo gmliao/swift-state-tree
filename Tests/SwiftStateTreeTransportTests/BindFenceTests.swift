@@ -348,6 +348,39 @@ struct BindFenceTests {
         #expect(await f.adapter.staleJoinAttemptsRefused == 0, "the ledger's refusal counted as stale")
     }
 
+    /// r2h (#546 B3-3d 1c-2e, §5's ledger fallback): r2 with the flip held, so the join hasn't
+    /// flipped when its connection ends: the ledger refuses the bind and the answer is nil, not
+    /// a stale refusal (`endedConnectionBindsRefused`, never `staleJoinAttemptsRefused`).
+    @Test("r2h: a held join whose socket closed after the transport's answer is answered nil by the ledger, not counted stale")
+    func heldJoinEndAfterSocketClosedIsRefusedByTheLedger() async throws {
+        let f = await BindFenceFixture()
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let gate = await f.holdTheJoinAnswer()
+        defer { gate.open() }
+        let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
+                authInfo: nil, connectionGeneration: 1,
+                joinResponse: testJoinResponseBuilder(landID: "bind-fence")
+            )
+        }
+        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.result.get() == nil, "the ledger's refusal answers nil")
+        #expect(await f.adapter.endedConnectionBindsRefused == 1)
+        #expect(await f.adapter.staleJoinAttemptsRefused == 0, "the ledger's refusal counted as stale")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the end bound an ended connection")
+        let forwarded = Task { await delegate.forward() }
+        try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.keeper.playerCount() == 0)
+    }
+
     /// r2b (Codex B6 on rev 1): a registration with no accepted generation, which the transport
     /// maps onto the live connection, is fenced on the generation the transport answered. The
     /// ticket stays live and no mark is raised, so the ledger is the only failing predicate.
@@ -438,6 +471,9 @@ struct BindFenceJoinEndTests {
         try #require(await closeGate.waitForArrivals(1), "stop never reached its close")
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The commit is an owed call after the answer (#1588): it lands before stop's close is
+        // let go, so stop's disconnect comes after it, as the row describes.
+        try #require(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
         #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")

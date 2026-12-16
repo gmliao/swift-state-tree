@@ -471,25 +471,25 @@ package struct AdapterMachine: FlowHost {
 
     /// Whether a flow is live or an ended flow's worker is still out.
     var hasBackgroundWork: Bool {
-        flows.records.keys.contains { membershipInstances[$0] == nil }
-            || flows.retiring.values.contains { membershipInstances[$0.instance] == nil }
+        flows.records.keys.contains { membershipInstances[$0] == nil } // unordered: count-contains
+            || flows.retiring.values.contains { membershipInstances[$0.instance] == nil } // unordered: count-contains
     }
 
     /// The epochs of the lag syncs that are live or whose ended worker is still out.
     func liveLagSyncEpochs() -> Set<UInt64> {
-        Set(lagSyncEpochs.values)
+        Set(lagSyncEpochs.values) // unordered: into-set-or-dict
     }
 
     /// Whether a lag sync of `epoch` is live, or ended with its worker still out.
     func lagSyncLive(epoch: UInt64) -> Bool {
-        lagSyncEpochs.values.contains(epoch)
+        lagSyncEpochs.values.contains(epoch) // unordered: count-contains
     }
 
     /// Drops the epochs of lag syncs that are neither live nor retiring.
     private mutating func pruneLagSyncEpochs() {
         guard !lagSyncEpochs.isEmpty else { return }
-        let retiring = Set(flows.retiring.values.map(\.instance))
-        lagSyncEpochs = lagSyncEpochs.filter { flows.records[$0.key] != nil || retiring.contains($0.key) }
+        let retiring = Set(flows.retiring.values.map(\.instance)) // unordered: into-set-or-dict
+        lagSyncEpochs = lagSyncEpochs.filter { flows.records[$0.key] != nil || retiring.contains($0.key) } // unordered: into-set-or-dict
     }
 
     /// Whether the condition `key` waits for holds, given what is live now.

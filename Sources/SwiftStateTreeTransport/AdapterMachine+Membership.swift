@@ -121,21 +121,13 @@ package enum JoinStartMapping: Sendable, Equatable {
     case held(generation: UInt64, owner: UInt64)
 }
 
-/// A join end's way through its chain (#546 B3-2a, plan §2.2), decided by its `decide` link
-/// (`TransportAdapter.joinEndDecide`) and carried to its bind. What isn't a flow value (the
-/// keeper's outcome, the admission's ticket, the answer) stays on the actor, by `key`.
+/// What a join answer's decision owes after its segment (#546 B3-3d 1c-2e): the entry to leave,
+/// the start's mapping to commit or undo, and what the bind read. Written by
+/// `TransportAdapter.decideJoinAnswer`, read by its owed calls (`runJoinAnswerOwed`).
 @PlainData
 package struct JoinEndPlan: FlowValue, Equatable {
-    /// The end's key on the actor (`pendingJoinEnds`); 0 names none.
-    package var key: UInt64
     package var sessionID: SessionID
     package var playerID: PlayerID
-    /// Whether the end goes on to the transport and the bind; false: it was answered at its
-    /// decision (refused, denied, stale, or failed).
-    package var proceeds: Bool = false
-    /// A join the keeper didn't admit in its step: the worker reads the keeper's entry before
-    /// the admission's act (`joinEndAdmit`).
-    package var needsEntryRead: Bool = false
     /// The entry generation the keeper's outcome carries (the session's sender ticket).
     package var entryGeneration: Epoch? = nil
     /// An entry the end leaves after its act (`leaveEntryLogged`): a stale or ended admission.
@@ -155,8 +147,7 @@ package struct JoinEndPlan: FlowValue, Equatable {
     /// committed after a bind that bound, undone otherwise.
     package var mappingOwner: UInt64? = nil
 
-    package init(key: UInt64, sessionID: SessionID, playerID: PlayerID) {
-        self.key = key
+    package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID
         self.playerID = playerID
     }
@@ -224,7 +215,7 @@ package struct MembershipLanesSnapshot: Sendable, Equatable {
     package let land: MembershipLane
 
     /// No lane is owned and none has a queue.
-    package var allFree: Bool { land.isFree && sessions.values.allSatisfy(\.isFree) }
+    package var allFree: Bool { land.isFree && sessions.values.allSatisfy(\.isFree) } // unordered: count-contains
 }
 
 /// The names a membership flow acquires (`acquires:`).
@@ -277,12 +268,12 @@ extension AdapterMachine {
     mutating func endQueuedJoinStart(itemKey key: UInt64, _ turn: inout Turn<AdapterMachine>) {
         // Live instances only: a start the teardown already ended can still be retiring (its
         // worker out), and is neither this end's nor kept.
-        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key && flowIsLive($0.key) }.keys)
+        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key && flowIsLive($0.key) }.keys) // unordered: into-set-or-dict
         guard !picked.isEmpty else { return }
         let kept = flowEnd(where: { id, _ in picked.contains(id) }, skippingCommitted: true, &turn)
         joinStartEndsKeptAfterCommit += kept.count
         // The ends that happened: `flowEnd` ends nothing on a failed or ended core.
-        joinStartsEndedByExpiry += picked.filter { !flowIsLive($0) }.count
+        joinStartsEndedByExpiry += picked.filter { !flowIsLive($0) }.count // unordered: count-contains
     }
 
     mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
@@ -387,8 +378,8 @@ extension AdapterMachine {
     /// Drops the items of instances that are neither live nor retiring.
     private mutating func pruneMembershipInstances() {
         guard !membershipInstances.isEmpty else { return }
-        let retiring = Set(flows.retiring.values.map(\.instance))
-        membershipInstances = membershipInstances.filter { flows.records[$0.key] != nil || retiring.contains($0.key) }
+        let retiring = Set(flows.retiring.values.map(\.instance)) // unordered: into-set-or-dict
+        membershipInstances = membershipInstances.filter { flows.records[$0.key] != nil || retiring.contains($0.key) } // unordered: into-set-or-dict
     }
 }
 

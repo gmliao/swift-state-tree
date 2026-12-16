@@ -1584,6 +1584,8 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(events.first == "joinResponse", "\(events)")
         #expect(!events.contains { $0.hasPrefix("error:") }, "a denial after the JoinResponse: \(events)")
         #expect(events.filter { $0.hasPrefix("close:") } == ["close:\(SessionClose.Code.superseded)"], "\(events)")
+        // The hold is settled by the join answer's owed calls, which run after the answer.
+        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await h.transport.mappingHoldsTaken == 1)
         #expect(await h.transport.mappingHoldsSettled + h.transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
     }

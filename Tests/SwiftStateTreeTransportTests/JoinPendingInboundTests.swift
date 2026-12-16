@@ -612,14 +612,14 @@ struct JoinPendingInboundTests {
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
         }
-        // `registerBind`, `joinEndBind` and `admitJoining` replace a live ticket and end the
+        // `registerBind`, `bindJoin` and `admitJoining` replace a live ticket and end the
         // session's inbound queue there (`endInboundQueue`). `_registerSessionQueued` and
         // `withInitialSync` issue only when the session has no ticket, so it has no queue.
         #expect(sites == [
             "_registerSessionQueued issue", "registerBind renew", "withInitialSync issue",
-            "admitJoining issue", "joinEndBind renew",
+            "admitJoining issue", "bindJoin renew",
         ], "a new site that renews or issues the session's ticket must end its inbound queue; list it here")
-        for replacing in ["registerBind", "joinEndBind", "admitJoining"] {
+        for replacing in ["registerBind", "bindJoin", "admitJoining"] {
             #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
         }
     }

@@ -31,6 +31,8 @@ struct KeeperJoinAttempt: Sendable {
     /// The returning player's place (`rejoinReservations`), held from intake to the insert or the
     /// attempt's end when its entry was taken over or its leave is in flight (#852).
     var place: Epoch?
+    /// The router's attempt number this attempt carries (#548), compared by a later intake.
+    var routerAttempt: UInt64?
 }
 
 // MARK: - The flow's values
@@ -53,6 +55,8 @@ struct KeeperJoinFlowCall: FlowValue {
     let clientID: ClientID
     let sessionID: SessionID
     let admitThroughTransport: Bool
+    /// The router's attempt number (`KeeperJoinCall.routerAttempt`), nil when none (#548).
+    let routerAttempt: UInt64?
 
     init(attempt: UInt64, caller: InputID, _ call: KeeperJoinCall) {
         self.attempt = attempt
@@ -65,6 +69,7 @@ struct KeeperJoinFlowCall: FlowValue {
         self.clientID = call.clientID
         self.sessionID = call.sessionID
         self.admitThroughTransport = call.admitThroughTransport
+        self.routerAttempt = call.routerAttempt
     }
 
     /// The session CanJoin is given, as the call carried it.
@@ -410,6 +415,10 @@ extension KeeperModel {
     /// what the takeover gate waits for.
     func joinIntake(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall) -> FlowVerdict<KeeperJoinIntakePlan> {
         if refusesUnverifiedFlowJoin(behavior, call, of: call.requested) { return .refuse(JoinError.alreadyJoined) }
+        // #548: a router attempt older than the one that holds the player's entry, or than one of
+        // the player's attempts in flight, is stale. Without it, an older attempt whose intake
+        // came late (held before the keeper, on another session) takes over the newer entry.
+        if isOlderThanPlayersRouterAttempts(call) { return .refuse(KeeperJoinFlowRefusal.stale(player: call.requested)) }
         if let leaving = membership.leavesInFlight[call.requested] { return .accept(.awaitLeave(leaving)) }
         // A second join of the session that already owns the player's live entry isn't a
         // takeover: there is no other session to retire (the kick saves that other session's
@@ -447,8 +456,19 @@ extension KeeperModel {
             leave = membership.leavesInFlight[player]
             holdsPlace = true
         }
-        membership.beginAttempt(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace)
+        membership.beginAttempt(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace, routerAttempt: call.routerAttempt)
         return KeeperJoinAdmitted(call: call, leave: leave)
+    }
+
+    /// Whether `call` carries a router attempt number older than the player's entry's or an
+    /// in-flight attempt's (#548). A call without a number (a direct join) is never older; an
+    /// entry or attempt without one doesn't make a numbered call older.
+    func isOlderThanPlayersRouterAttempts(_ call: KeeperJoinFlowCall) -> Bool {
+        guard let mine = call.routerAttempt else { return false }
+        if let theirs = players[call.requested]?.routerAttempt, theirs > mine { return true }
+        return membership.joinAttempts.contains { key, attempt in
+            key != call.attempt && attempt.requested == call.requested && (attempt.routerAttempt.map { $0 > mine } ?? false)
+        }
     }
 
     /// The flow's identity rule (#1097 step 6, §4.7.3): an unverified session, on a land that
@@ -586,6 +606,7 @@ extension KeeperModel {
         let player = decided.player
         let row = frame.joinRow(call.caller, behavior)
         var entry = KeeperPlayerEntry(deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata)
+        entry.routerAttempt = call.routerAttempt
         entry.clientID = call.clientID
         entry.lastSessionID = call.sessionID
         let generation = entryGenerations.next()

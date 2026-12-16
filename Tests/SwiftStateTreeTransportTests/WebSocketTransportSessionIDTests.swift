@@ -205,7 +205,6 @@ struct WebSocketTransportSessionIDTests {
         let generation = await transport.connectionGeneration(for: id)
         await transport.sendSessionFrames([SessionFrame(data: Data("error".utf8), sessionID: id, connectionGeneration: generation)])
         #expect(await stall.waitForArrivals(1))
-        let markerClose = await markerCloseSignal(on: transport)
         // Taken before the close removes the queue.
         let drainEnd = try #require(await transport.drainEndForTesting(id))
         await transport.closeSessionAfterQueuedFrames(id, timeout: .milliseconds(50))
@@ -214,21 +213,19 @@ struct WebSocketTransportSessionIDTests {
         #expect(await closed.waitForArrivals(1), "the timer closed the session")
         stall.open()
         #expect(await sent.waitForArrivals(1), "the stalled send finished")
-        // The stalled send finishes after the close; the marker's own close doesn't run again.
-        // Counted once the drain has ended and, if it read the marker, once the marker's close
-        // has run (#663).
+        // The stalled send finishes after the close. The bound's close cancelled the drain before
+        // the send returned, with only the marker left in the stream: the cancelled drain ends
+        // with its stream and never reads the marker, so its close doesn't run again (#663, #1603).
         let end = await drainEnd.value
-        #expect(end != .sendFailed)
-        if end == .closeMarker {
-            #expect(await markerClose.waitForArrivals(1), "the marker's close ran")
-        }
+        #expect(end == .streamEnded, "the cancelled drain read the marker: \(end)")
         #expect(await connection.entries.filter { $0 == .close }.count == 1, "\(end)")
     }
 
     /// `disconnected`: the client disconnects while the drain is held in a send, before any close
     /// marker, so the drain ends with its stream. Otherwise the close queues its marker behind the
     /// frame and the drain reaches it. (A bound that closes the session while the drain is held
-    /// still leaves the marker in the stream: the drain reads it once the send returns.)
+    /// cancels the drain: it ends with its stream once the send returns, without reading the
+    /// marker, as `stalledClientIsClosedAfterTimeout` checks.)
     @Test("drainEndForTesting names how the drain ended: at its close marker, or with its stream (#663)", arguments: [false, true])
     func drainEndNamesBothEnds(disconnected: Bool) async throws {
         let transport = WebSocketTransport()

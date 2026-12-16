@@ -73,7 +73,9 @@ declaration of `name` as something else then still hides a dependency's dictiona
 through that receiver; the self-test pins that fallback.
 Shapes it still misses (#1105 n2; none occurs in the module today): a typealias'd dictionary, a
 bare `: Set =`, `reduce(into: [:])`, `[K: V](…)` with arguments and `.union` results, tuple
-destructuring, and a dictionary passed to a generic `Sequence` function. A chain split by more
+destructuring, a dictionary passed to a generic `Sequence` function, and a `.filter` result
+iterated on the line that tags its source (`for (k, v) in d.filter { … } // unordered: into-set-or-dict`:
+one tag covers both, though only the filter goes into a dictionary). A chain split by more
 than one line break or through a closure's body is missed too; comments and one-line string
 literals are ignored, a block comment is read as code. A SwiftSyntax version would close them.
 
@@ -106,15 +108,8 @@ SCOPE = [
     "LandRouter.swift",
     "WebSocketTransport.swift",
 ]
-_REWRITE = "until #546 2c/2d merge: that change rewrites this file; its sites are tagged or fixed after"
-PENDING = {
-    "TransportAdapter.swift": _REWRITE,
-    "TransportAdapter+Flows.swift": _REWRITE,
-    "AdapterMachine.swift": _REWRITE,
-    "AdapterMachine+Membership.swift": _REWRITE,
-    "AdapterMachine+Lag.swift": _REWRITE,
-    "LandRouter.swift": _REWRITE,
-}
+# Empty since #546 2c/2d: their six files' sites are sorted or tagged (#1580).
+PENDING: dict = {}
 TAGS = {
     "sorted-after",
     "into-set-or-dict",
@@ -735,8 +730,7 @@ def self_test() -> int:
             print(f"self-test FAIL: {body!r}: expected {expected}, got {got}")
             failures += 1
     # The pending list is pinned: an entry added or dropped changes this test (#1584 review S2).
-    pinned = {"TransportAdapter.swift", "TransportAdapter+Flows.swift", "AdapterMachine.swift",
-              "AdapterMachine+Membership.swift", "AdapterMachine+Lag.swift", "LandRouter.swift"}
+    pinned: set = set()
     if set(PENDING) != pinned:
         print(f"self-test FAIL: PENDING is {sorted(PENDING)}, pinned {sorted(pinned)}")
         failures += 1
@@ -751,11 +745,15 @@ def self_test() -> int:
         if check(root, sink) != 1:
             print("self-test FAIL: an untagged site in a scope file passed")
             failures += 1
-        (root / MODULE / "LandRouter.swift").unlink()
+        # A pending entry, added for this case, whose file doesn't exist.
         (root / MODULE / "SyncPlanning.swift").write_text(decls, encoding="utf-8")
-        if check(root, sink) != 1:
-            print("self-test FAIL: a pending entry for a missing file passed")
-            failures += 1
+        PENDING["LandRouter.swift"] = "until #1"
+        try:
+            if check(root, sink) != 1:
+                print("self-test FAIL: a pending entry for a missing file passed")
+                failures += 1
+        finally:
+            del PENDING["LandRouter.swift"]
         (root / MODULE / "LandRouter.swift").write_text("", encoding="utf-8")
         # A package or public property of a module the scope depends on is a candidate
         # (AdapterMachine's `flows.retiring`, declared in SwiftStateTurns); an internal one or a
@@ -799,14 +797,13 @@ def self_test() -> int:
         if check(root, sink) != 0:
             print("self-test FAIL: a clean tree with every pending file failed")
             failures += 1
-        saved = PENDING["LandRouter.swift"]
         PENDING["LandRouter.swift"] = ""
         try:
             if check(root, sink) != 1:
                 print("self-test FAIL: a pending entry with no issue in its reason passed")
                 failures += 1
         finally:
-            PENDING["LandRouter.swift"] = saved
+            del PENDING["LandRouter.swift"]
         sink.close()
     print("unordered-iteration self-test: " + ("FAIL" if failures else f"OK ({len(cases) + 10} cases)"))
     return 1 if failures else 0

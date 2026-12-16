@@ -121,6 +121,23 @@ private func signal() -> TestGate {
 
 @Suite("LandRouter: the land a join names (#1215)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct LandRouterLookupTests {
+    /// #1580: `getSessions(for:)` answered in the bound-session map's iteration order, which
+    /// follows the process's hash seed. It answers in session-ID order. Run the row in separate
+    /// processes: one process has one seed.
+    @Test("getSessions(for:) answers the land's sessions in session-ID order (#1580)")
+    func getSessionsIsSorted() async throws {
+        let h = try LookupHarness.make(allowAutoCreateOnJoin: true)
+        _ = try await h.create(lookupLand())
+        for n in [5, 3, 1, 4, 2] {
+            let session = SessionID("s\(n)")
+            _ = await h.connect(session)
+            try await h.join(session, player: "p\(n)").value
+            await h.router.waitForNoPendingFlipForTesting()
+        }
+        let sessions = await h.router.getSessions(for: h.landID).map(\.rawValue)
+        #expect(sessions == ["s1", "s2", "s3", "s4", "s5"], "sessions \(sessions)")
+    }
+
     @Test("with auto-create on, a join to a draining instance waits for its destruction and joins the fresh one")
     func joinToDrainingInstanceGetsTheFreshOne() async throws {
         let h = try LookupHarness.make(allowAutoCreateOnJoin: true)
