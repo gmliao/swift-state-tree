@@ -352,7 +352,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
     func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
-        joiningSessions[sessionID]?.inTurn?.failed == true
+        joiningSessions[sessionID]?.inTurn.failed == true
     }
 
     /// `sessionID`'s flip waiter's result, described: "unresolved" before it has one; nil with
@@ -637,9 +637,8 @@ package actor TransportAdapter: TransportDelegate {
         let playerID: PlayerID
         let playerSlot: Int32
         let ticket: SessionTicket
-        /// Set when the join completes in a turn (in-turn path with a JoinResponse builder):
-        /// the session flips to joined in the commit of a full sync phase.
-        var inTurn: InTurnJoin?
+        /// The session flips to joined in the commit of a full sync phase.
+        var inTurn: InTurnJoin
         /// Targeted events held for an in-turn join until its flip (#69), as encoded event
         /// frames in arrival order. The flip sends them after its firstSync; a join that ends
         /// without a flip discards them.
@@ -772,10 +771,7 @@ package actor TransportAdapter: TransportDelegate {
     /// Joins flipped in a committed sync phase so far, and failures by reason (diagnostics).
     private(set) var inTurnJoinFlips = 0
     /// Targeted events (`.session`, `.client`, `.player`, `.players`) addressed to a joining
-    /// session and not delivered to it: those discarded with an in-turn join that failed (its
-    /// held events, and on `eventOverflow` the overflowing one), and on the path without an
-    /// in-turn join every one addressed to a joining session. 0 in a run where every in-turn
-    /// join succeeds. Counted, with a rate-limited debug log, so the gap is visible.
+    /// session that failed before its flip, including the event that overflowed the queue.
     private(set) var eventsDroppedForJoiningSessions = 0
     /// Initial syncs dropped after their state read because the session's ticket ended or its
     /// membership changed during the read (#98): nothing was committed for them (diagnostics).
@@ -867,7 +863,7 @@ package actor TransportAdapter: TransportDelegate {
         let authInfo: AuthenticatedInfo?
         /// Builds the JSON JoinResponse from the final playerID and slot. With it, an in-turn
         /// admission completes the join in a turn (`InTurnJoin`).
-        let joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?
+        let joinResponse: @Sendable (PlayerID, Int32) throws -> Data
         /// When the join's budget runs out (#104): the flip waits for what is left of it.
         let joinDeadline: ContinuousClock.Instant?
         /// The router's attempt number, for the stale checks.
@@ -1966,7 +1962,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Whether `sessionID` is admitted by a join that completes in a turn and hasn't flipped.
     func isJoiningInTurn(_ sessionID: SessionID) -> Bool {
-        joiningSessions[sessionID]?.inTurn != nil
+        isJoining(sessionID)
     }
 
     /// This land's sessions of `playerID`, for `.player` frames.
@@ -2047,7 +2043,7 @@ package actor TransportAdapter: TransportDelegate {
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         ticket: SenderTicket,
-        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) throws -> Data, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil,
+        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) throws -> Data, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?),
         clears: SyncStreamClearSink? = nil
     ) -> JoinAdmission {
         applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears)
@@ -2063,31 +2059,29 @@ package actor TransportAdapter: TransportDelegate {
         // frames ends with it, counted (#1609, Codex S; the old drain's ticket check did this).
         endInboundQueue(sessionID)
         let ticket = sessionTickets.issue(SessionLifeKey(sessionID))
-        var joining = JoiningSession(playerID: playerID, playerSlot: slot, ticket: ticket)
-        if let inTurn {
-            let response: Data
-            do {
-                response = try inTurn.joinResponse(playerID, slot)
-            } catch {
-                // The keeper takes failure mail immediately after admission, before OnJoin.
-                closeAndNoteOutsideTurn(LandFailure(
-                    kind: .responseEncode, detail: "JoinResponse did not encode",
-                    position: LandFailurePosition(stage: .input)
-                ))
-                return .notAdmitted
-            }
-            nextInTurnJoinOrder += 1
-            joining.inTurn = InTurnJoin(
-                joinSequence: inTurn.joinSequence,
-                order: nextInTurnJoinOrder,
-                joinResponse: response,
-                consumed: inTurn.joinSequence == nil,
-                attemptEnd: inTurn.attemptEnd
-            )
-            startJoinWaiter(sessionID: sessionID, ticket: ticket, joinDeadline: inTurn.joinDeadline, attemptEnd: inTurn.attemptEnd)
+        let response: Data
+        do {
+            response = try inTurn.joinResponse(playerID, slot)
+        } catch {
+            // The keeper takes failure mail immediately after admission, before OnJoin.
+            closeAndNoteOutsideTurn(LandFailure(
+                kind: .responseEncode, detail: "JoinResponse did not encode",
+                position: LandFailurePosition(stage: .input)
+            ))
+            return .notAdmitted
         }
+        nextInTurnJoinOrder += 1
+        let flip = InTurnJoin(
+            joinSequence: inTurn.joinSequence,
+            order: nextInTurnJoinOrder,
+            joinResponse: response,
+            consumed: inTurn.joinSequence == nil,
+            attemptEnd: inTurn.attemptEnd
+        )
+        let joining = JoiningSession(playerID: playerID, playerSlot: slot, ticket: ticket, inTurn: flip)
+        startJoinWaiter(sessionID: sessionID, ticket: ticket, joinDeadline: inTurn.joinDeadline, attemptEnd: inTurn.attemptEnd)
         joiningSessions[sessionID] = joining
-        return joining.inTurn == nil ? .admitted : .admittedCompletesInTurn
+        return .admittedCompletesInTurn
     }
 
     /// The waiter of an in-turn join and its timeout. The timeout runs through the membership
@@ -2263,7 +2257,7 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
-        guard joiningSessions[sessionID]?.ticket == ticket, joiningSessions[sessionID]?.inTurn != nil else { return }
+        guard joiningSessions[sessionID]?.ticket == ticket else { return }
         failInTurnJoin(sessionID: sessionID, reason: .timeout)
     }
 
@@ -2286,7 +2280,7 @@ package actor TransportAdapter: TransportDelegate {
         if removeRecord {
             joiningSessions.removeValue(forKey: sessionID)
         } else {
-            joiningSessions[sessionID]?.inTurn?.failed = true
+            joiningSessions[sessionID]?.inTurn.failed = true
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return }
         inTurnJoinFailures[reason, default: 0] += 1
@@ -2333,11 +2327,11 @@ package actor TransportAdapter: TransportDelegate {
         guard !joinFlipHeldForTesting else { return [] }
         return joiningSessions
             .filter { entry in // unordered: sorted-after
-                guard let inTurn = entry.value.inTurn, inTurn.isReadyToFlip else { return false }
+                guard entry.value.inTurn.isReadyToFlip else { return false }
                 return sessionTickets.isCurrent(entry.value.ticket)
             }
             .map { (sessionID: $0.key, joining: $0.value) }
-            .sorted { ($0.joining.inTurn?.order ?? 0) < ($1.joining.inTurn?.order ?? 0) }
+            .sorted { $0.joining.inTurn.order < $1.joining.inTurn.order }
             .prefix(limit)
             .map { $0 }
     }
@@ -2345,16 +2339,16 @@ package actor TransportAdapter: TransportDelegate {
     /// `LandKeeperTransport.noteJoinInputsConsumed`, on the keeper's executor.
     func noteJoinInputsConsumedIsolated(_ results: [JoinInputResult]) {
         for result in results {
-            guard let (sessionID, _) = joiningSessions.first(where: { $0.value.inTurn?.joinSequence == result.sequence }) else { // unordered: count-contains
+            guard let (sessionID, _) = joiningSessions.first(where: { $0.value.inTurn.joinSequence == result.sequence }) else { // unordered: count-contains
                 continue
             }
-            joiningSessions[sessionID]?.inTurn?.consumed = true
+            joiningSessions[sessionID]?.inTurn.consumed = true
         }
     }
 
     /// Whether `sessionID`'s in-turn join has registered with the transport (tests only).
     func isInTurnJoinRegisteredForTesting(_ sessionID: SessionID) -> Bool {
-        joiningSessions[sessionID]?.inTurn?.transportRegistered == true
+        joiningSessions[sessionID]?.inTurn.transportRegistered == true
     }
 
     /// Whether a join is ready to flip (tests only).
@@ -2369,7 +2363,7 @@ package actor TransportAdapter: TransportDelegate {
         // re-arms a join sync turn at once (a busy loop that, on the core, outlives the land).
         guard !joinFlipHeldForTesting else { return false }
         return joiningSessions.values.contains { joining in // unordered: count-contains
-            joining.inTurn?.isAwaitingJoinSync == true && sessionTickets.isCurrent(joining.ticket)
+            joining.inTurn.isAwaitingJoinSync && sessionTickets.isCurrent(joining.ticket)
         }
     }
 
@@ -2722,7 +2716,7 @@ package actor TransportAdapter: TransportDelegate {
             playerID: playerID,
             authInfo: expected.authInfo,
             ticket: .entry(entryGeneration),
-            inTurn: expected.joinResponse.map { (joinSequence: joinSequence, joinResponse: $0, joinDeadline: expected.joinDeadline, attemptEnd: expected.attemptEnd) },
+            inTurn: (joinSequence, expected.joinResponse, expected.joinDeadline, expected.attemptEnd),
             clears: clears
         )
         if case .notAdmitted = admission { return .notAdmitted }
@@ -2750,7 +2744,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         joinAttempts[sessionID]?.boundInStep = true
         joinAttempts[sessionID]?.clearedEndedMark = clearedEndedMark
-        joiningSessions[sessionID]?.inTurn?.transportRegistered = true
+        joiningSessions[sessionID]?.inTurn.transportRegistered = true
     }
 
     /// The end of a join that flipped and then ended before its end ran (1c-2b): it answers
@@ -2760,8 +2754,7 @@ package actor TransportAdapter: TransportDelegate {
     /// the supersede's close) answers the connection. Not `nil`, which the router reads as a
     /// denial and counts (Codex M1 on #1564), and which would leave the flip's waiter (M2).
     private func flippedJoinAnswer(sessionID: SessionID, playerID: PlayerID, slot: Int32) -> Result<JoinResult?, any Error> {
-        var result = JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: slot)
-        result.completedInTurn = true
+        let result = JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: slot)
         return .success(result)
     }
 
@@ -2791,7 +2784,7 @@ package actor TransportAdapter: TransportDelegate {
         // The router answers this refusal through its ordinary error path; the abandon settles
         // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
         // §R6.2, transitional until PR 1c's cell 4b operation).
-        if let end = joining.inTurn?.attemptEnd {
+        if let end = joining.inTurn.attemptEnd {
             let took = takeRouterAnswer(sessionID, attemptEnd: end)
             #if DEBUG
             abandonTakesForTesting[sessionID] = took
@@ -2959,7 +2952,7 @@ package actor TransportAdapter: TransportDelegate {
         public let playerSlot: Int32
         /// The adapter commits the JoinResponse and firstSync after OnJoin.
         @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
-        public var completedInTurn: Bool = false
+        public var completedInTurn: Bool = true
     }
 
     /// - Parameter connectionGeneration: The transport connection generation read when the
@@ -3009,9 +3002,7 @@ package actor TransportAdapter: TransportDelegate {
             joinResponse: joinResponse,
             joinAttempt: joinAttempt
         ) else { return nil }
-        if result.completedInTurn {
-            try await awaitJoined(sessionID: sessionID)
-        }
+        try await awaitJoined(sessionID: sessionID)
         return result
     }
 
@@ -3075,7 +3066,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64?,
-        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
@@ -3163,7 +3154,7 @@ package actor TransportAdapter: TransportDelegate {
         let clientID: ClientID
         let authInfo: AuthenticatedInfo?
         let connectionGeneration: UInt64?
-        let joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?
+        let joinResponse: @Sendable (PlayerID, Int32) throws -> Data
         let joinAttempt: UInt64?
         let joinDeadline: ContinuousClock.Instant?
         let attemptEnd: JoinAttemptEnd?
@@ -3207,7 +3198,7 @@ package actor TransportAdapter: TransportDelegate {
         clientID: ClientID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64?,
-        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?,
@@ -3628,7 +3619,6 @@ package actor TransportAdapter: TransportDelegate {
         // The flip moved the session's ticket from its joining record to the session.
         let carried = flipped ? sessionTickets.ticket(for: SessionLifeKey(sessionID)) : joining?.ticket
         plan.slot = record.flippedSlot ?? joining?.playerSlot ?? 0
-        plan.completesInTurn = flipped || joining?.inTurn != nil
         guard let carried, var ticket = sessionTickets.resolve(carried) else {
             assertionFailure("cell 5 read a current ticket in this segment")
             memberJoinAttempts.removeValue(forKey: sessionID)
@@ -3671,25 +3661,18 @@ package actor TransportAdapter: TransportDelegate {
             }
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
-        if plan.completesInTurn {
-            // Ready once registered (and its OnJoin consumed): a land without periodic sync runs
-            // the sync phase that flips it; one with it flips at its next sync. Same segment as
-            // the check: the record must still be this admission's.
-            let stillJoining = joiningSessions[sessionID]?.ticket == ticket
-            if stillJoining {
-                joiningSessions[sessionID]?.inTurn?.transportRegistered = true
-            }
-            var result = JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: plan.slot)
-            result.completedInTurn = true
-            // #1328 (§R16.2.4): a join its commit step's sync pass flipped (a tick land's commit
-            // tick, a tickless land's OnJoin turn) asks for no sync turn. One still joining (a
-            // held flip) asks for the turn that flips it.
-            return (.success(result), JoinEndFollowUp(requestSync: stillJoining))
+        // Ready once registered (and its OnJoin consumed): a land without periodic sync runs
+        // the sync phase that flips it; one with it flips at its next sync. Same segment as
+        // the check: the record must still be this admission's.
+        let stillJoining = joiningSessions[sessionID]?.ticket == ticket
+        if stillJoining {
+            joiningSessions[sessionID]?.inTurn.transportRegistered = true
         }
-        // The initial state snapshot isn't sent here: the caller first sends the join response,
-        // then calls `syncStateForNewPlayer()`, so the client knows the join succeeded before
-        // it receives the state.
-        return (.success(JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: plan.slot)), JoinEndFollowUp())
+        let result = JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: plan.slot)
+        // #1328 (§R16.2.4): a join its commit step's sync pass flipped (a tick land's commit
+        // tick, a tickless land's OnJoin turn) asks for no sync turn. One still joining (a
+        // held flip) asks for the turn that flips it.
+        return (.success(result), JoinEndFollowUp(requestSync: stillJoining))
     }
 
     /// §3's stale fallback: the land's closing under the teardown's latch Z (Codex C-M4: the
@@ -4542,7 +4525,7 @@ package actor TransportAdapter: TransportDelegate {
             SyncPhaseJoiner(
                 recipient: SyncPhaseRecipient(sessionID: entry.sessionID, playerID: entry.joining.playerID),
                 ticket: entry.joining.ticket,
-                joinResponse: entry.joining.inTurn?.joinResponse ?? Data()
+                joinResponse: entry.joining.inTurn.joinResponse
             )
         }
         do {
@@ -5090,19 +5073,22 @@ package actor TransportAdapter: TransportDelegate {
     /// admission, but the session isn't registered with the transport yet: neither the adapter's
     /// record nor, over a `WebSocketTransport`, the transport's player table has it.
     package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
-        guard let joining = joiningSessions[sessionID], let inTurn = joining.inTurn,
-              !inTurn.transportRegistered else { return false }
+        guard let joining = joiningSessions[sessionID], !joining.inTurn.transportRegistered else { return false }
         guard let webSocket = transport as? WebSocketTransport else { return true }
         let registered = await webSocket.playerSessionsForTesting(joining.playerID).contains(sessionID)
         // Re-read after the await: the join may have registered meanwhile.
-        return !registered && joiningSessions[sessionID]?.inTurn?.transportRegistered == false
+        return !registered && joiningSessions[sessionID]?.inTurn.transportRegistered == false
     }
 
-    /// Tests: an expected admission for `sessionID`, as a join's start leaves it
-    /// before the keeper's join (no join response, so not completed in a turn): a case calls the
-    /// in-step admission (`admitJoiningSessionInStep`) without a turn core around it.
-    package func expectAdmissionForTesting(_ sessionID: SessionID) {
-        joinAttempts[sessionID] = JoinAttemptRecord(handle: nil, authInfo: nil, joinResponse: nil, joinDeadline: nil, attempt: nil, attemptEnd: nil, connectionGeneration: nil, requestedPlayer: PlayerID(""))
+    /// Tests insert a start record before calling the in-step admission directly.
+    package func expectAdmissionForTesting(
+        _ sessionID: SessionID,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data
+    ) {
+        joinAttempts[sessionID] = JoinAttemptRecord(
+            handle: nil, authInfo: nil, joinResponse: joinResponse, joinDeadline: nil,
+            attempt: nil, attemptEnd: nil, connectionGeneration: nil, requestedPlayer: PlayerID("")
+        )
     }
 
 
@@ -5878,7 +5864,7 @@ package actor TransportAdapter: TransportDelegate {
     private func discardHeldEvents(of sessionID: SessionID, includingQueued: Bool = false) {
         guard let joining = joiningSessions[sessionID] else { return }
         var count = joining.heldEvents.count
-        if includingQueued && useStateUpdateWithEvents && joining.inTurn != nil {
+        if includingQueued && useStateUpdateWithEvents {
             count += pendingTargetedEventBodies(
                 events: pendingEventManager,
                 for: sessionID,
@@ -6070,8 +6056,8 @@ package actor TransportAdapter: TransportDelegate {
             // The commit owns a routed join's success: it takes the router's answer first, in
             // this segment (#546 B3-3d §R6.2). A failed take (a close or a disconnect took it)
             // flips nothing: the join fails, and its frames are filtered below.
-            if let end = joiningSessions[flip.sessionID]?.inTurn?.attemptEnd, !takeRouterAnswer(flip.sessionID, attemptEnd: end) {
-                joiningSessions[flip.sessionID]?.inTurn?.failed = true
+            if let end = joiningSessions[flip.sessionID]?.inTurn.attemptEnd, !takeRouterAnswer(flip.sessionID, attemptEnd: end) {
+                joiningSessions[flip.sessionID]?.inTurn.failed = true
                 #if DEBUG
                 failedCommitTakesForTesting.append(flip.sessionID)
                 #endif
@@ -6099,7 +6085,7 @@ package actor TransportAdapter: TransportDelegate {
             #endif
             // Before the JoinResponse is enqueued below: once the client holds it, the router
             // must already answer a second join as joined (#867).
-            joining.inTurn?.attemptEnd?.markFlipped()
+            joining.inTurn.attemptEnd?.markFlipped()
             joinWaiters[flip.sessionID]?.resolve(.success(()))
         }
         #if DEBUG

@@ -258,11 +258,15 @@ struct SyncStreamLeaveReplayTests {
 
         // A second session of p2, admitted in a core's step.
         await adapter.onConnect(sessionID: SessionID("s2b"), clientID: ClientID("c-s2b"))
-        await adapter.expectAdmissionForTesting(SessionID("s2b"))
+        await adapter.expectAdmissionForTesting(
+            SessionID("s2b"), joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
+        )
         let answer = await admitInStep(adapter, player: "p2", session: "s2b", records: records)
         await keeper.waitForRecorderSubmissionsForTesting()
 
-        #expect(answer.admission == .admitted, "\(answer.admission)")
+        // The builder makes this an in-turn admission. No keeper consumes the answer here.
+        // The admission witnesses the supersession whose clear the step returns.
+        #expect(answer.admission == .admittedCompletesInTurn, "\(answer.admission)")
         #expect(await adapter.supersededSessionCount - supersededBefore == 1, "s2 was superseded")
         #expect(answer.syncStreamDrafts.count == (records ? 1 : 0), "the clear is returned, not submitted: \(answer.syncStreamDrafts.count) drafts")
         let clears = ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).filter { entry in

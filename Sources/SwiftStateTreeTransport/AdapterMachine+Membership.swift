@@ -78,8 +78,6 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var entryGeneration: Epoch? = nil
     /// An entry the end leaves after its act (`leaveEntryLogged`): a stale or ended admission.
     package var leaveGeneration: Epoch? = nil
-    /// Admitted in the keeper's turn: flipped by a sync after the bind (`requestJoinSyncTurn`).
-    package var completesInTurn: Bool = false
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
     /// The connection generation the attempt was accepted for; nil: the live one.
