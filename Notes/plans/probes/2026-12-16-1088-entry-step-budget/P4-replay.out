@@ -1,0 +1,11 @@
+# commit e038c887513d94e4f7779bee564889ba591692eb · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+$ swift test --filter replayStartsNoRemainderWake
+◇ Test run started.
+↳ Testing Library Version: 6.4.3 (ba0861fb203553c)
+↳ Target Platform: arm64-apple-macosx
+◇ Suite "Turn core: a post the running span will take needs no wake (#1093)" started.
+◇ Test "A replay of a self-posting chain starts no remainder wake and consumes its record" started.
+entry steps live=[1, 9, 8, 4] replay=[1, 21, 0]
+✔ Test "A replay of a self-posting chain starts no remainder wake and consumes its record" passed after 0.002 seconds.
+✔ Suite "Turn core: a post the running span will take needs no wake (#1093)" passed after 0.002 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.002 seconds.

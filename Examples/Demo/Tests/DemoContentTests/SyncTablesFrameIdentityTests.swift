@@ -72,8 +72,8 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         _ = await keeper.attachTransport(adapter)
     }
 
-    func join(_ name: String) async throws {
-        let session = SessionID(fixed: "s-\(name)"), client = ClientID("c-\(name)")
+    func join(_ name: String, suffix: String = "") async throws {
+        let session = SessionID(fixed: "s-\(name)\(suffix)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
         let joined = try await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name),
@@ -99,23 +99,23 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         await boundedWait("settle: the adapter's outbound writer going idle") { await adapter.waitForOutboundIdleForTesting() }
     }
 
-    func event(_ payload: some ClientEventPayload, as name: String) async throws {
+    func event(_ payload: some ClientEventPayload, as name: String, suffix: String = "") async throws {
         let keeper = keeper, event = AnyClientEvent(payload)
         try await boundedCall("event \(type(of: payload)) as \(name)") {
             try await keeper.handleClientEvent(
                 event,
-                playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
+                playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)\(suffix)")
             )
         }
         await settle()
     }
 
-    func action(_ payload: some ActionPayload, as name: String) async throws {
+    func action(_ payload: some ActionPayload, as name: String, suffix: String = "") async throws {
         let envelope = ActionEnvelope(typeIdentifier: String(describing: type(of: payload)), payload: AnyCodable(payload))
         let keeper = keeper
         _ = try await boundedCall("action \(type(of: payload)) as \(name)") {
             try await keeper.handleActionEnvelope(
-                envelope, playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
+                envelope, playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)\(suffix)")
             )
         }
         await settle()
@@ -208,11 +208,12 @@ struct SyncTablesFrameIdentityTests {
             try await run.join("bob")
             await run.sync()
             for step in 0..<48 {
-                try await run.event(ClickCookieEvent(amount: 1 + step % 5), as: step % 3 == 0 ? "bob" : "alice")
+                try await run.event(ClickCookieEvent(amount: 1 + step % 5), as: step % 3 == 0 ? "bob" : "alice",
+                                    suffix: step > 30 && step % 3 == 0 ? "-new" : "")
                 if step % 9 == 4 { try await run.action(BuyUpgradeAction(upgradeID: "cursor"), as: "alice") }
                 if step == 12 { try await run.join("carol") }
                 if step == 20 { await run.leave("bob") }
-                if step == 30 { try await run.join("bob") }
+                if step == 30 { try await run.join("bob", suffix: "-new") }
                 if step > 12, step % 5 == 0 { try await run.event(ClickCookieEvent(amount: 3), as: "carol") }
                 if step % 4 == 3 { await run.tick() }
                 if step % 2 == 1 { await run.sync() }
@@ -231,10 +232,11 @@ struct SyncTablesFrameIdentityTests {
             try await run.join("bob")
             await run.sync()
             for step in 0..<40 {
-                try await run.action(IncrementAction(), as: step % 2 == 0 ? "alice" : "bob")
+                try await run.action(IncrementAction(), as: step % 2 == 0 ? "alice" : "bob",
+                                     suffix: step > 26 && step % 2 != 0 ? "-new" : "")
                 if step == 10 { try await run.join("carol") }
                 if step == 18 { await run.leave("bob") }
-                if step == 26 { try await run.join("bob") }
+                if step == 26 { try await run.join("bob", suffix: "-new") }
                 if step % 5 == 4 { await run.tick() }
                 if step % 3 != 1 { await run.sync() }
             }

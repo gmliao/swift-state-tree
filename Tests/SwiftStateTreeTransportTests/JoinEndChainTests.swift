@@ -89,7 +89,7 @@ private struct JoinEndChainFixture {
     let client = ClientID("c1")
 
     /// `denies`: CanJoin denies every join (r18's denied end).
-    init(denies: Bool = false) async {
+    init(denies: Bool = false, customTransport: RecordingTransport? = nil) async {
         let definition = Land("join-end-chain", using: JoinEndChainState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
@@ -102,8 +102,10 @@ private struct JoinEndChainFixture {
         }
         await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
         keeper = LandKeeper(definition: definition, initialState: JoinEndChainState(), autoStartLoops: false)
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-end-chain")
-        await transport.setDelegate(adapter)
+        let activeTransport: any Transport = customTransport ?? transport
+        adapter = TransportAdapter(keeper: keeper, transport: activeTransport, landID: "join-end-chain")
+        if let customTransport { await customTransport.setDelegate(adapter) }
+        else { await transport.setDelegate(adapter) }
         await keeper.setTransport(adapter)
     }
 
@@ -355,7 +357,55 @@ struct JoinStartMappingTests {
         return gate
     }
 
-    /// r19 (B4; pins #1178 too): the transport removes the connection before the start's map.
+    @Test("A direct join without a generation cannot revive a disconnected session",
+          arguments: [false, true], [false, true])
+    func directDisconnectAheadOfStart(webSocket: Bool, builder: Bool) async throws {
+        try await checkDisconnectedStart(await JoinEndChainFixture(), webSocket: webSocket, builder: builder)
+    }
+
+    @Test("A custom transport cannot revive a disconnected session with a direct join", arguments: [false, true])
+    func customDisconnectAheadOfStart(builder: Bool) async throws {
+        let f = await JoinEndChainFixture(customTransport: RecordingTransport())
+        try await checkDisconnectedStart(f, webSocket: false, builder: builder)
+    }
+
+    private func checkDisconnectedStart(_ f: JoinEndChainFixture, webSocket: Bool, builder: Bool) async throws {
+        await f.keeper.awaitInitialization()
+        let start = TestGate()
+        defer { start.open() }
+        if webSocket {
+            _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        } else {
+            await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
+        }
+        let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
+            await start.arrive()
+            let request = PlayerSession(playerID: player.rawValue)
+            if builder {
+                return try await adapter.admitJoin(
+                    playerSession: request, clientID: client, sessionID: session, authInfo: nil,
+                    joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+            }
+            return try await adapter.performJoin( // keeper-entry: allow the builder-less direct path (#1178)
+                playerSession: request, clientID: client, sessionID: session, authInfo: nil)
+        }
+        try #require(await start.waitForArrivals(1))
+        if webSocket {
+            await f.transport.handleDisconnection(sessionID: f.session)
+        } else {
+            await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        }
+        start.open()
+        let result = try await join.value
+        #expect(result == nil)
+        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.keeper.entrySession(for: f.player) == nil)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.adapter.joinStartsUnmapped == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    /// r19 (B4; accepted generation): the transport removes the connection before the start's map.
     /// The map answers nothing, so no keeper join runs (no OnJoin), the join answers nothing and
     /// nothing is held or bound. Mutant M-D2d-b: the unmapped start goes on to the keeper's join.
     @Test("r19: a connection removed before the start's map starts no keeper join")

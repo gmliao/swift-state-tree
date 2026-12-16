@@ -141,15 +141,15 @@ struct DirtyIdentityRun {
         await keeper.setTransport(adapter)
     }
 
-    func join(_ n: Int) async throws {
-        let session = SessionID("s\(n)"), client = ClientID("c\(n)")
+    func join(_ n: Int, suffix: String = "") async throws {
+        let session = SessionID("s\(n)\(suffix)"), client = ClientID("c\(n)")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"))
         await keeper.waitForInFlightWorkForTesting()
     }
 
-    func leave(_ n: Int) async {
-        await adapter.onDisconnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
+    func leave(_ n: Int, suffix: String = "") async {
+        await adapter.onDisconnect(sessionID: SessionID("s\(n)\(suffix)"), clientID: ClientID("c\(n)"))
         await keeper.waitForInFlightWorkForTesting()
         // A tickless leave turn runs its own broadcast-only sync phase: its frames must leave the
         // writer before the next `sync()`, or that sync is deferred by back-pressure and its
@@ -158,7 +158,7 @@ struct DirtyIdentityRun {
     }
 
     func step(
-        _ n: Int, add: Int = 0, remove: Int = 0, move: Int = 0, title: String = "",
+        _ n: Int, suffix: String = "", add: Int = 0, remove: Int = 0, move: Int = 0, title: String = "",
         item: String = "", clearInventory: Bool = false, secretOnly: Bool = false,
         addUnit: Int = 0, removeUnit: Int = 0, hitUnit: Int = 0, moveBoss: Int = 0
     ) async throws {
@@ -169,7 +169,7 @@ struct DirtyIdentityRun {
                 moveAll: move, title: title,
                 item: item, clearInventory: clearInventory, secretOnly: secretOnly
             )),
-            playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)")
+            playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)\(suffix)")
         )
         await keeper.waitForInFlightWorkForTesting()
     }

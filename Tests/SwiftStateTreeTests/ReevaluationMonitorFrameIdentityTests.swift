@@ -142,22 +142,22 @@ struct ReevaluationMonitorFrameIdentityTests {
                 await keeper.waitForInFlightWorkForTesting()
                 _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
             }
-            func join() async throws {
-                await adapter.onConnect(sessionID: SessionID("s-alice"), clientID: ClientID("c-alice"))
+            func join(_ session: SessionID) async throws {
+                await adapter.onConnect(sessionID: session, clientID: ClientID("c-alice"))
                 // A tick land's join completes at its next tick (#954 5c).
                 _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                     playerSession: PlayerSession(playerID: "alice"),
                     clientID: ClientID("c-alice"),
-                    sessionID: SessionID("s-alice"),
+                    sessionID: session,
                     authInfo: nil,
                     joinResponse: testJoinResponseBuilder(landID: "reevaluation-monitor:frame-identity")
                 ) }
                 await settle()
             }
-            func action(_ payload: some ActionPayload) async throws {
+            func action(_ payload: some ActionPayload, session: SessionID) async throws {
                 let envelope = ActionEnvelope(typeIdentifier: String(describing: type(of: payload)), payload: AnyCodable(payload))
                 _ = try await keeper.handleActionEnvelope(
-                    envelope, playerID: PlayerID("alice"), clientID: ClientID("c-alice"), sessionID: SessionID("s-alice")
+                    envelope, playerID: PlayerID("alice"), clientID: ClientID("c-alice"), sessionID: session
                 )
                 await settle()
             }
@@ -166,7 +166,8 @@ struct ReevaluationMonitorFrameIdentityTests {
                 _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
             }
 
-            try await join()
+            var session = SessionID("s-alice")
+            try await join(session)
             await sync()
             for run in 0..<runs.count {
                 service.startVerification(landType: "frame-identity", recordFilePath: "/dev/null")
@@ -176,14 +177,15 @@ struct ReevaluationMonitorFrameIdentityTests {
                 await settle()
                 await sync()
                 if run % 3 == 1 {
-                    try await action(PauseVerificationAction())
+                    try await action(PauseVerificationAction(), session: session)
                     await sync()
-                    try await action(ResumeVerificationAction())
+                    try await action(ResumeVerificationAction(), session: session)
                 }
                 if run == 4 {
-                    await adapter.onDisconnect(sessionID: SessionID("s-alice"), clientID: ClientID("c-alice"))
+                    await adapter.onDisconnect(sessionID: session, clientID: ClientID("c-alice"))
                     await settle()
-                    try await join()
+                    session = SessionID("s-alice-new")
+                    try await join(session)
                 }
                 await sync()
             }
