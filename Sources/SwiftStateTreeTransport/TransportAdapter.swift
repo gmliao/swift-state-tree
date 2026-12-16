@@ -1073,7 +1073,7 @@ package actor TransportAdapter: TransportDelegate {
     @_spi(Diagnostics) public func syncLagAckDiagnostics() -> SyncLagAckDiagnostics {
         SyncLagAckDiagnostics(
             droppedAcks: syncLagDroppedAcks,
-            sessionsWithUnackedFrames: lagRead("syncLagAckDiagnostics") { $0.lag.values.filter { $0.unackedCount > 0 }.count } ?? 0
+            sessionsWithUnackedFrames: lagRead("syncLagAckDiagnostics") { $0.lag.values.filter { $0.unackedCount > 0 }.count } ?? 0 // unordered: count-contains
         )
     }
 
@@ -2265,7 +2265,7 @@ package actor TransportAdapter: TransportDelegate {
     /// fallback, a refused registration's) since `trackDetachedClosesForTesting` has returned
     /// from the transport.
     package func waitForDetachedClosesForTesting() async {
-        while let task = detachedCloses.values.first {
+        while let task = detachedCloses.values.first { // unordered: concurrent-order-not-observable
             await task.value
         }
     }
@@ -2298,11 +2298,12 @@ package actor TransportAdapter: TransportDelegate {
         _ = lagQuery("endSyncLag", .lagEndAll)
         // Every drain stops: what they still hold is dropped now, and a frame one of them has
         // popped is dropped when its dispatch step finds the ended ticket.
-        for drain in inboundAfterFlip.values {
+        for drain in inboundAfterFlip.values { // unordered: count-contains
             inboundDroppedForJoiningSessions += drain.frames.count
         }
         inboundAfterFlip.removeAll()
-        for sessionID in Array(joinWaiters.keys) {
+        // By session ID (#1580): the failures resolve and log in this order.
+        for sessionID in joinWaiters.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             failInTurnJoin(sessionID: sessionID, reason: .landClosed)
         }
     }
@@ -2670,7 +2671,7 @@ package actor TransportAdapter: TransportDelegate {
     private func readyInTurnJoins(limit: Int) -> [(sessionID: SessionID, joining: JoiningSession)] {
         guard !joinFlipHeldForTesting else { return [] }
         return joiningSessions
-            .filter { entry in
+            .filter { entry in // unordered: sorted-after
                 guard let inTurn = entry.value.inTurn, inTurn.isReadyToFlip else { return false }
                 return sessionTickets.isCurrent(entry.value.ticket)
             }
@@ -2683,7 +2684,7 @@ package actor TransportAdapter: TransportDelegate {
     /// `LandKeeperTransport.noteJoinInputsConsumed`, on the keeper's executor.
     func noteJoinInputsConsumedIsolated(_ results: [JoinInputResult]) {
         for result in results {
-            guard let (sessionID, _) = joiningSessions.first(where: { $0.value.inTurn?.joinSequence == result.sequence }) else {
+            guard let (sessionID, _) = joiningSessions.first(where: { $0.value.inTurn?.joinSequence == result.sequence }) else { // unordered: count-contains
                 continue
             }
             joiningSessions[sessionID]?.inTurn?.consumed = true
@@ -2706,7 +2707,7 @@ package actor TransportAdapter: TransportDelegate {
         // and a join the phase can't flip must not read as awaiting, or every committed phase
         // re-arms a join sync turn at once (a busy loop that, on the core, outlives the land).
         guard !joinFlipHeldForTesting else { return false }
-        return joiningSessions.values.contains { joining in
+        return joiningSessions.values.contains { joining in // unordered: count-contains
             joining.inTurn?.isAwaitingJoinSync == true && sessionTickets.isCurrent(joining.ticket)
         }
     }
@@ -2875,7 +2876,7 @@ package actor TransportAdapter: TransportDelegate {
     /// failed admission, and a join's end (for the players its record named).
     private func releasePlayerSlotIfUnused(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) {
         guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
-        if joinAttempts.contains(where: { $0.key != ending && $0.value.isLive && $0.value.names(playerID) }) { return }
+        if joinAttempts.contains(where: { $0.key != ending && $0.value.isLive && $0.value.names(playerID) }) { return } // unordered: count-contains
         membershipCoordinator.releasePlayerSlot(playerID: playerID)
     }
 
@@ -4771,7 +4772,7 @@ package actor TransportAdapter: TransportDelegate {
     /// drops the ones it consumes.
     private func withoutPendingSyncLag(_ sessionIDs: [SessionID]) -> [SessionID] {
         guard tracksSyncLag, let pending = lagRead("withoutPendingSyncLag", {
-            $0.lag.isEmpty ? [] : Set($0.lag.filter { $0.value.dropsEvents }.keys)
+            $0.lag.isEmpty ? [] : Set($0.lag.filter { $0.value.dropsEvents }.keys) // unordered: into-set-or-dict
         }), !pending.isEmpty else { return sessionIDs }
         var dropped = 0
         let kept = sessionIDs.filter { sessionID in
@@ -5374,7 +5375,7 @@ package actor TransportAdapter: TransportDelegate {
     private func syncLagTimerPass(epoch: UInt64) -> Bool? {
         // The machine decides (a session already ended waits for its disconnect); nothing
         // awaits between its answer and the closes below.
-        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else { return nil }
+        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else { return nil } // unordered: into-set-or-dict
         let ended = Set(tracked.filter { endedSessions.contains($0) })
         // A wake of an older epoch (stopped or restarted since) answers `.stopped`: no pass.
         switch lagQuery("syncLagTimerPass", .lagTick(epoch: epoch, ended: ended)) {
@@ -5497,14 +5498,14 @@ package actor TransportAdapter: TransportDelegate {
         }
         // The membership facts the machine can't read, decided here, in the commit's segment.
         var trackable = Set<SessionID>()
-        for sessionID in received where sessionID != planned.firstSyncSession {
+        for sessionID in received where sessionID != planned.firstSyncSession { // unordered: into-set-or-dict
             guard !endedSessions.contains(sessionID), joiningSessions[sessionID] == nil,
                   let playerID = membershipCoordinator.playerID(for: sessionID),
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
             trackable.insert(sessionID)
         }
         var resyncEligible = Set<SessionID>()
-        for sessionID in planned.resyncs.keys where received.contains(sessionID) {
+        for sessionID in planned.resyncs.keys where received.contains(sessionID) { // unordered: into-set-or-dict
             guard let playerID = membershipCoordinator.playerID(for: sessionID),
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
             resyncEligible.insert(sessionID)
@@ -5825,15 +5826,15 @@ package actor TransportAdapter: TransportDelegate {
                 // Players with patches only: an empty update (a key scope reset sends one) is
                 // the same as no update for the verifier.
                 let hashed = digest.perPlayerPatches
-                    .filter { digest.seeds[$0.key] == nil && !$0.value.isEmpty && !syncStreamUnverifiedPlayers.contains($0.key) }
-                let pairs = hashed.map { ($0.key.rawValue, SyncStreamCanonical.scopeHash($0.value, scope: $0.key.rawValue)) }
+                    .filter { digest.seeds[$0.key] == nil && !$0.value.isEmpty && !syncStreamUnverifiedPlayers.contains($0.key) } // unordered: into-set-or-dict
+                let pairs = hashed.map { ($0.key.rawValue, SyncStreamCanonical.scopeHash($0.value, scope: $0.key.rawValue)) } // unordered: into-set-or-dict (order-independent hash, census-proved)
                 perPlayerHash = CanonicalPatchList.combinedHash(pairs)
                 if syncStreamDetail.contains(.perPlayerHashes) {
                     perPlayerHashes = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
                 }
                 if syncStreamDetail.contains(.patches) {
                     var scopes = patches ?? [:]
-                    for (playerID, playerPatches) in hashed {
+                    for (playerID, playerPatches) in hashed { // unordered: into-set-or-dict
                         scopes[playerID.rawValue] = CanonicalPatchList(playerPatches).patches.map(\.jsonSafe)
                     }
                     patches = scopes
@@ -5843,13 +5844,13 @@ package actor TransportAdapter: TransportDelegate {
                 // addressed when its sessions ended before its clear (the leave's own turn), or
                 // when sync lag left out every one of them (#572; the pause ends in a resync's
                 // clear and seed, or in the leave's clear).
-                let recipients = Set(digest.recipients)
-                let departed = syncStreamViewPlayers.filter {
-                    !recipients.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
+                let recipientSet = Set(digest.recipients)
+                let departed = syncStreamViewPlayers.filter { // unordered: into-set-or-dict
+                    !recipientSet.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
                 }
-                let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil }
+                let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil } // unordered: into-set-or-dict
                 let unverified = digest.recipients.filter { syncStreamUnverifiedPlayers.contains($0) }
-                    + Array(departed.union(withheld))
+                    + Array(departed.union(withheld)) // unordered: sorted-after
                 perPlayerUnverified = unverified.isEmpty ? nil : SyncStreamCanonical.sortedIDs(unverified)
                 perPlayerUncommitted = digest.uncommitted.isEmpty ? nil : SyncStreamCanonical.sortedIDs(Array(digest.uncommitted))
             }
@@ -5977,7 +5978,7 @@ package actor TransportAdapter: TransportDelegate {
     /// delivering them to it. A session that holds events gets them at its flip instead.
     private func targetedEventsForJoiningSessions(endingBefore end: Int) -> Int {
         guard end > 0 else { return 0 }
-        return joiningSessions.reduce(0) { sum, entry in
+        return joiningSessions.reduce(0) { sum, entry in // unordered: count-contains
             guard !holdsEvents(entry.key) else { return sum }
             return sum + pendingTargetedEventBodies(
                 events: pendingEventManager,
@@ -6091,7 +6092,7 @@ package actor TransportAdapter: TransportDelegate {
     private func heldEventFrames(events: PendingEventManager, endingBefore end: Int) throws -> [SessionID: [EncodedFrame]] {
         guard end > 0 else { return [:] }
         var held: [SessionID: [EncodedFrame]] = [:]
-        for (sessionID, joining) in joiningSessions where holdsEvents(sessionID) {
+        for (sessionID, joining) in joiningSessions where holdsEvents(sessionID) { // unordered: into-set-or-dict
             let bodies = pendingTargetedEventBodies(
                 events: events,
                 for: sessionID,
@@ -6245,7 +6246,8 @@ package actor TransportAdapter: TransportDelegate {
         let held = plan.heldEvents.flatMap { plan.heldEventsEnd == plan.consumedEvents.targeted ? $0 : nil }
             ?? plan.heldEventFramesPacked()
         var overflowed: [SessionID] = []
-        for (sessionID, frames) in held where !holdEvents(frames, for: sessionID) {
+        // By session ID (#1580): the overflowed joins fail in this order below.
+        for (sessionID, frames) in held.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !holdEvents(frames, for: sessionID) {
             overflowed.append(sessionID)
         }
         noteEventsDroppedForJoiningSessions(targetedEventsForJoiningSessions(endingBefore: plan.consumedEvents.targeted))
@@ -7634,8 +7636,8 @@ package actor TransportAdapter: TransportDelegate {
 
     private func noteActionResponseFinished() {
         actionResponsesFinished += 1
-        let ready = actionResponsesFinishedWaiters.filter { $0.value.count <= actionResponsesFinished }
-        for (id, waiter) in ready {
+        let ready = actionResponsesFinishedWaiters.filter { $0.value.count <= actionResponsesFinished } // unordered: concurrent-order-not-observable
+        for (id, waiter) in ready { // unordered: concurrent-order-not-observable
             actionResponsesFinishedWaiters.removeValue(forKey: id)
             waiter.continuation.resume()
         }
@@ -7676,7 +7678,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Tests only: the action response tasks still tracked, over all sessions.
     func actionResponseTaskCountForTesting() -> Int {
-        actionResponseTasks.values.reduce(0) { $0 + $1.count }
+        actionResponseTasks.values.reduce(0) { $0 + $1.count } // unordered: count-contains
     }
 
     /// Send successful action response to client, if `ticket` is still current (checked in

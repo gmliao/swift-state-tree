@@ -438,9 +438,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private func flipWaitEnded() {
         pendingFlipWaits -= 1
         guard pendingFlipWaits == 0 else { return }
-        let waiters = noPendingFlipWaiters.values
+        let waiters = noPendingFlipWaiters.values // unordered: concurrent-order-not-observable
         noPendingFlipWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters { waiter.resume() } // unordered: concurrent-order-not-observable
     }
 
     /// Tests: the flip waits in progress.
@@ -534,7 +534,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // Every session's cleanup in this one segment, the same as `onDisconnect`'s: the
         // transport's own callback for the close below then finds no session here and does
         // nothing, and a disconnect that arrives meanwhile finds nothing to forward twice.
-        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) }
+        // The leaves below run as task-group children: their order is set by the group's scheduling,
+        // and it reaches land state through OnLeave. The keeper records the order it applied, so
+        // replay follows the recording; sorting this loop wouldn't make the order deterministic.
+        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) } // unordered: concurrent-order-not-observable
         var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?)] = []
         for session in sessions {
             var adapter: TransportAdapter?
@@ -614,7 +617,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// transport; a failure during that last hop still leaves the earlier code.
     package func closeSessions(boundTo epoch: Epoch, close: @escaping @Sendable () -> SessionClose) async {
         closingEpochs.insert(epoch)
-        let bound = sessionToBound.filter { $0.value.epoch == epoch }.map(\.key)
+        let bound = sessionToBound.filter { $0.value.epoch == epoch }.map(\.key) // unordered: concurrent-order-not-observable
         let sessions = bound.map { sessionID -> (sessionID: SessionID, clientID: ClientID?, bound: BoundLand?) in
             (sessionID, sessionToClient[sessionID], removeSession(sessionID))
         }
@@ -2074,7 +2077,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// The sessions bound to any instance with `landID`: after the ID is detached and stored
     /// again, both the detached instance's sessions and the new one's.
     public func getSessions(for landID: LandID) -> [SessionID] {
-        sessionToBound.filter { $0.value.landID == landID }.map { $0.key }
+        // By session ID (#1580), not the map's per-process order.
+        sessionToBound.filter { $0.value.landID == landID }.keys.sorted { $0.rawValue < $1.rawValue }
     }
 }
 

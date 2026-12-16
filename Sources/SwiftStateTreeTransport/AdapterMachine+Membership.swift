@@ -215,7 +215,7 @@ package struct MembershipLanesSnapshot: Sendable, Equatable {
     package let land: MembershipLane
 
     /// No lane is owned and none has a queue.
-    package var allFree: Bool { land.isFree && sessions.values.allSatisfy(\.isFree) }
+    package var allFree: Bool { land.isFree && sessions.values.allSatisfy(\.isFree) } // unordered: count-contains
 }
 
 /// The names a membership flow acquires (`acquires:`).
@@ -268,12 +268,12 @@ extension AdapterMachine {
     mutating func endQueuedJoinStart(itemKey key: UInt64, _ turn: inout Turn<AdapterMachine>) {
         // Live instances only: a start the teardown already ended can still be retiring (its
         // worker out), and is neither this end's nor kept.
-        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key && flowIsLive($0.key) }.keys)
+        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key && flowIsLive($0.key) }.keys) // unordered: into-set-or-dict
         guard !picked.isEmpty else { return }
         let kept = flowEnd(where: { id, _ in picked.contains(id) }, skippingCommitted: true, &turn)
         joinStartEndsKeptAfterCommit += kept.count
         // The ends that happened: `flowEnd` ends nothing on a failed or ended core.
-        joinStartsEndedByExpiry += picked.filter { !flowIsLive($0) }.count
+        joinStartsEndedByExpiry += picked.filter { !flowIsLive($0) }.count // unordered: count-contains
     }
 
     mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
@@ -378,8 +378,8 @@ extension AdapterMachine {
     /// Drops the items of instances that are neither live nor retiring.
     private mutating func pruneMembershipInstances() {
         guard !membershipInstances.isEmpty else { return }
-        let retiring = Set(flows.retiring.values.map(\.instance))
-        membershipInstances = membershipInstances.filter { flows.records[$0.key] != nil || retiring.contains($0.key) }
+        let retiring = Set(flows.retiring.values.map(\.instance)) // unordered: into-set-or-dict
+        membershipInstances = membershipInstances.filter { flows.records[$0.key] != nil || retiring.contains($0.key) } // unordered: into-set-or-dict
     }
 }
 
