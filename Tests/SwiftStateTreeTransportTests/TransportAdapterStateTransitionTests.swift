@@ -6,6 +6,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -159,11 +160,8 @@ func testMultipleStateTransitions() async throws {
     #expect(finalState.players == [guest: "Joined"], "Player should be in final state")
 }
 
-/// The same transitions on one session ID, at the adapter: a transport that reuses an ID
-/// reports a connect, the join, the disconnect, then a connect again on it (the stock transport
-/// refuses an ID in use, so this is the adapter's side alone, as "State query methods remain
-/// consistent across disconnect and reconnect" is). Before each join the session is connected
-/// and unjoined; after it, connected and joined as the same player.
+/// Reusing a disconnected ID violates #652. Even if a host reports another connect,
+/// the adapter must refuse the unmapped direct join before it reaches the keeper (#1178).
 @Test("Multiple state transitions on one session ID, at the adapter")
 func testMultipleStateTransitionsOnOneSessionID() async throws {
     let definition = Land(
@@ -197,20 +195,35 @@ func testMultipleStateTransitionsOnOneSessionID() async throws {
     let session = SessionID("sess-reused")
     let player = PlayerID("p-reused")
 
-    for iteration in 1...3 {
+    for iteration in 1...2 {
         let client = ClientID("cli-\(iteration)")
         await adapter.onConnect(sessionID: session, clientID: client)
         #expect(await adapter.isConnected(sessionID: session), "Session should be connected in iteration \(iteration)")
         #expect(!(await adapter.isJoined(sessionID: session)), "Session shouldn't be joined before its join in iteration \(iteration)")
         #expect(await adapter.getPlayerID(for: session) == nil, "Session shouldn't map to a player before its join in iteration \(iteration)")
 
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-
-        #expect(await adapter.isConnected(sessionID: session), "Session should stay connected after its join in iteration \(iteration)")
-        #expect(await adapter.isJoined(sessionID: session), "Session should be joined in iteration \(iteration)")
-        #expect(await adapter.getPlayerID(for: session) == player, "Session should map to the player in iteration \(iteration)")
-        #expect(await adapter.getSessions(for: player) == [session], "The player's sessions in iteration \(iteration)")
-        #expect(await keeper.currentState().players == [player: "Joined"], "Iteration \(iteration)'s keeper players")
+        let unmapped = await adapter.joinStartsUnmapped
+        let result = try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: player.rawValue),
+            clientID: client, sessionID: session, authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "state-transition-test")
+        )
+        if iteration == 1 {
+            try #require(result != nil)
+            #expect(await adapter.isConnected(sessionID: session))
+            #expect(await adapter.isJoined(sessionID: session))
+            #expect(await adapter.getPlayerID(for: session) == player)
+            #expect(await adapter.getSessions(for: player) == [session])
+            #expect(await keeper.currentState().players == [player: "Joined"])
+        } else {
+            #expect(result == nil)
+            #expect(await adapter.joinStartsUnmapped == unmapped + 1)
+            #expect(await keeper.entrySession(for: player) == nil)
+            #expect(await keeper.currentState().players.isEmpty)
+            #expect(!(await adapter.isJoined(sessionID: session)))
+            #expect(await adapter.getPlayerID(for: session) == nil)
+            #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        }
 
         // `onDisconnect` returns after the leave chain ran in the membership queue.
         await adapter.onDisconnect(sessionID: session, clientID: client)
