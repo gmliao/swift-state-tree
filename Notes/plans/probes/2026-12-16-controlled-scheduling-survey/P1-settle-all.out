@@ -1,0 +1,63 @@
+# commit 2e175ea9cfb29fc627821a224424d93aa193d140 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# with P1-settle-all.md's patch: plain @ f0868d025 (the running tick row came later, @ 5201b2399, so it ran only in the owed-delay build), writer delay @ 8529e2182, owed delay @ 05689d335
+
+## settle
+HEAD f0868d02 (origin/probe/settle-all)
+== build exit 0 319s
+== settle run 1 filter 'SettleAllProbeTests' exit 0 58s
+24:✔ Test run with 2 tests in 1 suite passed after 0.078 seconds.
+== settle run 1 filter 'JoinFlipBeforeCommitTests' exit 0 50s
+36:✔ Test run with 4 tests in 1 suite passed after 0.080 seconds.
+== settle run 1 filter 'RoutedJoinSupersededTests' exit 0 50s
+585:✔ Test run with 32 tests in 14 suites passed after 0.116 seconds.
+== settle run 1 filter 'ClosedGatePendingFailureTests' exit 0 53s
+276:✔ Test run with 17 tests in 1 suite passed after 3.216 seconds.
+PROBE-SETTLE ClosedGate:576 at sentBefore: with core passes=1 keeper=hung; executors only passes=1 keeper=settled
+PROBE-SETTLE ClosedGate:576 at the end: passes=1 keeper=ended
+PROBE-SETTLE JoinFlipBeforeCommit:116 passes=1 keeper=settled
+PROBE-SETTLE RoutedJoinSuperseded:1588 passes=1 keeper=settled
+PROBE-SETTLE tick land: passes=1 keeper=settled elapsed=0.000195725 seconds
+PROBE-SETTLE tickless land: passes=1 keeper=settled elapsed=0.000114042 seconds
+
+## settle-writer-delay
+HEAD 8529e218 (origin/probe/settle-all-writer-delay)
+== build exit 0 188s
+== settle-writer-delay run 1 filter 'SettleAllProbeTests' exit 0 59s
+24:✔ Test run with 2 tests in 1 suite passed after 0.272 seconds.
+== settle-writer-delay run 1 filter 'JoinFlipBeforeCommitTests' exit 1 109s
+31:✘ Test "A joiner's first action between its answer and its hold's commit is handled as the bound player's" recorded an issue at JoinFlipBeforeCommitTests.swift:320:13: Expectation failed: await bound.waitForArrivals(1, within: testHangBound)
+43:✘ Test run with 4 tests in 1 suite failed after 60.060 seconds with 1 issue.
+== settle-writer-delay run 1 filter 'RoutedJoinSupersededTests' exit 1 50s
+473:2026-12-16 06:30:25.721 INFO  [LandR✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+598:✘ Test run with 32 tests in 14 suites failed after 0.291 seconds with 1 issue.
+== settle-writer-delay run 1 filter 'ClosedGatePendingFailureTests' exit 0 55s
+276:✔ Test run with 17 tests in 1 suite passed after 5.640 seconds.
+PROBE-SETTLE ClosedGate:576 at sentBefore: with core passes=1 keeper=hung; executors only passes=1 keeper=settled
+PROBE-SETTLE ClosedGate:576 at the end: passes=1 keeper=ended
+PROBE-SETTLE JoinFlipBeforeCommit:116 passes=1 keeper=settled
+PROBE-SETTLE RoutedJoinSuperseded:1588 passes=1 keeper=settled
+PROBE-SETTLE tick land: passes=1 keeper=settled elapsed=0.00048766 seconds
+PROBE-SETTLE tickless land: passes=1 keeper=settled elapsed=0.000283716 seconds
+
+## settle-owed-delay
+HEAD 05689d33 (origin/probe/settle-all-owed-delay)
+== build exit 0 223s
+== settle-owed-delay run 1 filter 'SettleAllProbeTests' exit 0 58s
+29:✔ Test run with 3 tests in 1 suite passed after 0.477 seconds.
+== settle-owed-delay run 1 filter 'JoinFlipBeforeCommitTests' exit 1 110s
+21:✘ Test "A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after" recorded an issue at JoinFlipBeforeCommitTests.swift:91:13: Expectation failed: await bound.waitForArrivals(1, within: testHangBound)
+24:✘ Test "A held flip's sync request and the next tick's sync phase, in either order, give the joiner the same bytes (r32b)" recorded an issue at JoinFlipBeforeCommitTests.swift:238:13: Expectation failed: await requested.waitForArrivals(1)
+27:✘ Test "A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale" recorded an issue with 1 argument ender → teardown at JoinFlipBeforeCommitTests.swift:171:13: Expectation failed: await outcome.waitForArrivals(1, within: testHangBound)
+30:✘ Test "A joiner's first action between its answer and its hold's commit is handled as the bound player's" recorded an issue at JoinFlipBeforeCommitTests.swift:320:13: Expectation failed: await bound.waitForArrivals(1, within: testHangBound)
+33:✘ Test "A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale" recorded an issue with 1 argument ender → finalFrameClose at JoinFlipBeforeCommitTests.swift:171:13: Expectation failed: await outcome.waitForArrivals(1, within: testHangBound)
+67:✘ Test run with 4 tests in 1 suite failed after 60.061 seconds with 5 issues.
+== settle-owed-delay run 1 filter 'RoutedJoinSupersededTests' exit 0 49s
+585:✔ Test run with 32 tests in 14 suites passed after 0.189 seconds.
+== settle-owed-delay run 1 filter 'ClosedGatePendingFailureTests' exit 0 53s
+276:✔ Test run with 17 tests in 1 suite passed after 3.216 seconds.
+PROBE-SETTLE ClosedGate:576 at sentBefore: with core passes=1 keeper=hung; executors only passes=1 keeper=settled
+PROBE-SETTLE ClosedGate:576 at the end: passes=1 keeper=ended
+PROBE-SETTLE RoutedJoinSuperseded:1588 passes=1 keeper=settled
+PROBE-SETTLE running tick land: passes=1 keeper=settled elapsed=0.200259109 seconds roundAtSettle=0 round200msLater=9
+PROBE-SETTLE tick land: passes=1 keeper=settled elapsed=0.099933091 seconds
+PROBE-SETTLE tickless land: passes=1 keeper=settled elapsed=0.100242808 seconds
