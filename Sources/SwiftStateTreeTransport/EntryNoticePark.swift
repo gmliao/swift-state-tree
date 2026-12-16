@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 import Synchronization
 import SwiftStateTree
@@ -67,5 +66,3 @@ struct EntryNoticeHold: Sendable {
         return notices.count
     }
 }
-
-#endif

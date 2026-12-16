@@ -168,18 +168,18 @@ package actor TransportAdapter: TransportDelegate {
     /// the core's mailbox. A registration's bind needs the ticket it took before its keeper read
     /// to be still current (`KeeperEntryNoticeSink`).
     package nonisolated var entryNoticeSink: KeeperEntryNoticeSink { flowBehavior.entryNoticeSink }
-    #if DEBUG
     /// Tests: where the deliver parks the keeper's entry notices while held (#1069,
-    /// `holdEntryNoticesForTesting`).
+    /// `holdEntryNoticesForTesting`). In every build, as the adapter's hold points are
+    /// (`installHolds`): a row's hold works in the release run too; unheld, the deliver's check
+    /// is one lock read.
     nonisolated let entryNoticePark = EntryNoticePark()
 
     /// Tests (#1069): parks this adapter's entry notices from now until the hold's `release()`
-    /// (`EntryNoticePark`). Debug builds only.
+    /// (`EntryNoticePark`).
     nonisolated func holdEntryNoticesForTesting() -> EntryNoticeHold {
         entryNoticePark.hold()
         return EntryNoticeHold(park: entryNoticePark, sink: entryNoticeSink)
     }
-    #endif
     /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
     /// steps read it as `turn.now`, and the plan's classification here.
     private let coreClock: any TurnClock
@@ -1491,9 +1491,7 @@ package actor TransportAdapter: TransportDelegate {
         let noticeLogger = logger
         entryNoticeSink.setDeliver({ [weak self] notice in
             guard let self else { return false }
-            #if DEBUG
             if self.entryNoticePark.parks(notice) { return true }
-            #endif
             switch notice {
             case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
             case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
