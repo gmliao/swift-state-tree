@@ -1,4 +1,5 @@
-# commit 88dca13fad51d27b67b151827800670c36b1abf2 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 76f52f67d17e035eed417c399672e2576df68119 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Summary. 863 pending observations. Merged main, receive skipped. 855 entryRemoved and 8 joinAnswered, 310 repeats. 1,459 serial tests, one known issue.
 ◇ Suite "AdapterTestHarness: the keeper harness with an adapter attached (#1319 §3.2)" started.
 ◇ Test "two sessions' joins through the adapter, begun together, are both answered" started.
 P1625 KeeperModel/recordTaken endInboundQueue inboundQueueEnd joinAnswered count=0 repeat false segment false skip true
@@ -542,8 +543,8 @@ P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemo
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
-✔ Suite "Sync-output golden recordings" passed after 0.880 seconds.
-✔ Suite "Sync-output verifier" passed after 1.281 seconds.
+✔ Suite "Sync-output golden recordings" passed after 0.854 seconds.
+✔ Suite "Sync-output verifier" passed after 1.283 seconds.
 ◇ Suite "Sync ack frame" started.
 ◇ Test "delta and full-snapshot rebuild identical client views after every sync" started.
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
@@ -875,7 +876,7 @@ P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemo
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
 ◇ Test "The full-snapshot strategy keeps today's path" started.
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
-✔ Suite "The broadcast diff on the typed tables sends the same frames" passed after 2.495 seconds.
+✔ Suite "The broadcast diff on the typed tables sends the same frames" passed after 2.474 seconds.
 ◇ Suite "A takeover retires the old session at the kick (#1097 step 6)" started.
 ◇ Test "A takeover that succeeds: the old session is retired before the join goes on (closed once, no member, no reply yet), and the new one then joins" started.
 P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
@@ -968,7 +969,7 @@ P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemo
 ◇ Test "Freezing an empty land keeps its dirty flags for the next real sync" started.
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
-✔ Suite "TransportAdapter debug freeze (#79)" passed after 0.368 seconds.
+✔ Suite "TransportAdapter debug freeze (#79)" passed after 0.351 seconds.
 ◇ Test "An older session's disconnect keeps the player's state while a newer session is in its initial sync" started.
 P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
 P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
@@ -1065,4 +1066,4 @@ P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemo
 ◇ Test "Dirty tracking stays as configured through many syncs that change every field" started.
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
 P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
-━ Test run with 1451 tests in 232 suites passed after 37.784 seconds with 1 known issue.
+━ Test run with 1459 tests in 233 suites passed after 39.728 seconds with 1 known issue.

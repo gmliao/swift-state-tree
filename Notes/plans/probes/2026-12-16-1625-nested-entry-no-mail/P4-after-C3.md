@@ -8,10 +8,10 @@ Leave .build/control1625 absent. Under the mailbox lock compute the head sequenc
 
 ```diff
 diff --git a/Sources/SwiftStateTreeTransport/TransportAdapter.swift b/Sources/SwiftStateTreeTransport/TransportAdapter.swift
-index 945b96bea..9900ba983 100644
+index fa1de6b86..0d18664ce 100644
 --- a/Sources/SwiftStateTreeTransport/TransportAdapter.swift
 +++ b/Sources/SwiftStateTreeTransport/TransportAdapter.swift
-@@ -4539,5 +4539,19 @@ package actor TransportAdapter: TransportDelegate {
+@@ -4633,5 +4633,19 @@ package actor TransportAdapter: TransportDelegate {
      func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
          guard !refusesNestedCoreEntry(entry, .query) else { return nil }
 -        return self.query(query)

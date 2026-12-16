@@ -1,4 +1,5 @@
 # commit 23aa0891795904db6458e2d085c43107cfa3e7e9 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Summary. 7148 pending observations. Receive skipped. 1,510 serial tests, one known issue. Repeated heads are counted. Byte filter passed.
 ✔ Test run with 10 tests in 2 suites passed after 2.554 seconds.
 ◇ Suite "An action's error reply that doesn't encode ends the land (#691)" started.
 ◇ Test "the error reply reaches the client, and the land runs on" started.

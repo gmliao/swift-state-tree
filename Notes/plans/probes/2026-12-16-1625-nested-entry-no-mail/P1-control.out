@@ -1,4 +1,5 @@
 # commit 23aa0891795904db6458e2d085c43107cfa3e7e9 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Summary. 3664 pending observations. Automatic receive. 1,510 serial tests, one known issue. 13 observations in #1291.
 ◇ Suite "An action's error reply that doesn't encode ends the land (#691)" started.
 ◇ Test "the error reply reaches the client, and the land runs on" started.
 P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryInserted count=0
