@@ -219,13 +219,11 @@ private struct Fixture {
         // deadline sets its own short one (#928).
         await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
         await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        // A keeper with members that was never bound exists only on the not-in-turn join: the
-        // in-turn join binds the keeper's transport. This branch goes with that path (#1333 PR C).
+        // Only keeper state is needed to exercise an unattached settle.
         for member in [alice, bob] {
-            await adapter.onConnect(sessionID: member.session, clientID: member.client)
-            try await simulateRouterJoinNotInTurn(
-                adapter: adapter, keeper: keeper,
-                sessionID: member.session, clientID: member.client, playerID: member.player
+            _ = try await keeper.join( // keeper-entry: allow the settle requires an unattached keeper
+                session: PlayerSession(playerID: member.player.rawValue, isVerified: true),
+                clientID: member.client, sessionID: member.session, services: LandServices()
             )
         }
         await adapter.syncNow()
@@ -1474,6 +1472,8 @@ struct TransportAdapterDebugFreezeTests {
         await f.adapter.installHolds(nil)
     }
 
+    /// With no adapter members the attached settle is empty and the freeze succeeds.
+    /// A stale nil attachment would answer released, as in refusedSettleWaitsForTheKeeperResume.
     @Test("f9: a keeper attached after the admission, before the settle's keeper call: the call presents the attachment current at the call")
     func f9AttachBeforeTheSettleCallIsSeen() async throws {
         let f = try await Fixture(attach: false)
@@ -1487,10 +1487,12 @@ struct TransportAdapterDebugFreezeTests {
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
         await f.keeper.setTransport(f.adapter)
+        #expect(await f.adapter.keeperAttachment != nil)
         settle.open()
 
         let response = try await freeze.value
-        #expect(await !f.isStillDirty(), "the settle through the new attachment committed")
+        #expect(await f.adapter.freezeForTesting() != nil)
+        #expect(await f.isStillDirty(), "an empty settle leaves dirty fields intact")
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: response.freezeToken)
     }

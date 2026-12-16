@@ -909,7 +909,7 @@ struct TransportAdapterSyncPhaseTests {
         }
     }
 
-    @Test("a joiner's standalone firstSync plan that throws ends the land, with no follow-up (#535 row 16)", arguments: SyncPhaseEncoding.allCases)
+    @Test("a joiner's firstSync plan that throws ends the land, with no follow-up (#535 row 16)", arguments: SyncPhaseEncoding.allCases)
     func throwingFirstSyncPlanEndsTheLand(encoding: SyncPhaseEncoding) async throws {
         let f = try await SyncPhaseFixture.make(encoding: encoding, periodicSync: false, join: false)
         await f.keeper.setTransport(f.adapter)

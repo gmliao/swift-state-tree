@@ -457,7 +457,7 @@ struct RowAddressingAdapterTests {
         #expect(inEffect.adapter.rowAddressing)
         #expect(inEffect.adapter.stateUpdateFeatures.contains(StateUpdateFeature.rowAddressing))
         let delegate = try await RowAddressingRun.make(encoding: .messagepack, rowAddressing: true, joinsThroughRouter: false)
-        #expect(!delegate.adapter.rowAddressing, "the adapter's own (delegate) join sends a standalone firstSync")
+        #expect(!delegate.adapter.rowAddressing, "row addressing requires the router")
         #expect(!delegate.adapter.stateUpdateFeatures.contains(StateUpdateFeature.rowAddressing))
         let off = try await RowAddressingRun.make(encoding: .messagepack, rowAddressing: false)
         #expect(!off.adapter.stateUpdateFeatures.contains(StateUpdateFeature.rowAddressing))

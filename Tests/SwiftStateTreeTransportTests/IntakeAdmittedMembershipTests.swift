@@ -250,11 +250,17 @@ private struct IntakeFenceFixture {
         _ = try #require(result)
     }
 
-    /// A host's join: the keeper's join, then the public `registerSession`.
+    /// Admit the host's session with a response builder.
     func hostJoin() async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
-        try await keeperJoin()
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
+        let result = try await joinSteppingTicksOnTickLand(keeper) {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, isVerified: true),
+                clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+        }
+        _ = try #require(result)
+        try await adapter.awaitJoined(sessionID: session)
     }
 
     /// The keeper's join alone, under the fixture's IDs unless told otherwise: a change the
@@ -293,10 +299,10 @@ private struct IntakeFenceFixture {
         let player = player ?? self.player, client = client ?? self.client
         let adapter = adapter
         noticeHold.hold.withLock { if $0 == nil { $0 = adapter.holdEntryNoticesForTesting() } }
-        let before = await adapter.entryMarksForRetireTests(player)
+        let before = noticeHold.hold.withLock { $0?.parked.count ?? 0 }
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
         #expect(await generation(of: player) == nil, "control: the leave removed the entry")
-        #expect(await adapter.entryMarksForRetireTests(player) == before, "control: the removal notice wasn't parked")
+        #expect(noticeHold.hold.withLock { $0?.parked.count } == before + 1, "the removal was not parked")
     }
 
     var closed: TestGate { transport.closed }
@@ -526,8 +532,7 @@ struct IntakeAdmittedMembershipTests {
         arguments: IntakeFenceInput.allCases
     )
     func registeredSessionLeaveInWindow(_ input: IntakeFenceInput) async throws {
-        // Both paths since #700 4d-5 PR C: the public `registerSession` reads `entrySession`,
-        // which the facade forwards to the core.
+        // The host uses admitJoin with a response builder and awaits the flip before sending.
         let f = await IntakeFenceFixture()
         try await f.hostJoin()
         defer { f.resumeOnExit() }
@@ -685,21 +690,6 @@ struct IntakeAdmittedMembershipTests {
         #expect(f.refusals == ["left"], "the exemption passed the unfenced input")
     }
 
-    @Test("T6t: the public registerSession binds the entry's generation, and a rebind to a player with no entry is unfenced")
-    func registerSessionTickets() async throws {
-        let f = await IntakeFenceFixture()
-        try await f.hostJoin()
-        let generation = try #require(await f.generation)
-        try await f.send(.action, amount: 7).value
-        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"])
-
-        // The session rebound to a player the keeper has no entry for: unfenced, today's rule.
-        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: PlayerID("p2"), authInfo: nil)
-        try await f.send(.action, amount: 100).value
-        #expect(f.intakeTickets.last == "\(SenderTicket.unfenced)")
-        #expect(await f.state.total == 107)
-    }
-
     /// #1069: the removal notice stepped before the frame: the retire ended the session, so the
     /// frame is dropped as an ended session's at the adapter and never reaches the intake.
     @Test("T4d: the retire runs first: a frame sent after a keeper-only leave is dropped at the adapter, and the session is closed (#1069)")
@@ -716,33 +706,6 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 0)
         try #require(await withinHangBound { await f.adapter.waitForOutboundIdleForTesting() }, "the writer never went idle")
         #expect(await f.closeCodes(f.session) == [SessionClose.Code.removedByHost], "the client didn't get 4018")
-    }
-
-    @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration")
-    func neverDowngradeKeepsDeadGeneration() async throws {
-        // Both paths since #700 4d-5 PR C (`entrySession`, as T6).
-        let f = await IntakeFenceFixture()
-        try await f.hostJoin()
-        let first = try #require(await f.generation)
-        try await f.keeperLeave()
-        // No entry: the registration is unfenced, and the session keeps its fenced ticket.
-        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
-        try await f.keeperJoin()
-        let second = try #require(await f.generation)
-        #expect(second != first, "control: the rejoin inserted a new generation")
-        try await f.send(.action, amount: 7).value
-        #expect(f.intakeTickets == ["\(SenderTicket.entry(first))"])
-        #expect(f.refusals == ["replaced"], "the documented choice: a dead generation is kept")
-        #expect(await f.state.total == 0)
-
-        // A registration after the insert binds the new generation.
-        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
-        try await f.send(.action, amount: 100).value
-        #expect(f.intakeTickets.last == "\(SenderTicket.entry(second))")
-        #expect(await f.state.total == 100)
-        // #1069: the first entry's removal, stepped now, finds the session bound to the second.
-        #expect(await f.releaseNotices() == 0, "the first entry's removal retired the session bound to the second")
-        #expect(await f.adapter.isJoined(sessionID: f.session))
     }
 
     // MARK: Guards
@@ -840,16 +803,6 @@ struct MembershipSenderTicketTests {
         let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g2)
         #expect(again == first, "control: the early return kept the stamp")
         #expect(membership.admittedTicket(for: s) == g2)
-    }
-
-    @Test("An unfenced registration never replaces a fenced ticket of the same player; another player's is replaced")
-    func neverDowngrades() {
-        let membership = MembershipCoordinator()
-        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
-        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
-        #expect(membership.admittedTicket(for: s) == g1)
-        _ = membership.registerPlayer(sessionID: s, playerID: PlayerID("p2"), authInfo: nil, ticket: .unfenced)
-        #expect(membership.admittedTicket(for: s) == .unfenced)
     }
 
     @Test("Every end of the binding removes the ticket", arguments: ["unregister", "remove", "invalidate"])

@@ -8,7 +8,7 @@
 // one more joins with a token for the reserved player.
 // Over WebSocket only the player ID is the client's to choose (the server mints the session ID
 // and the transport the client ID); a host or a custom transport can pass any of the three, so
-// all three are covered on both join paths, and on `registerSession`.
+// all three are covered on both join paths.
 
 import Foundation
 import Testing
@@ -129,18 +129,6 @@ struct ReservedSystemIDJoinTests {
     // retired with the adapter's join frame (#1333 PR C, D1); "Router join: a reserved player,
     // session or client ID is refused" above covers it.
 
-    @Test("registerSession: a reserved player, session or client ID isn't registered", arguments: ReservedSlot.allCases)
-    func registerSessionRefuses(_ slot: ReservedSlot) async throws {
-        let (adapter, _, transport) = await legacyAdapter()
-        let ids = JoinIDs(slot, tag: "register")
-        let clientID = ids.clientID
-        await transport.setClientIDSupplierForTesting { _ in clientID }
-        await transport.handleConnection(sessionID: ids.sessionID, connection: PathIndexReplyConnection(), authInfo: nil)
-        await adapter.registerSession(sessionID: ids.sessionID, clientID: ids.clientID, playerID: PlayerID(ids.playerID), authInfo: nil)
-
-        #expect(await adapter.isJoined(sessionID: ids.sessionID) == false, "\(slot): the session was registered")
-        #expect(await adapter.getSessions(for: PlayerID(ids.playerID)).isEmpty, "\(slot): the player has a session")
-    }
 }
 
 // MARK: - The identity the join is admitted under (#1247 review M1)
@@ -254,18 +242,27 @@ struct RegistrationRefusalGenerationTests {
         return (adapter, session, client)
     }
 
-    @Test("A reserved-ID registration with an older connection's generation doesn't mark the live session ended")
+    @Test("A reserved-ID join with an older connection's generation doesn't mark the live session ended")
     func reservedRefusal() async throws {
         let (adapter, session, client) = try await joinedSession()
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: LandContext.systemPlayerID, authInfo: nil, connectionGeneration: 0)
+        await #expect(throws: JoinError.self) {
+            _ = try await adapter.performJoin( // keeper-entry: allow the stale generation is the subject
+                playerSession: PlayerSession(playerID: LandContext.systemPlayerID.rawValue),
+                clientID: client, sessionID: session, authInfo: nil, connectionGeneration: 0,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+        }
         #expect(await adapter.joinEndStateForTesting(session).ended == false, "the live connection's outbound was ended")
         #expect(await adapter.isJoined(sessionID: session))
     }
 
-    @Test("A stale registration (another client than the keeper's entry) with an older connection's generation doesn't mark the live session ended")
+    @Test("A stale join with an older connection's generation doesn't mark the live session ended")
     func staleRefusal() async throws {
         let (adapter, session, _) = try await joinedSession()
-        await adapter.registerSession(sessionID: session, clientID: ClientID("c-other"), playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: 0)
+        let result = try await adapter.performJoin( // keeper-entry: allow the stale generation is the subject
+            playerSession: PlayerSession(playerID: "p1"), clientID: ClientID("c-other"),
+            sessionID: session, authInfo: nil, connectionGeneration: 0,
+            joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+        #expect(result == nil)
         #expect(await adapter.joinEndStateForTesting(session).ended == false, "the live connection's outbound was ended")
         #expect(await adapter.isJoined(sessionID: session))
     }

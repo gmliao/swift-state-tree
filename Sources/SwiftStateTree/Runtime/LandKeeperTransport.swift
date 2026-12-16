@@ -360,8 +360,6 @@ package enum SyncTurnReason: Hashable, Sendable {
     case keptEvents
     /// The sync-lag timer found a pending mark or a resync due.
     case lagTimer
-    /// The repair after a standalone firstSync found its commit behind.
-    case behindCommitRepair
     /// The freeze's resume, for the syncs it deferred.
     case resume
     /// The debug freeze settle (`LandKeeper.settleTurn(attachment:fence:)`, #546 L2d-1).

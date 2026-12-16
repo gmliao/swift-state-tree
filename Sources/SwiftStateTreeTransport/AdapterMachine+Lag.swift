@@ -43,8 +43,6 @@ package struct SyncLagCommit: Sendable {
     /// Received sessions with no lag state whose full view this plan committed and which may be
     /// tracked from it (joined, not ended, firstSync received; #564).
     package var trackable: Set<SessionID>
-    /// The session whose join firstSync this plan is.
-    package var firstSyncSession: SessionID?
     /// Whether tracking may start (the outbound writer isn't finished).
     package var canTrack: Bool
     package var causedKeyScopeReset: Bool
@@ -110,7 +108,7 @@ extension AdapterMachine {
             return .committed(applyLagCommit(commit, at: commit.at))
         case .lagTick(_, let ended):
             return .tick(lagTick(at: turn.now, ended: ended))
-        case .waiterCountForTesting, .lagTimerAfterPass, .entryReadBinds, .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
+        case .waiterCountForTesting, .lagTimerAfterPass, .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
              .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
@@ -131,7 +129,7 @@ extension AdapterMachine {
         }
         // A joined session with no lag state whose full view this plan committed (#564).
         for sessionID in commit.received // unordered: per-session-bookkeeping
-        where lag[sessionID] == nil && sessionID != commit.firstSyncSession && commit.trackable.contains(sessionID) {
+        where lag[sessionID] == nil && commit.trackable.contains(sessionID) {
             if startTracking(sessionID, commit, at: now) { done.startedTracking = true }
         }
         var resynced = false
@@ -153,9 +151,6 @@ extension AdapterMachine {
         if resynced && commit.causedKeyScopeReset {
             done.counted.keyScopeResets = 1
             done.counted.keyScopeResetBytes = commit.keyScopeResetBytes
-        }
-        if let sessionID = commit.firstSyncSession, commit.received.contains(sessionID) {
-            if startTracking(sessionID, commit, at: now) { done.startedTracking = true }
         }
         for sessionID in commit.markPending {
             lag[sessionID]?.apply(.markPending, at: now)
