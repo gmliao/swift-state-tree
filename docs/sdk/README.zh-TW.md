@@ -230,7 +230,7 @@ try {
 
 action 至多被傳遞一次：
 
-- **連線關閉時，等待中的 action 會被 reject，其結果未知。** `ConnectionClosedError` 表示不可能再收到回應，但不代表伺服器是否套用了該 action：可能在關閉前已套用，也可能根本沒收到。
+- **連線關閉時，等待中的 action 會被 reject，其結果未知。** `ConnectionClosedError` 表示不可能再收到回應，但不代表伺服器是否套用了該 action：可能在關閉前已套用，也可能根本沒收到。在 [land 結束時](../transport/README.zh-TW.md#連線)，可從 `error.closeCode` 得知連線關閉的原因。
 - **不會自動重送。** SDK 不會重送 action 或 client event，CLI 與壓測工具也不會。是否重送由 app 決定；伺服器會把重送的 action 再套用一次。
 - **以 firstSync 為準。** 重新連線後，新 view 在 firstSync 收到的狀態就是伺服器對該玩家的完整視角。要知道某個 action 是否生效，請從這份狀態判斷，而不是從被 reject 的 promise。重建之所以精確，是因為每次 disconnect 與 close 時 runtime 都會銷毀它的 view：新的 view 從空狀態開始，所以客戶端離線期間在伺服器上被移除的玩家或欄位就不會出現（#219，已用 convergence 與通過 replay 驗證的錄製做端對端確認）。
 - **在有 tick 的 land 上，action 的回應只是 ACK，代表「已排入佇列」，不代表「已套用」。** handler 在之後的 tick 執行，它的回傳值不會送到 client。請從狀態讀取結果。

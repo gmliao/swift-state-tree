@@ -62,6 +62,7 @@ Client ↔ WebSocketTransport ↔ TransportAdapter ↔ LandKeeper
   - 已經在一個錯誤 frame 之後等待關閉的 session（例如在套用先前 frame 時收到 `INBOUND_OVERFLOW`）不會收到 4017：它會收到那個錯誤，接著是那次關閉，也就是普通的 1000。這就是下面的「每條連線一次關閉」規則。
 - **玩家被 host 移除的 session**（只在 keeper 上 `keeper.leave`，#1069）以 **4018**（removedByHost）關閉，reason 為 "removed by the host"，close grace 500 ms，與 4017 一樣排在已為它排隊的 frame 之後。client 不應自行在此 code 上重新 join。因 adapter 的 mailbox 已滿而遺失的移除通知不會關閉任何 session（已知限制）。只在 keeper 上重新 join 的 entry 要由 host 自己 leave。
 - **失敗的 land**（#535：目前是 in-turn sync plan 拋出錯誤）會以 **4016**（land failed）關閉它持有的每個 session，包括已 join 與仍在 join 的，附 500 ms 的關閉寬限，且不執行 OnLeave。client 不會自行重試；之後以該 land ID join 會得到新的 instance（有 auto-create 時）。見[失敗處理](../core/failure-handling.zh-TW.md)。
+- **land 結束時等待中的 action**。land 結束時，等待中的 action 不一定會收到回應：teardown 時的回應不在保證之內（#1630）。連線的關閉就是答案。若回應沒有先送到，TypeScript SDK 會以 `ConnectionClosedError` reject 等待中的 `sendAction()` 呼叫，其 `closeCode` 指出關閉原因。
 - **每條連線一次關閉**（#911）。依 RFC 6455，一條連線只會收到一個 Close frame。伺服器對同一條連線決定了兩次關閉時，client 收到的是第一個被決定的那一次。
   - *有序*關閉會排在已為該 session 排隊的 frame 之後：最後一個錯誤 frame 的關閉，或 supersede 的 4017。在它之後才決定的關閉，不會改變它的 code 或位置。
   - *立即*關閉不等待，會搶在所有排隊內容之前送出，因此可能早於一個先決定的有序關閉。這些是失敗 land 的 4016、sync-lag 的關閉，以及 outbound frame 被丟棄後的關閉。它們各有不等待的理由：那些 frame 反正會被丟掉，或 client 已經落後太多、用不到它們。

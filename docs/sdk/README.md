@@ -230,7 +230,7 @@ try {
 
 An action is delivered at most once:
 
-- **Pending actions are rejected on close, and their outcome is unknown.** A `ConnectionClosedError` means no answer can arrive. It does not say whether the server applied the action: it may have been applied before the close, or never received.
+- **Pending actions are rejected on close, and their outcome is unknown.** A `ConnectionClosedError` means no answer can arrive. It does not say whether the server applied the action: it may have been applied before the close, or never received. At [land teardown](../transport/README.md#connections), check `error.closeCode` for the reason the connection closed.
 - **Nothing retries automatically.** The SDK never resends an action or a client event, and neither do the CLI and the load tester. A resend is the app's choice, and the server applies a resent action again.
 - **firstSync is the truth.** After a reconnect, the state the new view receives in its firstSync is the server's complete view of the player. To learn whether an action took effect, read it from that state, not from the rejected promise. The rebuild is exact because the runtime destroys its views on every disconnect and close: the new view starts empty, so a player or field removed on the server while the client was away is simply not there (#219, checked end to end with convergence and a replay-verified recording).
 - **On a tick land, an action's response is an ACK: "queued", not "applied".** The handler runs in a later tick, and its return value doesn't reach the client. Read the result from state.

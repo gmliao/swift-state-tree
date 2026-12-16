@@ -330,6 +330,9 @@ struct VerifierFixture {
             suppressMissingPathHashesWarning: true,
             joinsThroughRouter: true
         )
+        // This recording sink never acknowledges frames. Keep wire sequencing, but prevent
+        // runner stalls from turning a golden comparison into a lag disconnect (#1639).
+        await adapter.setSyncLagPolicy(.off)
         await transport.setDelegate(adapter)
         await keeper.awaitInitialization()
         await keeper.setTransport(adapter)

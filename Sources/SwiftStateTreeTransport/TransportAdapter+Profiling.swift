@@ -20,7 +20,7 @@ extension TransportAdapter {
     /// - Parameters:
     ///   - startTime: Operation start time
     ///   - operation: Operation type (determines which profiler method to call)
-    func recordProfiling(startTime: ContinuousClock.Instant, operation: ProfilingOperation) async {
+    func recordProfiling(startTime: ContinuousClock.Instant, operation: ProfilingOperation) {
         guard let profiler else { return }
 
         let elapsed = ContinuousClock.now - startTime

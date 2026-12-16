@@ -534,14 +534,19 @@ struct ClosedGatePendingFailureTests {
         #expect(land.keeper.failure?.kind == .responseEncode)
     }
 
-    @Test("a response completed before the gate closed but enqueued after it doesn't go out (#696)")
-    func completedResponseMeetsTheClosedGate() async throws {
+    @Test("a completed response cannot escape a closed gate on either side of session closure (#696)",
+          arguments: BArrives.allCases)
+    func completedResponseMeetsTheClosedGate(order: BArrives) async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGatePendingLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
         // B, a pending job (its action has a resolver, on a tick land): its answer holds after
         // its turn, before its ticket check and enqueue.
-        let answer = TestGate()
-        await land.adapter.installHolds(HoldRegistry.at(.actionResponse) { await answer.arrive() })
+        // Release B on each side of the failure's session close to distinguish the two drops.
+        let answer = TestGate(), close = TestGate()
+        defer { answer.open(); close.open() }
+        await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.actionResponse) { await answer.arrive() }
+            .on(.landFailureClose) { await close.arrive() }.hook)
         let envelope = ActionEnvelope(
             typeIdentifier: String(describing: HooksPingAction.self),
             payload: AnyCodable(HooksPingAction(tag: "b"))
@@ -555,12 +560,26 @@ struct ClosedGatePendingFailureTests {
         await land.adapter.waitForOutboundIdleForTesting()
         let sentBefore = await land.transport.sends
         let droppedBefore = await land.adapter.framesDroppedLandFailed
+        let staleBefore = await land.adapter.staleActionAnswersDropped
+        if order == .afterTheClose {
+            close.open()
+            try #require(await withinHangBound { await land.keeper.waitUntilDrained() })
+            #expect(await land.transport.closes == [SessionClose.Code.landFailed])
+        }
         answer.open()
-        await land.adapter.installHolds(nil)
         #expect(await withinHangBound { await land.adapter.waitForActionResponsesFinishedForTesting(1) }, "B's answer finished")
         await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore, "B's completed response doesn't go out")
-        #expect(await land.adapter.framesDroppedLandFailed > droppedBefore, "the gate counted it")
+        switch order {
+        case .beforeTheClose:
+            #expect(await land.adapter.framesDroppedLandFailed > droppedBefore, "the gate counted it")
+            #expect(await land.adapter.staleActionAnswersDropped == staleBefore)
+            close.open()
+        case .afterTheClose:
+            #expect(await land.adapter.staleActionAnswersDropped == staleBefore + 1)
+            #expect(await land.adapter.framesDroppedLandFailed == droppedBefore, "the session fence dropped B before enqueue")
+        }
+        await land.adapter.installHolds(nil)
         await land.keeper.stepTickOnce()
         #expect(land.keeper.failure?.kind == .responseEncode)
         await land.keeper.waitUntilDrained()

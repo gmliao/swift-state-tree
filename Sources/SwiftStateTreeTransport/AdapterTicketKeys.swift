@@ -20,7 +20,7 @@ package struct SessionLifeKey: Hashable, Sendable, CustomStringConvertible {
     package var description: String { sessionID.description }
 }
 
-/// The key of a session's action-response generations (`TransportAdapter.actionResponseTickets`).
+/// The action-response generation key retained for ticket type and description tests.
 @PlainData
 package struct ActionResponseKey: Hashable, Sendable, CustomStringConvertible {
     package let sessionID: SessionID

@@ -1,0 +1,4 @@
+# commit d95f6ede6cc59a84f8c4308982414f01ba5fe020 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P1 afterLand reservations=0 attempts=0
+P1 emptyTimeout draining=true
+P1 JOIN_DENIED=true gone=true
