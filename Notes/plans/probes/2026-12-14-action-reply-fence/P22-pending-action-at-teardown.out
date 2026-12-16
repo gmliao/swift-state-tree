@@ -1,0 +1,22 @@
+# commit ca33e7d643e49b95f69ab83cb25df4865321e9c6 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+◇ Test "PROBE P22: a pending action at the land's teardown" started.
+PROBE P22 forceShutdown returned within 3 s while A's resolver was held: true
+PROBE P22 teardownTicketEnds=1 new answers=["error:A"]
+PROBE P22 keeper jobs=(jobs: 0, slots: 0, started: 1)
+✔ Test "PROBE P22: a pending action at the land's teardown" passed after 0.036 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.036 seconds.
+== run 2
+◇ Test "PROBE P22: a pending action at the land's teardown" started.
+PROBE P22 forceShutdown returned within 3 s while A's resolver was held: true
+PROBE P22 teardownTicketEnds=1 new answers=["error:A"]
+PROBE P22 keeper jobs=(jobs: 0, slots: 0, started: 1)
+✔ Test "PROBE P22: a pending action at the land's teardown" passed after 0.032 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.033 seconds.
+== run 3
+◇ Test "PROBE P22: a pending action at the land's teardown" started.
+PROBE P22 forceShutdown returned within 3 s while A's resolver was held: true
+PROBE P22 teardownTicketEnds=1 new answers=["error:A"]
+PROBE P22 keeper jobs=(jobs: 0, slots: 0, started: 1)
+✔ Test "PROBE P22: a pending action at the land's teardown" passed after 0.024 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.025 seconds.
