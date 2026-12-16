@@ -182,10 +182,6 @@ private struct Fixture {
 private func makeFixture() async -> Fixture {
     let definition = Land("adapter-job", using: AdapterJobTestState.self) {
         Rules {
-            HandleAction(UnencodableResponseAction.self) { state, _, _ in
-                state.total += 1
-                return UnencodableReply(marker: UnencodableMarker())
-            }
             HandleAction(AdapterJobHeldAction.self).prepare { _, action, _ in AdapterJobHeldResolver(key: action.key) } apply: {
                 _, _, _, _ in
                 AdapterJobAck(ok: true)
@@ -407,26 +403,26 @@ private extension TransportAdapter {
 extension TransportAdapterActionJobTests {
     @Test("M2-7 control: encoding a current unencodable ACK closes the output gate")
     func currentUnencodableAck() async throws {
-        let f = await makeFixture()
-        try await f.join(s1, c1, as: "p1")
-        try await sendReturning(f, "C", UnencodableResponseAction(tag: "live"), from: s1)
+        let f = try await UntypedPayloadLand.make(makeUntypedResponseLand(), encoding: .json)
+        try await bounded("current reply") { try await f.sendUnencodableAction(requestID: "C") }
         #expect(f.adapter.outputGate.isClosed)
     }
 
     @Test("M2-7: a stale successful intake skips encoding an unencodable ACK")
     func staleUnencodableAck() async throws {
-        let f = await makeFixture()
-        try await f.join(s1, c1, as: "p1")
+        // A tick land's immediate ACK carries no handler payload. A tickless intake
+        // returns the handler's response, so its encoding fault is observable.
+        let f = try await UntypedPayloadLand.make(makeUntypedResponseLand(), encoding: .json)
         let submitted = HeldGate()
         defer { submitted.open() }
         await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
-        let sending = Task { try await f.send("C", UnencodableResponseAction(tag: "stale"), from: s1) }
+        let sending = Task { try await f.sendUnencodableAction(requestID: "C") }
         try await bounded("submitted") { await submitted.waitUntilArrived() }
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         submitted.open()
         try await bounded("send") { try await sending.value }
         #expect(!f.adapter.outputGate.isClosed)
-        #expect(await f.answers(for: s1).isEmpty)
+        #expect(await f.adapter.actionTablesEmpty())
     }
 
     @Test("M2-2: a stale pending answer whose error reply can't encode is dropped, and the land doesn't fail")
@@ -464,12 +460,18 @@ extension TransportAdapterActionJobTests {
     func pendingAtTeardown() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
+        let answer = HeldGate()
+        defer { answer.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.actionResponse) { await answer.arrive() })
         let a = AdapterJobGates.freshKey()
         defer { AdapterJobGates.gate(a).open() }
         try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
         try await bounded("resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
         let baseline = await f.answers(for: s1)
         try await bounded("shutdown while held") { await f.keeper.forceShutdown() }
+        try await bounded("rejection after slot read") { await answer.waitUntilArrived() }
+        #expect(await f.adapter.teardownTicketEnds == 1)
+        answer.open()
         try await bounded("answer") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
         AdapterJobGates.gate(a).open()
         try await bounded("jobs") { await f.keeper.waitForActionJobsForTesting() }
