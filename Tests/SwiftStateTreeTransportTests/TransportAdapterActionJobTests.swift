@@ -107,12 +107,14 @@ private enum AdapterJobGates {
 struct AdapterJobHeldResolver: Resolver {
     typealias Dependencies = NoServices
     let key: Int
+    let fails: Bool
 
     typealias Output = AdapterJobOutput
 
     func resolve(_ deps: NoServices) async throws -> AdapterJobOutput {
         let key = key
         await AdapterJobGates.gate(key).arrive()
+        if fails { throw AdapterJobFailure() }
         return AdapterJobOutput()
     }
 }
@@ -179,10 +181,15 @@ private struct Fixture {
     }
 }
 
-private func makeFixture() async -> Fixture {
+private struct AdapterJobFailure: Error {}
+
+private func makeFixture(failingResolver: Bool = false, takeover: Bool = false) async -> Fixture {
     let definition = Land("adapter-job", using: AdapterJobTestState.self) {
+        AccessControl { UnverifiedTakeover(takeover) }
         Rules {
-            HandleAction(AdapterJobHeldAction.self).prepare { _, action, _ in AdapterJobHeldResolver(key: action.key) } apply: {
+            HandleAction(AdapterJobHeldAction.self).prepare { _, action, _ in
+                AdapterJobHeldResolver(key: action.key, fails: failingResolver)
+            } apply: {
                 _, _, _, _ in
                 AdapterJobAck(ok: true)
             }
@@ -395,6 +402,13 @@ struct TransportAdapterActionJobTests {
 }
 
 private extension TransportAdapter {
+    func parkFullQueue(_ session: SessionID) {
+        setDeferredInboundLimitForTesting(count: 1, bytes: 4096)
+        coreSend("parkFullQueue", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
+    }
+
+    func hasEndMarker(_ session: SessionID) -> Bool { endedSessions.contains(session) }
+
     func pendingSequence(_ session: SessionID) -> Int64? {
         lagRead("pendingSequence") { model -> Int64? in
             guard let ids = model.actionsBySession[session], ids.count == 1,
@@ -409,6 +423,58 @@ private extension TransportAdapter {
 }
 
 extension TransportAdapterActionJobTests {
+    #if DEBUG
+    private enum ServerEnd: Sendable {
+        case lag, overflowFallback, takeover
+    }
+
+    @Test("A lag close drops a held pending error before encoding")
+    func serverEndLag() async throws { try await serverEndBeforeAnswer(.lag) }
+
+    @Test("An overflow fallback drops a held pending error before encoding")
+    func serverEndOverflow() async throws { try await serverEndBeforeAnswer(.overflowFallback) }
+
+    @Test("A takeover drops a held pending error even after tombstone eviction")
+    func serverEndTakeover() async throws { try await serverEndBeforeAnswer(.takeover) }
+
+    private func serverEndBeforeAnswer(_ end: ServerEnd) async throws {
+        let f = await makeFixture(failingResolver: true, takeover: end == .takeover)
+        await f.adapter.setEndedSessionCapacityForTesting(1)
+        try await f.join(s1, c1, as: "p1")
+        let key = AdapterJobGates.freshKey()
+        let held = HeldGate()
+        defer { held.open(); AdapterJobGates.gate(key).open() }
+        await f.adapter.installHolds(HoldRegistry.at(.actionResponse) { await held.arrive() })
+        try await sendReturning(f, "A", AdapterJobHeldAction(key: key), from: s1)
+        try await bounded("resolver started") { await AdapterJobGates.gate(key).waitUntilArrived() }
+        AdapterJobGates.gate(key).open()
+        try await bounded("failed result held") { await held.waitUntilArrived() }
+        try await bounded("resolver retired") { await f.keeper.waitForActionJobsForTesting() }
+        let baseline = await f.answers(for: s1)
+        await f.adapter.setErrorReplyEncodingFaultForTesting(true)
+        switch end {
+        case .lag:
+            await f.adapter.endAndCloseSessionForTesting(s1, code: 4010)
+            #expect(await f.adapter.hasEndMarker(s1))
+        case .overflowFallback:
+            await f.adapter.parkFullQueue(s1)
+            try await sendReturning(f, "overflow", AdapterJobPlainAction(amount: 1), from: s1)
+            #expect(await f.adapter.inboundOverflowClosures == 1)
+            #expect(await !f.adapter.hasEndMarker(s1))
+        case .takeover:
+            try await f.join(SessionID("replacement"), c1, as: "p1")
+            #expect(await f.adapter.hasEndMarker(s1))
+            await f.adapter.endAndCloseSessionForTesting(SessionID("another"), code: 4010)
+            #expect(await !f.adapter.hasEndMarker(s1), "the superseded session's marker was evicted")
+        }
+        held.open()
+        try await bounded("held error retired") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        #expect(!f.adapter.outputGate.isClosed)
+        #expect(await f.answers(for: s1) == baseline)
+        #expect(await f.adapter.actionTablesEmpty())
+    }
+    #endif
+
     @Test("M2-7 control: encoding a current unencodable ACK closes the output gate")
     func currentUnencodableAck() async throws {
         let f = try await UntypedPayloadLand.make(makeUntypedResponseLand(), encoding: .json)

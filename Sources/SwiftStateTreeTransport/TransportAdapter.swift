@@ -4362,7 +4362,8 @@ package actor TransportAdapter: TransportDelegate {
                 code: .inboundOverflow,
                 message: "Too many frames were sent while the join completed"
             )
-            if let data = try? messageEncoder.encode(TransportMessage.error(error)) {
+            if !errorReplyEncodingFaultForTesting,
+               let data = try? messageEncoder.encode(TransportMessage.error(error)) {
                 sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
             } else {
                 closeSessionDetached(sessionID, generation: nil)
