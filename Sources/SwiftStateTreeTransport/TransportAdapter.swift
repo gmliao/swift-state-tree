@@ -2899,6 +2899,8 @@ package actor TransportAdapter: TransportDelegate {
         sessionTickets.end(SessionLifeKey(old))
         endInboundQueue(old)
         _ = lagQuery("endSyncLag", .lagEnd(old))
+        // A superseded session's bounded outbound marker can be evicted before its answer.
+        _ = lagQuery("endActions", .actionsEnd(old))
         connectionGenerations.removeValue(forKey: old)
         // The join's JOIN_DENIED and the close as one writer element, so the close can't
         // overtake it (#1443); before the session is marked ended, which drops its frames.
@@ -7661,7 +7663,19 @@ package actor TransportAdapter: TransportDelegate {
         return .actionResult(id, context, result)
     }
 
+    private(set) var staleActionAnswersDropped = 0
+
+    /// A terminal close can keep the binding until disconnect. In particular, a failed
+    /// overflow reply closes inbound without installing an outbound end marker.
+    private func actionOutboundEnded(_ sessionID: SessionID) -> Bool {
+        endedSessions.contains(sessionID) || inboundClosedSessions.contains(sessionID)
+    }
+
     func flushActionAnswer(_ context: AdapterMachine.ActionContext, _ outcome: Result<InputOutcome, any Error>) {
+        guard !actionOutboundEnded(context.sessionID) else {
+            staleActionAnswersDropped += 1
+            return
+        }
         let failure: LandFailure?
         switch outcome {
         case .success(let response):

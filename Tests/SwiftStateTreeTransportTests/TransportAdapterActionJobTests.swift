@@ -469,6 +469,8 @@ extension TransportAdapterActionJobTests {
         }
         held.open()
         try await bounded("held error retired") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        // A takeover retires the request before flush. Only the other two reach the consumer.
+        #expect(await f.adapter.staleActionAnswersDropped == (end == .takeover ? 0 : 1))
         #expect(!f.adapter.outputGate.isClosed)
         #expect(await f.answers(for: s1) == baseline)
         #expect(await f.adapter.actionTablesEmpty())
