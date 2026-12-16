@@ -697,7 +697,7 @@ extension LiveLandTurns {
     struct EntrySession: Sendable {
         let clientID: ClientID?
         let sessionID: SessionID?
-        /// The entry's generation, which `registerSession` binds the session's input to (#1055).
+        /// Identifies this entry even if the player rejoins with the same client and session IDs.
         let generation: Epoch
     }
 
@@ -757,16 +757,6 @@ extension LiveLandTurns {
     func entrySession(for playerID: PlayerID) -> EntrySession? {
         guard !refusesDuringStep("entrySession") else { return nil }
         return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
-    }
-
-    /// `LandKeeper.entryRead(for:)`: the entry and the last entry generation issued, from one
-    /// read. Refused during a step, as `entrySession(for:)`: no entry, at generation 0.
-    func entryRead(for playerID: PlayerID) -> (entry: EntrySession?, lastIssued: Epoch) {
-        guard !refusesDuringStep("entryRead") else { return (nil, Epoch(rawValue: 0)) }
-        return core.read { model in
-            (model.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) },
-             model.entryGenerations.lastIssued)
-        }
     }
 
     /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitTest(.requestedSyncWork)`

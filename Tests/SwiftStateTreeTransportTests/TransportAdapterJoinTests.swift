@@ -1,6 +1,6 @@
 // Tests/SwiftStateTreeTransportTests/TransportAdapterJoinTests.swift
 //
-// Tests for join request handling - using manual registerSession to simulate LandRouter behavior.
+// Join request handling through the router join harness.
 
 import Foundation
 import Testing
@@ -18,11 +18,6 @@ struct JoinTestState: StateNodeProtocol {
     @Sync(.broadcast)
     var players: [PlayerID: String] = [:]
 }
-
-// MARK: - Helper
-
-// simulateRouterJoin is now provided by TransportTestHelpers.swift
-
 
 // MARK: - Tests
 

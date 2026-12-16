@@ -1230,7 +1230,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
 
         switch admission {
-        case .success(let joinResult?) where joinResult.completedInTurn:
+        case .success(let joinResult?):
             // JoinResponse and firstSync are sent in the flip.
             // Admitted in the keeper's turn, within the budget or after it ran out once the
             // keeper's join had started (the timer then left the attempt here): the flip waiter
@@ -1255,42 +1255,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             end.armFlipEnd { [weak self] outcome in
                 Task { await self?.flipEnded(outcome, attempt: attempt, end: end, admitted, sessionID: sessionID, clientID: clientID, playerID: playerID) }
             }
-
-        case .success(let joinResult?):
-            // IMPORTANT: Send JoinResponse FIRST, then StateSnapshot
-            // This ensures client knows join succeeded before receiving state
-            // Note: initialSyncingPlayers is managed by syncStateForNewPlayer via withInitialSync
-
-            // 1. Send join response with landType, instanceId, playerSlot, and encoding
-            await holds.at(.sendingJoinResponse)
-            await sendJoinResponse(
-                requestID: requestID,
-                sessionID: sessionID,
-                success: true,
-                landType: landID.landType,
-                landInstanceId: landID.instanceId,
-                landID: landID.rawValue,
-                playerID: joinResult.playerID.rawValue,
-                playerSlot: joinResult.playerSlot,
-                encoding: encoding,
-                stateUpdateFeatures: features.isEmpty ? nil : features,
-                via: adapter
-            )
-            await holds.at(.joinResponseSent)
-            // The session may have disconnected while the response was sent: its forwarded
-            // disconnect, queued after the admission, cleans the adapter up.
-            guard isCurrent(sessionID, attempt: attempt) else { return }
-
-            // Complete handshake: transition to joined state AFTER sending joinResponse
-            // This ensures joinResponse is sent using JSON encoding (handshake phase)
-            setPhase(.joined, for: sessionID)
-
-            // 2. Send initial state snapshot AFTER JoinResponse
-            // syncStateForNewPlayer automatically manages initialSyncingPlayers via withInitialSync
-            await holds.at(.sendingInitialSync)
-            await adapter.syncStateForNewPlayerNotInTurn(playerID: joinResult.playerID, sessionID: joinResult.sessionID)
-
-            logger.info("Join successful: session=\(sessionID.rawValue), landID=\(landID.rawValue), playerID=\(joinResult.playerID.rawValue)")
 
         case .success(nil) where admissionEnd?.isAnsweredByClose == true:
             // The server closed this connection before the join's registration, and the close
@@ -1902,63 +1866,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     
     // MARK: - Response Helpers
     
-    /// Send a join response to the client.
-    private func sendJoinResponse(
-        requestID: String,
-        sessionID: SessionID,
-        success: Bool,
-        landType: String? = nil,
-        landInstanceId: String? = nil,
-        landID: String? = nil,
-        playerID: String? = nil,
-        playerSlot: Int32? = nil,
-        encoding: String? = nil,
-        reason: String? = nil,
-        stateUpdateFeatures: [String]? = nil,
-        via adapter: TransportAdapter? = nil
-    ) async {
-        do {
-            let response = TransportMessage.joinResponse(
-                requestID: requestID,
-                success: success,
-                landType: landType,
-                landInstanceId: landInstanceId,
-                landID: landID,
-                playerID: playerID,
-                playerSlot: playerSlot,
-                encoding: encoding,
-                reason: reason,
-                stateUpdateFeatures: stateUpdateFeatures
-            )
-            
-            // Use JSON encoder for handshake phase, configured encoder after joined
-            let handshakePhase = sessionHandshakePhase[sessionID] ?? .awaitingJoin
-            let encoder: any TransportMessageEncoder
-            if handshakePhase.decodesAsHandshake {
-                encoder = TransportEncodingConfig.json.makeMessageEncoder()
-            } else {
-                encoder = messageEncoder
-            }
-            
-            let responseData = try encoder.encode(response)
-            let kind = encoder.encoding.frameKind
-            if let adapter {
-                // Joined: same FIFO as the land's state frames, so it precedes firstSync (#60).
-                await adapter.enqueueOutbound(responseData, to: sessionID, kind: kind)
-            } else {
-                await transport.sendSessionFrames([
-                    SessionFrame(data: responseData, sessionID: sessionID, connectionGeneration: nil, kind: kind)
-                ])
-            }
-        } catch {
-            logger.error("Failed to send join response", metadata: [
-                "requestID": .string(requestID),
-                "sessionID": .string(sessionID.rawValue),
-                "error": .string("\(error)")
-            ])
-        }
-    }
-    
     /// Send a join error to the client.
     /// - Parameters:
     ///   - frame: The client frame this refuses (`RefusedFrame`), or `nil` for an error that is
@@ -2141,12 +2048,6 @@ enum LandRouterHoldPoint: Hashable, Sendable {
     case beforeAdmit
     /// A join after `admitJoin` returned (or threw), before the attempt is checked (#97).
     case afterAdmit
-    /// An off-path join right before it sends its JoinResponse (#97).
-    case sendingJoinResponse
-    /// An off-path join after its JoinResponse was sent, before `.joined` (#97).
-    case joinResponseSent
-    /// An off-path join right before it starts the session's initial sync (#97).
-    case sendingInitialSync
     /// A disconnect's forward, in its Task, before it reaches the adapter (#1159).
     case disconnectForwarding
     /// A disconnect after the adapter handled the router's forward of it (#97).

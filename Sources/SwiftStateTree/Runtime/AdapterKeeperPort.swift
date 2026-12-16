@@ -8,23 +8,6 @@ import Foundation
 /// `recordsSyncStream` and `submitSyncStream` inside `assumeIsolated`, so an implementation
 /// must be an actor in the same process. `LandKeeper` is the only conformer.
 ///
-/// The two members whose `LandKeeper` methods return `State` have names of their own
-/// (`settleTurnErased`, `currentStateLocatedErased`): the typed methods keep their names for
-/// their callers, and a requirement under the same name would either not be witnessed by the
-/// typed method or make untyped calls ambiguous.
-/// `AdapterKeeperPort.entryRead(for:)`: a player's entry (as `entrySession(for:)`) and the last
-/// entry generation issued in the land, read together.
-package struct KeeperEntryRead: Sendable {
-    package var entry: (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
-    /// Every entry generation issued so far is at most this (0 before the first).
-    package var lastIssued: Epoch
-
-    package init(entry: (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?, lastIssued: Epoch) {
-        self.entry = entry
-        self.lastIssued = lastIssued
-    }
-}
-
 package protocol AdapterKeeperPort: LandKeeperProtocol {
     // MARK: The executor
 
@@ -38,10 +21,6 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
 
     /// `LandKeeper.settleTurn(attachment:fence:)`, with the state erased.
     func settleTurnErased(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome
-    /// `LandKeeper.currentStateLocated()`, with the state erased. `LandKeeper` answers a read
-    /// refused during a step with its empty state, as the typed method does, so the state is
-    /// never nil from it.
-    func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)
     func syncTurnNow(attachment: KeeperAttachment?, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
     func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket?
     /// The adapter refused a call into its own core that would nest in the core's work
@@ -73,14 +52,9 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     /// has moved on, in the same keeper step (#1586).
     func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws
     func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
-    /// The player's entry and the last entry generation the keeper issued, from one read (#546
-    /// row c): with no entry, a binding is refused if the adapter knows an entry above it.
-    func entryRead(for playerID: PlayerID) -> KeeperEntryRead
-    /// Installs the adapter's entry notice sink at its init (#546 row c), only into an empty
-    /// slot: the keeper posts every entry insert, removal and clear to it. False when the keeper
-    /// has another adapter's sink: this one stays unbound until a binding change (`setTransport`
-    /// with this adapter, or its first request's bind) installs it, and the sink it replaces is
-    /// then no longer current, so that adapter's registrations refuse (`.entryReplaced`).
+    /// Installs the adapter's sink for entry removals if the slot is empty (#546 row c).
+    /// Returns false if another sink occupies the slot. Binding a transport that owns a
+    /// sink makes that sink current for subsequent removals.
     nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool
 
     // MARK: Inputs and the freeze
@@ -118,10 +92,4 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     func waitForRequestedSyncTurnsForTesting() async
 }
 
-extension LandKeeper: AdapterKeeperPort {
-    /// `currentStateLocated()` with the state erased.
-    package func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool) {
-        let located = currentStateLocated()
-        return (located.state, located.position, located.recordsSyncStream)
-    }
-}
+extension LandKeeper: AdapterKeeperPort {}

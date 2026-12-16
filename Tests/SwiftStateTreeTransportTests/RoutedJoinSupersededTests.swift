@@ -766,7 +766,7 @@ struct RoutedJoinSupersededAtFlipTests {
     }
 
     /// #1069, a takeover's worst exit: the kick removes the old session's entry (a
-    /// `takenOver` notice, which retires nothing), then the newer join's connection goes before
+    /// `removed` notice after the binding is gone), then the newer join's connection goes before
     /// its admission. The old session must still end: the takeover's retirement at the kick
     /// ends it with 4017, whatever becomes of the newer join.
     @Test("A takeover whose joining connection goes after the kick, before its admission: the old session still ends with 4017 (#1069)")
