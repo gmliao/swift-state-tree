@@ -1,0 +1,53 @@
+# commit 52064a7f6759913578369c975ef4a547c40bb1c5 · Swift version 6.4.3 (swift-6.4.3-RELEASE) (greps only, no build)
+
+## 52064a7f6 @ 52064a7f6
+started:
+      1 turn.start(.freeze
+      1 turn.start(.freezeResume
+      1 turn.start(.inboundDrain
+      2 turn.start(.joinAnswers
+      1 turn.start(.lagTimer
+      1 turn.start(.land
+ended:
+      1 turn.end(.freeze
+      1 turn.end(.freezeResume
+      1 turn.end(.inboundDrain
+      2 turn.end(.lagTimer
+
+## origin/feat/1312-m2-actions @ f439a6973
+started:
+      1 turn.start(.action
+      1 turn.start(.actionCompletions
+      1 turn.start(.freeze
+      1 turn.start(.freezeResume
+      1 turn.start(.inboundDrain
+      2 turn.start(.joinAnswers
+      1 turn.start(.lagTimer
+      1 turn.start(.land
+ended:
+      1 turn.end(.action
+      1 turn.end(.freeze
+      1 turn.end(.freezeResume
+      1 turn.end(.inboundDrain
+      2 turn.end(.lagTimer
+
+## origin/feat/1069-retire-on-entry-removed @ 798120917
+started:
+      1 turn.start(.entryRetires
+      1 turn.start(.freeze
+      1 turn.start(.freezeResume
+      1 turn.start(.inboundDrain
+      2 turn.start(.joinAnswers
+      1 turn.start(.lagTimer
+      1 turn.start(.land
+ended:
+      1 turn.end(.freeze
+      1 turn.end(.freezeResume
+      1 turn.end(.inboundDrain
+      2 turn.end(.lagTimer
+
+## park API
+52064a7f6:Sources/SwiftStateTree/Runtime/KeeperTestPort.swift:54:    package func releaseOwner(_ owner: UInt64) async {
+52064a7f6:Sources/SwiftStateTurns/SettleWait.swift:111:    package func parkWorker(_ key: TurnParkKey, owner: UInt64) async {
+52064a7f6:Sources/SwiftStateTurns/SettleWait.swift:135:    package func releaseParked(_ key: TurnParkKey) {
+52064a7f6:Sources/SwiftStateTurns/SettleWait.swift:148:    package func releaseOwner(_ owner: UInt64) {

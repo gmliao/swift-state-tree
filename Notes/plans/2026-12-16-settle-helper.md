@@ -1,6 +1,6 @@
 # A settle helper for test fixtures: the core and every executor around it (#1626 part b)
 
-Status: rev 0.1, plan only. Written against main 7cf2a0be5 (#1626 merged as 1f89fba5b). The maintainer adopted #1626's part (b) on 2026-12-16; this plan starts from that survey's rev 0.2.3. Gate: Review, then the maintainer.
+Status: rev 0.2, plan only (0.2: Review's conditional GO, four shoulds folded: H1 the never-ending keys by grep, `.lagTimer` as a timer; H2 #1623's deferred retires and #1632's late completions as executors; H3 `AdapterTestPort`'s park; H4 `FixtureCores`, shared with #1622's T8). Written against main 7cf2a0be5 (#1626 merged as 1f89fba5b). The maintainer adopted #1626's part (b) on 2026-12-16; this plan starts from that survey's rev 0.2.3. Gate: Review, then the maintainer.
 
 ## Problem
 
@@ -33,13 +33,31 @@ These four rows are the first conversions (below): with a settle that covers the
 
 ## Design
 
+### One fixture handle, two capabilities (Review H4)
+
+A fixture's cores and the in-flight state between them are read in one place, `FixtureCores`, and two capabilities take it:
+
+- **`FixtureSettle`** (this plan): quiescence, "nothing is moving".
+- **#1622's T8 invariant** (#1634): validity at every segment end, "what is moving is consistent". T8 builds on `FixtureCores` and doesn't keep its own reads.
+
+```swift
+/// A fixture's cores and executors, built once per fixture, never process-wide.
+package struct FixtureCores<State: StateNodeProtocol>: Sendable {
+    package init(keeper: LandKeeper<State>, adapter: TransportAdapter?, webSocket: WebSocketTransport? = nil)
+    /// The in-flight reads both capabilities share, each in one place: the adapter's mailbox
+    /// contents, #1623's deferred retires, #1622's relist credit, the owed calls in flight, the
+    /// writer's queued elements.
+    package var inFlight: FixtureInFlight { get async }
+}
+```
+
 ### The helper
 
-In `Tests/SwiftStateTreeTestSupport` (package access), one value per fixture:
+In `Tests/SwiftStateTreeTestSupport` (package access), one value per fixture, over its `FixtureCores`:
 
 ```swift
 package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
-    package init(keeper: LandKeeper<State>, adapter: TransportAdapter?, webSocket: WebSocketTransport? = nil)
+    package init(_ cores: FixtureCores<State>)
 
     /// Waits until the keeper's core, the adapter's core and every executor named below are idle
     /// in one pass: each is waited for, then all are read again and none has moved.
@@ -71,15 +89,33 @@ package enum FixtureSettleOutcome: Equatable, Sendable {
 | Join answer's owed calls | `waitForJoinAnswerOwedIdleForTesting` (an actor counter) | as is, plus a read-only count for the final read | assumption: stays actor code until a later #1312 step moves the owed calls onto the adapter's core; then this row merges into the one above |
 | Outbound writer | `waitForOutboundIdleForTesting` | as is, plus a read-only element count | unchanged (the writer is a Task by design, #86) |
 | `WebSocketTransport` send drains | `flushSessionQueues` | only when the fixture has a `WebSocketTransport` | unchanged |
+| #1623's `deferredRetires` Task (Review H2) | none: a retire stepped inside a keeper step is deferred to the adapter's next job, a `Task { runDeferredRetires() }` outside both cores (`TransportAdapter.swift:2845` at #1623's head 798120917) | a read of `deferredRetires.isEmpty` through `FixtureCores.inFlight`, and a wait until it empties | if #1625's fix makes it a core input, this row merges into the adapter core's |
+| #1632's late action completions (Review H2) | none yet: an action completion that arrives after its request left the core (#1632, `feat/1312-m2-actions` @ f439a6973) runs outside both cores | its count through `FixtureCores.inFlight`; the PR names the counter once #1632 merges (assumption: #1632 keeps one) | merges into the adapter core's row if a later step makes it a core input |
+| The adapter's lag timer (`.lagTimer`, Review H1) | none: it runs on the adapter's core clock | treated like the keeper's loops: a settle returns between its firings; a row that needs it still holds the clock (`HeldTurnClock`) | unchanged |
 | Keeper loops (ticks, sync) | none: they run on the turn clock | not waited for: a settle returns between ticks (#1626 P1); a row that needs "quiet for good" keeps its loops off (`autoStartLoops: false`) or holds the clock | unchanged |
 
-**The adapter's settle check (new; assumption until its PR's probe).** Settled when the adapter core has no mail, no untracked effect in flight unless parked, and no live key other than the ones that never end while the adapter lives: `.joinAnswers` (2e), and `.entryRetires` once #1623 lands. A check that waited on every live key would hang on those (#1626's coverage table). The PR lists the never-ending keys in one place, with a row that fails if a new one is added without it.
+**The adapter's settle check (new; assumption until its PR's probe).** Settled when the adapter core has no mail, no untracked effect in flight unless parked, and no live key other than the ones that never end while the adapter lives, or that a timer keeps live. A check that waited on every live key would hang on those (#1626's coverage table).
+
+The list is derived, not written by hand (Review H1): a key that `turn.start` starts in `Sources/SwiftStateTreeTransport` and no `turn.end` ends never ends. The grep, at main 52064a7f6 and the two open branches:
+
+```
+git grep -hoE "turn\.start\(\.[a-zA-Z]+" <ref> -- 'Sources/SwiftStateTreeTransport/*.swift' | sort | uniq -c
+git grep -hoE "turn\.end\(\.[a-zA-Z]+"   <ref> -- 'Sources/SwiftStateTreeTransport/*.swift' | sort | uniq -c
+```
+
+| Ref | Started | Ended | Never ended |
+|---|---|---|---|
+| main 52064a7f6 | freeze, freezeResume, inboundDrain, joinAnswers (2), lagTimer, land | freeze, freezeResume, inboundDrain, lagTimer (2) | `.joinAnswers`, `.land` (started only by a debug probe, AdapterMachine:372) |
+| #1632 `feat/1312-m2-actions` f439a6973 | adds action, actionCompletions | adds action | adds `.actionCompletions` |
+| #1623 `feat/1069-retire-on-entry-removed` 798120917 | adds entryRetires | – | adds `.entryRetires` |
+
+So the check ignores `.joinAnswers`, `.land`, `.actionCompletions` and `.entryRetires`, and `.lagTimer`, which ends but is live while the lag timer runs, like the keeper's loops (above). The helper's PR runs the grep in a row and fails when a never-ended key isn't in the check's list, so a new one can't be missed by hand.
 
 ### The park rule
 
 A settle that includes a core can't see a hand-placed hold as at rest: #1626's P1 got `hung` on ClosedGate's :576-class row, which holds the keeper's `.turnRecord` with a `TestGate`. The rule:
 
-- a hold inside a core's worker parks through `KeeperTestPort.park` (the keeper) or its adapter equivalent, which a settle counts as at rest (#1154 D2); or
+- a hold inside a core's worker parks, which a settle counts as at rest (#1154 D2): in the keeper's workers through `KeeperTestPort.park(_:owner:)`; in the adapter's workers (#1632's `.actionResponse` hold, for one) through a new `AdapterTestPort` with the same three calls, `park(_:owner:)`, `release(_:)` and `releaseOwner(_:)`. It needs no new mechanism: `parkWorker`, `releaseParked`, `releaseOwner` and `waitForSettle` are `TurnActor` methods (`Sources/SwiftStateTurns/SettleWait.swift`), and the adapter is a `TurnActor`; the port only exposes them, as `KeeperTestPort` does for the keeper's core; or
 - the row calls `settleExecutors` while it holds the core, and says why in a comment.
 
 `settle` never takes a list of holds to ignore: an exclusion would hide the next hold too.
@@ -112,4 +148,5 @@ Each loop's `keeper.testPort.settle(within:)` becomes the fixture's `settle()`. 
 ## Probes
 
 - `Notes/plans/probes/2026-12-16-settle-helper/P1-loop-attribution.md` and `P1-loop-attribution.out`: Step 1's four builds (main with the writer delay; #1626's settle on top; the loop count; the loop bounded by time, diagnosis only), at 2e175ea9c, Swift 6.4.3 in `keeper-step-gate:4ed5e0210b244aab174450e`, debug.
+- Rev 0.2 (Review H1, H3): `Notes/plans/probes/2026-12-16-settle-helper/P2-never-ending-keys.md` and `.out`, the never-ending-keys grep above, run at main 52064a7f6, `feat/1312-m2-actions` f439a6973 and `feat/1069-retire-on-entry-removed` 798120917; and `git grep -nE "func (parkWorker|releaseParked|releaseOwner)" origin/main -- Sources`, which finds them in `Sources/SwiftStateTurns/SettleWait.swift:111`, `:135`, `:148`, on `TurnActor`. Both are read-only greps of the source, quoted where they're used.
 - Reused, not rerun: #1626's P1 (`Notes/plans/probes/2026-12-16-controlled-scheduling-survey/P1-settle-all.md`, `.out`) for the one-pass settle, the `hung` on a held `.turnRecord`, and the tick land.
