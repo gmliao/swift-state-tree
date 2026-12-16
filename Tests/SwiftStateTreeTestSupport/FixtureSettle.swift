@@ -164,3 +164,11 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
         }
     }
 }
+
+extension AdapterTestPort {
+    /// A hold parked on `gate`: at rest for a settle until `gate` opens, and busy from inside
+    /// `open()` on, until the work the hold let go is done (Review-2 on #1654).
+    package func parked(on gate: TestGate) async {
+        await parked(while: { !gate.isOpened }) { await gate.arrive() }
+    }
+}
