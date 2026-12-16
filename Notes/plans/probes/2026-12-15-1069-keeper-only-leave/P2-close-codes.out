@@ -1,4 +1,4 @@
-# commit 60617c830ad83e71f2ce78a4cebb8bacebb478d6 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 5b32a3ceba1f14b5bab0a2ccd93c70c7ed9b5371 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 == SessionClose.Code (server)
 Sources/SwiftStateTreeTransport/Transport.swift:294:        public static let sendBacklog: UInt16 = 4008
 Sources/SwiftStateTreeTransport/Transport.swift:295:        // 4009 is unassigned: a sync-lag resync happens in place, without a close.
