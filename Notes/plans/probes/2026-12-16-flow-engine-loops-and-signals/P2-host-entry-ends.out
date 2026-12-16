@@ -1,0 +1,19 @@
+# commit 5132e7f72c3af9e90aa2a62c1ee16823ec14ca4e · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.002 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.002 seconds.
+✔ Test "B2's flowEnd(where:): a picked instance's worker, kept with its request in flight, is refused its act" passed after 0.004 seconds.
+✔ Suite "#954 step 1a: the flow engine's rules" passed after 0.004 seconds.
+✔ Test run with 2 tests in 2 suites passed after 0.004 seconds.
+== run 2
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.001 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.001 seconds.
+✔ Test "B2's flowEnd(where:): a picked instance's worker, kept with its request in flight, is refused its act" passed after 0.002 seconds.
+✔ Suite "#954 step 1a: the flow engine's rules" passed after 0.002 seconds.
+✔ Test run with 2 tests in 2 suites passed after 0.003 seconds.
+== run 3
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.001 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.001 seconds.
+✔ Test "B2's flowEnd(where:): a picked instance's worker, kept with its request in flight, is refused its act" passed after 0.002 seconds.
+✔ Suite "#954 step 1a: the flow engine's rules" passed after 0.002 seconds.
+✔ Test run with 2 tests in 2 suites passed after 0.002 seconds.

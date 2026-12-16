@@ -1,0 +1,10 @@
+# commit ce12389a1613b9250d50c6e328bdc8723dd52979 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== P3b-handle-once.swift (-enable-experimental-feature Lifetimes -emit-sil): exit 0
+== P3b-handle-store.swift (-enable-experimental-feature Lifetimes -emit-sil): exit 1
+P3b-handle-store.swift:7:40: error: type 'CallerHandle' does not conform to protocol 'Escapable'
+P3b-handle-store.swift:7:40: error: 'Mutex' requires that 'CallerHandle' conform to 'Escapable'
+== P3b-handle-twice.swift (-enable-experimental-feature Lifetimes -emit-sil): exit 1
+P3b-handle-twice.swift:11:15: error: 'handle' consumed more than once
+== once, built and run: 1 1 7
+== P3b-handle-no-lifetimes.swift (no experimental feature, -emit-sil): exit 1
+P3b-handle-no-lifetimes.swift:5:5: error: an initializer cannot return a ~Escapable result
