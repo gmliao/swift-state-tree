@@ -60,11 +60,6 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// An in-turn resume after its deferred sync's request returned, before it checks for a
     /// refreeze and decides on the join-sync request (#546 L2b).
     case resumeAfterSync
-    /// Before the initial sync reads the state.
-    case initialSync
-    /// After the initial sync read the state, before it checks its ticket and commits: the
-    /// operation holds a state copy that a disconnect and rejoin can make stale (#98).
-    case initialSyncAfterRead
     /// A flipped session's deferred-inbound drain, in its dispatch's effect after the core
     /// popped the frame, before the dispatch's entry check (#69; #1312 M1, row m2).
     case inboundDrainDispatch
@@ -612,15 +607,12 @@ package actor TransportAdapter: TransportDelegate {
     /// Membership coordinator (centralizes all membership management).
     private let membershipCoordinator: MembershipCoordinator
     
-    /// Players in their initial sync, each with the session ticket whose initial sync set the
-    /// mark (`nil` from `beginInitialSync(for:)`). Only that initial sync removes it: when a
-    /// newer session of the player (newest wins) starts its initial sync while an older one is
-    /// still finishing, the older one must not clear the newer one's mark.
-    private var initialSyncingPlayers: [PlayerID: SessionTicket?] = [:]
+    /// Tests can exclude a player from the sync recipients across cycles.
+    private var initialSyncingPlayers: Set<PlayerID> = []
 
     /// One generation per admitted session: issued in the admission segment (`admitJoining`),
     /// ended when the session disconnects, is superseded or its join is abandoned. Work that
-    /// awaits after the admission (the initial sync) captures the ticket and acts only while it
+    /// awaits after the admission captures the ticket and acts only while it
     /// is current, so it never acts for a session that ended meanwhile, also when a later
     /// connection reuses the SessionID.
     private var sessionTickets = GenerationTable<SessionLifeKey>()
@@ -770,23 +762,9 @@ package actor TransportAdapter: TransportDelegate {
     /// Targeted events (`.session`, `.client`, `.player`, `.players`) addressed to a joining
     /// session that failed before its flip, including the event that overflowed the queue.
     private(set) var eventsDroppedForJoiningSessions = 0
-    /// Initial syncs dropped after their state read because the session's ticket ended or its
-    /// membership changed during the read (#98): nothing was committed for them (diagnostics).
-    private(set) var initialSyncsDroppedStale = 0
-    /// Initial syncs dropped after their state read because a sync phase committed during the
-    /// read (#564): the shared broadcast cache may already be past the read, so the next cycle
-    /// sends the player its whole view instead (diagnostics).
-    private(set) var initialSyncsDroppedBehindCommit = 0
-    /// Initial syncs dropped after their state read because the land failed during the read
-    /// (#535): the output gate is closed, so nothing was planned, committed or recorded for
-    /// them (diagnostics).
-    private(set) var initialSyncsDroppedLandFailed = 0
     /// Frames dropped at the writer's door because the land's output gate was closed (#696): an
     /// action's answer, an error or join reply, or a router frame after the land failed.
     package internal(set) var framesDroppedLandFailed = 0
-    /// Counts sync phase commits. A standalone firstSync captures it before its state read and
-    /// commits only if it is unchanged after (#564): a commit in between may have moved the
-    /// shared broadcast cache past the read, which the next diff would then start from.
     private var syncPhaseCommits: UInt64 = 0
     /// Targeted events held for an in-turn join and sent after its firstSync at its flip (#69).
     private(set) var eventsHeldForJoiningSessions = 0
@@ -812,7 +790,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Sessions admitted by a join and not yet in their initial sync (`.joining`). Recorded in
     /// the admission segment (`admitJoining`), together with the membership and the player
-    /// slot, and handed over to `initialSyncingPlayers` when the initial sync starts. A joining
+    /// slot, and removed at the flip or when the attempt ends. A joining
     /// session is not a sync recipient and not reached by `.player` or `.broadcast` frames (it
     /// still gets frames addressed to it, such as its JoinResponse), so it can't get a diff or an
     /// event before its JoinResponse and firstSync.
@@ -858,8 +836,7 @@ package actor TransportAdapter: TransportDelegate {
         /// Nil only for a record a test wrote without a keeper join (`expectAdmissionForTesting`).
         let handle: KeeperJoinHandle?
         let authInfo: AuthenticatedInfo?
-        /// Builds the JSON JoinResponse from the final playerID and slot. With it, an in-turn
-        /// admission completes the join in a turn (`InTurnJoin`).
+        /// Builds the JSON JoinResponse from the final playerID and slot.
         let joinResponse: @Sendable (PlayerID, Int32) throws -> Data
         /// When the join's budget runs out (#104): the flip waits for what is left of it.
         let joinDeadline: ContinuousClock.Instant?
@@ -1003,13 +980,8 @@ package actor TransportAdapter: TransportDelegate {
     private var syncCommitInPart3 = false
     /// A lag timer start part 3 asked for, run when the commit ends.
     private var lagTimerStartAfterCommit = false
-    /// A standalone initial sync's stream drafts (`.legacyCycle`) that part 3 recorded, submitted
-    /// to the keeper when the commit ends.
-    private var legacySyncStreamAfterCommit: [SyncStreamDraft] = []
     /// `setJoinFlipHeldForTesting`.
     private var joinFlipHeldForTesting = false
-    /// Thrown by a joiner's firstSync plan (`planFirstSync`) when set (tests only).
-    private var firstSyncPlanFaultForTesting: (@Sendable () throws -> Void)?
 
     /// Sets the sync-lag thresholds (the host, before any session joins). Tracking runs only
     /// with an encoding that carries the sync sequence (`TransportEncodingConfig.syncSequence`).
@@ -1042,10 +1014,6 @@ package actor TransportAdapter: TransportDelegate {
             droppedAcks: syncLagDroppedAcks,
             sessionsWithUnackedFrames: lagRead("syncLagAckDiagnostics") { $0.lag.values.filter { $0.unackedCount > 0 }.count } ?? 0 // unordered: count-contains
         )
-    }
-
-    package func setFirstSyncPlanFaultForTesting(_ fault: (@Sendable () throws -> Void)?) {
-        firstSyncPlanFaultForTesting = fault
     }
 
     /// Tests only: rewrites a committed plan's digest before it is hashed, standing in for a
@@ -1170,10 +1138,7 @@ package actor TransportAdapter: TransportDelegate {
         )
     }
 
-    /// `init(keeper:…)`, told whether every join of this land comes through a router
-    /// (`joinsThroughRouter`): the land manager knows, from whether it was given a shared
-    /// transport. Without a router the adapter is the transport's delegate and runs its own joins,
-    /// which send a standalone firstSync, so `rowAddressing` is not in effect.
+    /// The land manager enables row addressing only for lands that join through the router.
     package init<State: StateNodeProtocol>(
         keeper: LandKeeper<State>,
         transport: any Transport,
@@ -1618,7 +1583,7 @@ package actor TransportAdapter: TransportDelegate {
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, outsideTurn: true)
-        initialSyncingPlayers.removeValue(forKey: playerID)
+        initialSyncingPlayers.remove(playerID)
         releasePlayerSlotIfUnused(playerID, endingAttemptOf: ending)
         return true
     }
@@ -1964,69 +1929,11 @@ package actor TransportAdapter: TransportDelegate {
         membershipCoordinator.sessionIDs(for: playerID)
     }
 
-    // MARK: - Join Helpers (Shared Logic)
-
-    /// Execute a block while marking player as initial syncing.
-    /// Automatically removes the player from initialSyncingPlayers when done (even on error).
-    /// This ensures a sync phase skips this player during initial sync.
-    ///
-    /// `sessionID`'s `.joining` mark (`joiningSessions`) is handed over to the initial-sync
-    /// mark here, in one synchronous segment, so the session is excluded throughout. The
-    /// handover is guarded in that segment: when the session is neither joining nor a member as
-    /// `playerID` any more (its disconnect ran after `performJoin` returned), nothing runs and
-    /// `nil` is returned, so no firstSync re-creates the per-player state the disconnect
-    /// cleared. A session that is a member without an admission (registered directly) runs.
-    ///
-    /// A `.joining` mark of another player (the SessionID was admitted again meanwhile) is
-    /// left alone and nothing runs.
-    ///
-    /// `operation` gets the session's ticket (`sessionTickets`): the admission's, or for a
-    /// directly registered member its current one (issued here if it has none). Work after an
-    /// `await` in `operation` acts only while that ticket is current.
-    private func withInitialSync<T: Sendable>(
-        for playerID: PlayerID,
-        sessionID: SessionID,
-        operation: (SessionTicket) async throws -> T
-    ) async rethrows -> T? {
-        let ticket: SessionTicket
-        if let joining = joiningSessions[sessionID] {
-            // Another player's admission of this SessionID (the session ended and was admitted
-            // again meanwhile): it isn't this initial sync's to take.
-            guard joining.playerID == playerID else {
-                logger.info("Initial sync skipped: the session was admitted again for another player", metadata: [
-                    "sessionID": .string(sessionID.rawValue),
-                    "playerID": .string(playerID.rawValue),
-                    "admittedPlayerID": .string(joining.playerID.rawValue),
-                ])
-                return nil
-            }
-            joiningSessions.removeValue(forKey: sessionID)
-            ticket = joining.ticket
-            noteSessionJoined(sessionID, playerID: playerID)
-        } else if membershipCoordinator.playerID(for: sessionID) == playerID {
-            ticket = sessionTickets.ticket(for: SessionLifeKey(sessionID)) ?? sessionTickets.issue(SessionLifeKey(sessionID))
-        } else {
-            logger.info("Initial sync skipped: the session left before it started", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "playerID": .string(playerID.rawValue),
-            ])
-            return nil
-        }
-        initialSyncingPlayers[playerID] = .some(ticket)
-        defer {
-            if initialSyncingPlayers[playerID] == .some(.some(ticket)) {
-                initialSyncingPlayers.removeValue(forKey: playerID)
-            }
-        }
-        return try await operation(ticket)
-    }
-
-
     // MARK: - Admission (#69)
 
     /// Admits `sessionID` as joining `playerID`: membership, player slot and the `.joining`
-    /// mark, in one synchronous segment. Returns `.admittedCompletesInTurn` with a builder or
-    /// `.admitted` without one. If the builder throws, closes the gate, notes the failure and
+    /// mark, in one synchronous segment. Returns `.admittedCompletesInTurn` on success.
+    /// If the builder throws, closes the gate, notes the failure and
     /// returns `.notAdmitted`. The supersession, membership and slot writes already made stay
     /// in place until the land's failure ends them.
     ///
@@ -2393,7 +2300,7 @@ package actor TransportAdapter: TransportDelegate {
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, into: clears)
-        initialSyncingPlayers.removeValue(forKey: playerID)
+        initialSyncingPlayers.remove(playerID)
     }
 
     /// Ends one superseded session: see `supersedeSessions`.
@@ -2668,7 +2575,7 @@ package actor TransportAdapter: TransportDelegate {
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, into: clears)
-        initialSyncingPlayers.removeValue(forKey: playerID)
+        initialSyncingPlayers.remove(playerID)
     }
 
     /// The stale-join check `LandKeeperTransport.refusesStaleJoin` asks for (#234), on the
@@ -2792,17 +2699,8 @@ package actor TransportAdapter: TransportDelegate {
         releasePlayerSlotIfUnused(joining.playerID, endingAttemptOf: sessionID)
     }
     
-    /// Mark a player as undergoing initial sync to avoid pre-firstSync updates.
-    /// 
-    /// Note: Prefer using `withInitialSync(for:operation:)` for automatic cleanup.
-    /// This method is kept for backward compatibility but should be avoided in new code.
     func beginInitialSync(for playerID: PlayerID) {
-        initialSyncingPlayers.updateValue(nil, forKey: playerID)
-    }
-
-    /// Whether `playerID` is marked as in its initial sync (tests only).
-    func isInitialSyncingForTesting(_ playerID: PlayerID) -> Bool {
-        initialSyncingPlayers[playerID] != nil
+        initialSyncingPlayers.insert(playerID)
     }
 
     /// Why a join request's `playerID` is rejected (#209), or nil when it isn't.
@@ -3620,7 +3518,7 @@ package actor TransportAdapter: TransportDelegate {
             return (staleJoinAnswer(), JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration))
         }
         // Rebinding the session to another player starts a new generation: work captured for
-        // the previous player's binding (an initial sync reading the state) must not act on it.
+        // the previous player's binding must not act on it.
         if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
             guard let renewed = sessionTickets.renew(ticket) else {
                 // `resolve` above and `renew` run in one segment: the ticket can't end between.
@@ -5009,9 +4907,7 @@ package actor TransportAdapter: TransportDelegate {
     #if DEBUG
     /// Join attempts whose in-turn flip a sync phase committed.
     private var joinFlipsCommitted: Set<JoinAttemptKey> = []
-    /// Join attempts whose initial sync a sync phase committed: an in-turn flip, the standalone
-    /// firstSync of a join without in-turn sync, or the full view a cycle sends an unsynced
-    /// recipient whose firstSync was dropped behind a commit (#564).
+    /// Join attempts whose flip or full view committed (#564).
     private var initialSyncsCommitted: Set<JoinAttemptKey> = []
     /// Off until a test opts in, so a debug server keeps no key per join.
     private var capturesJoinCommits = false
@@ -5273,7 +5169,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         // The membership facts the machine can't read, decided here, in the commit's segment.
         var trackable = Set<SessionID>()
-        for sessionID in received where sessionID != planned.firstSyncSession { // unordered: into-set-or-dict
+        for sessionID in received { // unordered: into-set-or-dict
             guard !endedSessions.contains(sessionID), joiningSessions[sessionID] == nil,
                   let playerID = membershipCoordinator.playerID(for: sessionID),
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
@@ -5290,7 +5186,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         let commit = SyncLagCommit(
             seq: seq, at: at, received: received, resyncs: planned.resyncs,
-            resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
+            resyncEligible: resyncEligible, trackable: trackable,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
         )
@@ -5431,11 +5327,7 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// With profiling on, the plan's duration (extraction, diffs and encoding) is sampled as the
     /// encode latency; the clock is read here, never inside a plan.
-    ///
-    /// `isSyncCycle` tags the committed writer element for the back-pressure rule
-    /// (`hasPendingStateElement`); a joiner's firstSync passes `false`.
     private func runSyncPhase(
-        isSyncCycle: Bool = true,
         read: SyncOutputRead? = nil,
         _ plan: () throws -> SyncPhasePlan
     ) throws {
@@ -5473,7 +5365,7 @@ package actor TransportAdapter: TransportDelegate {
             setSyncStreamDetail(detail)
         }
         #endif
-        try commitSyncPhase(planned, isSyncCycle: isSyncCycle)
+        try commitSyncPhase(planned)
         if let times = planned.phaseTimes {
             profilerCounters?.addSyncPhaseTimes(extract: times.extract, broadcast: times.broadcast, perPlayer: times.perPlayer, combined: times.combined)
             lastSyncPhaseTimesForTesting = times
@@ -5546,35 +5438,13 @@ package actor TransportAdapter: TransportDelegate {
         return plan
     }
 
-    /// Records a committed plan's output (or a firstSync's seed) in the keeper's sync stream.
-    /// Runs in the commit's synchronous segment, so commit order is stream order. An in-turn
-    /// phase's entries go back to the keeper as drafts with the phase's output (#553), the freeze
-    /// settle's included (#546 L2d-1); a standalone initial sync's, outside a turn (recorded as
-    /// `.legacyCycle`), are submitted now.
-    /// Submits the standalone initial syncs' stream drafts recorded so far to the keeper (a
-    /// keeper step): at once outside a commit's part 3, at the commit's end inside one.
-    private func submitLegacySyncStream() {
-        guard !legacySyncStreamAfterCommit.isEmpty else { return }
-        let drafts = legacySyncStreamAfterCommit
-        legacySyncStreamAfterCommit = []
-        keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
-    }
-
+    /// The keeper receives the committed phase's drafts in stream order, including a freeze settle.
     private func recordSyncStream(
         _ digest: SyncOutputDigestInput, broadcastCommitted: Bool, read: SyncOutputRead,
         detail syncStreamDetail: SyncStreamRecordingDetail
     ) {
         var drafts: [SyncStreamDraft] = []
-        defer {
-            if read.turnKind == .legacyCycle {
-                // A keeper step, with its stepped-input hook: after part 3, in the same segment,
-                // so stream order is still commit order (Review on #1246).
-                legacySyncStreamAfterCommit.append(contentsOf: drafts)
-                if !syncCommitInPart3 { submitLegacySyncStream() }
-            } else {
-                inTurnSyncStreamDrafts.append(contentsOf: drafts)
-            }
-        }
+        defer { inTurnSyncStreamDrafts.append(contentsOf: drafts) }
         let observedTickId = read.position?.observedTickId
         let sequence = read.position?.sequence ?? -1
         let afterPass = read.position?.afterPass
@@ -5586,84 +5456,82 @@ package actor TransportAdapter: TransportDelegate {
             syncStreamViewPlayers.remove(playerID)
             drafts.append(SyncStreamCanonical.clearDraft(playerID))
         }
-        if !digest.isFirstSync {
-            let broadcastHash = broadcastCommitted
-                ? digest.broadcastPatches.map { SyncStreamCanonical.scopeHash($0, scope: SyncOutputDigestInput.broadcastScope) }
-                : nil
-            var perPlayerHash: UInt64?
-            var perPlayerUnverified: [String]?
-            var perPlayerUncommitted: [String]?
-            var perPlayerHashes: [String: UInt64]?
-            var patches: [String: [StatePatch]]?
-            if syncStreamDetail.contains(.patches), broadcastCommitted, let broadcast = digest.broadcastPatches {
-                patches = [SyncOutputDigestInput.broadcastScope: CanonicalPatchList(broadcast).patches.map(\.jsonSafe)]
-            }
-            if digest.commitsPerPlayer {
-                // Players with patches only: an empty update (a key scope reset sends one) is
-                // the same as no update for the verifier.
-                let hashed = digest.perPlayerPatches
-                    .filter { digest.seeds[$0.key] == nil && !$0.value.isEmpty && !syncStreamUnverifiedPlayers.contains($0.key) } // unordered: into-set-or-dict
-                let pairs = hashed.map { ($0.key.rawValue, SyncStreamCanonical.scopeHash($0.value, scope: $0.key.rawValue)) } // unordered: into-set-or-dict (order-independent hash, census-proved)
-                perPlayerHash = CanonicalPatchList.combinedHash(pairs)
-                if syncStreamDetail.contains(.perPlayerHashes) {
-                    perPlayerHashes = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
-                }
-                if syncStreamDetail.contains(.patches) {
-                    var scopes = patches ?? [:]
-                    for (playerID, playerPatches) in hashed { // unordered: into-set-or-dict
-                        scopes[playerID.rawValue] = CanonicalPatchList(playerPatches).patches.map(\.jsonSafe)
-                    }
-                    patches = scopes
-                }
-                // Replay checks what this output produced: a player with a view it doesn't address
-                // is listed as unverified, as one whose view isn't verifiable is. It isn't
-                // addressed when its sessions ended before its clear (the leave's own turn), or
-                // when sync lag left out every one of them (#572; the pause ends in a resync's
-                // clear and seed, or in the leave's clear).
-                let recipientSet = Set(digest.recipients)
-                let departed = syncStreamViewPlayers.filter { // unordered: into-set-or-dict
-                    !recipientSet.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
-                }
-                let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil } // unordered: into-set-or-dict
-                let unverified = digest.recipients.filter { syncStreamUnverifiedPlayers.contains($0) }
-                    + Array(departed.union(withheld)) // unordered: sorted-after
-                perPlayerUnverified = unverified.isEmpty ? nil : SyncStreamCanonical.sortedIDs(unverified)
-                perPlayerUncommitted = digest.uncommitted.isEmpty ? nil : SyncStreamCanonical.sortedIDs(Array(digest.uncommitted))
-            }
-            let eventsHash = digest.events.map(CanonicalSyncEvent.hash)
-            let eventsThroughSequence = digest.eventsThroughSequence
-            let eventsNotQueued = syncStreamUnqueuedEvents.isEmpty ? nil : syncStreamUnqueuedEvents.sorted()
-            syncStreamUnqueuedEvents.removeAll()
-            let eventsNotMerged = syncStreamUnmergedEvents.isEmpty ? nil : syncStreamUnmergedEvents.sorted()
-            syncStreamUnmergedEvents = ReevaluationUnmergedEvents()
-            let extractionDrops = digest.extractionDrops
-            let encodeDropScopes = digest.encodeDropScopes.sorted { SnapshotValue.utf8Less($0, $1) }
-            let turnKind = read.turnKind
-            let resetsKeyScopes = digest.resetsKeyScopes
-            drafts.append(SyncStreamDraft(.output(observedTickId: observedTickId) { [perPlayerHash, perPlayerUnverified, perPlayerUncommitted, perPlayerHashes, patches] streamIndex, index in
-                ReevaluationRecordedSyncOutput(
-                    index: index,
-                    turnKind: turnKind,
-                    observedTickId: observedTickId,
-                    streamIndex: streamIndex,
-                    sequence: sequence,
-                    afterPass: afterPass,
-                    broadcastHash: broadcastHash,
-                    perPlayerHash: perPlayerHash,
-                    perPlayerUnverified: perPlayerUnverified,
-                    perPlayerUncommitted: perPlayerUncommitted,
-                    perPlayerHashes: perPlayerHashes,
-                    eventsHash: eventsHash,
-                    eventsThroughSequence: eventsThroughSequence,
-                    eventsNotQueued: eventsNotQueued,
-                    eventsNotMerged: eventsNotMerged,
-                    resetsKeyScopes: resetsKeyScopes ? true : nil,
-                    extractionDrops: extractionDrops,
-                    encodeDropScopes: encodeDropScopes,
-                    patches: patches
-                )
-            }))
+        let broadcastHash = broadcastCommitted
+            ? digest.broadcastPatches.map { SyncStreamCanonical.scopeHash($0, scope: SyncOutputDigestInput.broadcastScope) }
+            : nil
+        var perPlayerHash: UInt64?
+        var perPlayerUnverified: [String]?
+        var perPlayerUncommitted: [String]?
+        var perPlayerHashes: [String: UInt64]?
+        var patches: [String: [StatePatch]]?
+        if syncStreamDetail.contains(.patches), broadcastCommitted, let broadcast = digest.broadcastPatches {
+            patches = [SyncOutputDigestInput.broadcastScope: CanonicalPatchList(broadcast).patches.map(\.jsonSafe)]
         }
+        if digest.commitsPerPlayer {
+            // Players with patches only: an empty update (a key scope reset sends one) is
+            // the same as no update for the verifier.
+            let hashed = digest.perPlayerPatches
+                .filter { digest.seeds[$0.key] == nil && !$0.value.isEmpty && !syncStreamUnverifiedPlayers.contains($0.key) } // unordered: into-set-or-dict
+            let pairs = hashed.map { ($0.key.rawValue, SyncStreamCanonical.scopeHash($0.value, scope: $0.key.rawValue)) } // unordered: into-set-or-dict (order-independent hash, census-proved)
+            perPlayerHash = CanonicalPatchList.combinedHash(pairs)
+            if syncStreamDetail.contains(.perPlayerHashes) {
+                perPlayerHashes = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+            }
+            if syncStreamDetail.contains(.patches) {
+                var scopes = patches ?? [:]
+                for (playerID, playerPatches) in hashed { // unordered: into-set-or-dict
+                    scopes[playerID.rawValue] = CanonicalPatchList(playerPatches).patches.map(\.jsonSafe)
+                }
+                patches = scopes
+            }
+            // Replay checks what this output produced: a player with a view it doesn't address
+            // is listed as unverified, as one whose view isn't verifiable is. It isn't
+            // addressed when its sessions ended before its clear (the leave's own turn), or
+            // when sync lag left out every one of them (#572; the pause ends in a resync's
+            // clear and seed, or in the leave's clear).
+            let recipientSet = Set(digest.recipients)
+            let departed = syncStreamViewPlayers.filter { // unordered: into-set-or-dict
+                !recipientSet.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
+            }
+            let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil } // unordered: into-set-or-dict
+            let unverified = digest.recipients.filter { syncStreamUnverifiedPlayers.contains($0) }
+                + Array(departed.union(withheld)) // unordered: sorted-after
+            perPlayerUnverified = unverified.isEmpty ? nil : SyncStreamCanonical.sortedIDs(unverified)
+            perPlayerUncommitted = digest.uncommitted.isEmpty ? nil : SyncStreamCanonical.sortedIDs(Array(digest.uncommitted))
+        }
+        let eventsHash = digest.events.map(CanonicalSyncEvent.hash)
+        let eventsThroughSequence = digest.eventsThroughSequence
+        let eventsNotQueued = syncStreamUnqueuedEvents.isEmpty ? nil : syncStreamUnqueuedEvents.sorted()
+        syncStreamUnqueuedEvents.removeAll()
+        let eventsNotMerged = syncStreamUnmergedEvents.isEmpty ? nil : syncStreamUnmergedEvents.sorted()
+        syncStreamUnmergedEvents = ReevaluationUnmergedEvents()
+        let extractionDrops = digest.extractionDrops
+        let encodeDropScopes = digest.encodeDropScopes.sorted { SnapshotValue.utf8Less($0, $1) }
+        let turnKind = read.turnKind
+        let resetsKeyScopes = digest.resetsKeyScopes
+        drafts.append(SyncStreamDraft(.output(observedTickId: observedTickId) { [perPlayerHash, perPlayerUnverified, perPlayerUncommitted, perPlayerHashes, patches] streamIndex, index in
+            ReevaluationRecordedSyncOutput(
+                index: index,
+                turnKind: turnKind,
+                observedTickId: observedTickId,
+                streamIndex: streamIndex,
+                sequence: sequence,
+                afterPass: afterPass,
+                broadcastHash: broadcastHash,
+                perPlayerHash: perPlayerHash,
+                perPlayerUnverified: perPlayerUnverified,
+                perPlayerUncommitted: perPlayerUncommitted,
+                perPlayerHashes: perPlayerHashes,
+                eventsHash: eventsHash,
+                eventsThroughSequence: eventsThroughSequence,
+                eventsNotQueued: eventsNotQueued,
+                eventsNotMerged: eventsNotMerged,
+                resetsKeyScopes: resetsKeyScopes ? true : nil,
+                extractionDrops: extractionDrops,
+                encodeDropScopes: encodeDropScopes,
+                patches: patches
+            )
+        }))
         for (playerID, seed) in digest.seeds.sorted(by: { SnapshotValue.utf8Less($0.key.rawValue, $1.key.rawValue) }) {
             let rejoin = !syncStreamSeededPlayers.insert(playerID).inserted
             syncStreamViewPlayers.insert(playerID)
@@ -5892,7 +5760,7 @@ package actor TransportAdapter: TransportDelegate {
         var recipients: [SyncPhaseRecipient] = []
         recipients.reserveCapacity(membershipCoordinator.joinedCount())
         for (sessionID, playerID) in membershipCoordinator.allJoinedEntries() {
-            if initialSyncingPlayers[playerID] != nil || joiningSessions[sessionID] != nil {
+            if initialSyncingPlayers.contains(playerID) || joiningSessions[sessionID] != nil {
                 continue
             }
             recipients.append(SyncPhaseRecipient(sessionID: sessionID, playerID: playerID))
@@ -5929,7 +5797,7 @@ package actor TransportAdapter: TransportDelegate {
     /// wire has a phase the sync stream doesn't (#1105). The land fails right after either
     /// way. The aligned shape, log lines staged in the plan and emitted by the keeper after it
     /// records and applies the phase, is #1105's follow-up.
-    private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) throws {
+    private func commitSyncPhase(_ plan: SyncPhasePlan) throws {
         // A log handler is user code, which may call the keeper's facade and close the gate. The
         // log lines this commit produces wait until it ends, so none runs between the gate check
         // below and the flips and frames after it (#1105). Commits don't nest: a nested one would
@@ -5985,9 +5853,8 @@ package actor TransportAdapter: TransportDelegate {
         do {
             syncCommitInPart3 = true
             defer { syncCommitInPart3 = false }
-            FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
+            FlowTripwire.committing { commitSyncPhaseAfterCheck(plan) }
         }
-        submitLegacySyncStream()
         if lagTimerStartAfterCommit {
             lagTimerStartAfterCommit = false
             startSyncLagTimerIfNeeded()
@@ -5996,16 +5863,13 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The sync commit's part 3, after its final check (`commitSyncPhase`): the flips, the
     /// stream's record, the lag, the frames. Runs no user code (#954 §4.8, D27).
-    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
+    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan) {
         #if DEBUG
         runSyncCommitPart3Probe()
         #endif
         // Counted from here: a commit the gate stopped above isn't one.
         syncPhaseCommits &+= 1
         #if DEBUG
-        if let sessionID = plan.syncLag.firstSyncSession {
-            noteJoinCommitForTesting(sessionID, flipped: false)
-        }
         // The full views of unsynced recipients (#564) whose state frame this plan commits.
         for sessionID in plan.initialViewSessions
         where plan.frames.contains(where: { $0.sessionID == sessionID && $0.isStateUpdate }) {
@@ -6100,9 +5964,7 @@ package actor TransportAdapter: TransportDelegate {
         if plan.stateUpdateCount > 0 {
             profilerCounters?.incrementStateUpdates(by: plan.stateUpdateCount)
         }
-        if isSyncCycle {
-            profilerCounters?.incrementSyncCycles()
-        }
+        profilerCounters?.incrementSyncCycles()
         applySyncLag(plan)
         // Every planned flip that didn't flip (skipped by the loop's guard, or by a failed take)
         // has its JoinResponse and firstSync filtered here, not left to `endedSessions` (bounded).
@@ -6115,7 +5977,7 @@ package actor TransportAdapter: TransportDelegate {
         // inbound drain; the join failures below still run.
         let gateOpen = !outputGate.isClosed
         if gateOpen {
-            enqueueFrames(frames, isSyncCycle: isSyncCycle)
+            enqueueFrames(frames, isSyncCycle: true)
         }
         // After the whole flip element (JoinResponse, firstSync, held events) is enqueued: the
         // flipped sessions' deferred frames become the core's queues (#1312 M1, §2.2, row m4).
@@ -6441,7 +6303,7 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// The whole view of a recipient whose client has none (its firstSync plan failed), as a
-    /// diff from empty typed `.firstSync`, like `planFirstSync`. Stages the player's caches from
+    /// diff from empty typed `.firstSync`. Stages the player's caches from
     /// `.all` snapshots and its firstSync mark.
     ///
     /// With row addressing each slot-addressed table is sent as its map's object and a create per
@@ -6600,8 +6462,8 @@ package actor TransportAdapter: TransportDelegate {
         into plan: inout SyncPhasePlan
     ) throws {
         // A flipping joiner is left out of this plan's merged broadcast frame and gets a
-        // per-player firstSync only, so its broadcast key map ends empty, as after
-        // `planFirstSync`: the commit requests the same key scope reset (#90).
+        // per-player firstSync only, so its broadcast key map ends empty.
+        // The commit requests a key scope reset (#90).
         plan.needsBroadcastKeyReset = usesBroadcastKeyTable
         let start = plan.frames.count
         // A joiner's first view that doesn't encode ends the land (#535 row 13).
@@ -7068,181 +6930,6 @@ package actor TransportAdapter: TransportDelegate {
         latencySampleCounter += 1
         if latencySampleCounter % 100 == 0 {
             Task { await profiler.recordEncode(durationMs: encodeMs) }
-        }
-    }
-
-    /// Internal implementation of syncStateForNewPlayer without initialSyncingPlayers management.
-    /// Caller is responsible for managing initialSyncingPlayers.
-    ///
-    /// Plan + commit like a sync cycle. A failed plan commits nothing, so the player stays unmarked
-    /// and the next full cycle gives it its whole view (`planFullViewUpdate`).
-    private func _syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID, ticket: SessionTicket) async {
-        if rowAddressing {
-            // Every join of such a land completes in a turn, and its firstSync comes from a
-            // broadcast plan: a standalone one would bind rows outside the plans that number them.
-            assertionFailure("a standalone firstSync on a land with row addressing in effect")
-            logger.error("Join refused: its firstSync would be standalone, on a land with row addressing in effect", metadata: [
-                "landID": .string(landID),
-                "playerID": .string(playerID.rawValue),
-                "sessionID": .string(sessionID.rawValue),
-            ])
-            await transport.closeSession(
-                sessionID, with: SessionClose(code: 1011, reason: "join did not complete in a turn"),
-                generation: connectionGenerations[sessionID]
-            )
-            return
-        }
-        await holds.at(.initialSync)
-        let commitsBeforeRead = syncPhaseCommits
-        // One keeper job for the state and where it was read (`currentStateLocated`).
-        let located = await keeper.currentStateLocatedErased()
-        // An awaited read is never inside a step, so the keeper answers a state (`LandKeeper`
-        // answers even a refused read with its empty state).
-        guard let state = located.state else { preconditionFailure("the keeper answered no state to an awaited read, which is never inside a step") }
-        let read = located.recordsSyncStream ? SyncOutputRead(turnKind: .legacyCycle, position: located.position) : nil
-        await holds.at(.initialSyncAfterRead)
-        // The session's ticket, and its membership as `playerID`, are checked after the state
-        // read, in the same synchronous segment as the commit: a disconnect, supersede or rebind
-        // during the read ended the ticket (and a disconnect cleared the player's state), and
-        // committing now would re-create its cache, firstSync mark and recorder seed for a
-        // session that is gone or bound to another player.
-        guard sessionTickets.isCurrent(ticket),
-              membershipCoordinator.playerID(for: sessionID) == playerID else {
-            initialSyncsDroppedStale += 1
-            logger.info("Initial sync dropped: the session left during it", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "playerID": .string(playerID.rawValue),
-            ])
-            return
-        }
-        // The land failed during the read (#535): its output gate is closed, so this firstSync
-        // is never sent. Return before planning, so nothing of it is committed or recorded.
-        guard !outputGate.isClosed else {
-            initialSyncsDroppedLandFailed += 1
-            logger.info("Initial sync dropped: the land failed during its state read", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "playerID": .string(playerID.rawValue),
-            ])
-            return
-        }
-        // A sync phase committed during the read: a cycle that skipped this player may have
-        // moved the broadcast cache past the read, and the next diff starts from the cache, so a
-        // firstSync from the read would leave this client behind on the fields that changed in
-        // between (#564). The player stays unmarked, so the next cycle sends its whole view from
-        // that cycle's own state. One drop is
-        // enough: that view and the broadcast cache it leaves come from the same plan and commit,
-        // so they can't diverge. Every commit counts, another player's firstSync too, which may
-        // drop a read that was still current: conservative, the view only comes a cycle later.
-        guard syncPhaseCommits == commitsBeforeRead else {
-            initialSyncsDroppedBehindCommit += 1
-            logger.info("Initial sync dropped: a sync committed during its state read; the next cycle sends the whole view", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "playerID": .string(playerID.rawValue),
-            ])
-            return
-        }
-        do {
-            try runSyncPhase(isSyncCycle: false, read: read) {
-                try planFirstSync(state: state, playerID: playerID, sessionID: sessionID)
-            }
-        } catch {
-            logger.error("Initial sync failed: the land ends", metadata: [
-                "playerID": .string(playerID.rawValue),
-                "sessionID": .string(sessionID.rawValue),
-                "error": .string("\(error)")
-            ])
-            // Row 16 (#535): a joiner's view that doesn't convert or encode, or a plan that
-            // throws, ends the land, as a cycle's does: no retry, no follow-up.
-            let failure = error as? LandFailure ?? LandFailure(
-                kind: .syncPlan,
-                detail: String(describing: error),
-                position: LandFailurePosition(stage: .syncPhase)
-            )
-            await failOutsideTurn(failure)
-        }
-    }
-
-    /// Plan of a joining player's firstSync: its complete view as a diff from empty.
-    private func planFirstSync(state: any StateNodeProtocol, playerID: PlayerID, sessionID: SessionID) throws -> SyncPhasePlan {
-        try firstSyncPlanFaultForTesting?()
-        // See `_syncStateForNewPlayer`: no path reaches here with row addressing in effect.
-        guard !rowAddressing else {
-            assertionFailure("a standalone firstSync plan on a land with row addressing in effect")
-            throw StandaloneFirstSyncRefused()
-        }
-        var plan = makePlan()
-        plan.syncLag.firstSyncSession = sessionID
-        plan.digest?.isFirstSync = true
-        // Extract a complete snapshot for this player; stage the cache population.
-        var drops = ExtractionDrops()
-        let snapshot = lateJoinSnapshot(
-            for: playerID, from: state, staged: &plan.staged, stagedTables: &plan.stagedTables,
-            stagedPerPlayerTables: &plan.stagedPerPlayerTables, drops: &drops
-        )
-        try plan.noteExtractionDrops(drops)
-
-        // Generate full patch set (assume client starts from empty state)
-        // This is effectively a "diff from empty" -> series of .set operations
-        let patches = syncEngine.computeDiff(
-            from: StateSnapshot(values: [:]),
-            to: snapshot,
-            onlyPaths: nil
-        )
-
-        // Wrap in firstSync to trigger Force Definition in Encoder
-        let update = StateUpdate.firstSync(patches)
-        if plan.digest != nil {
-            var seed = SyncOutputDigestInput.SeedDigest(patches: patches)
-            if drops.count > 0 { seed.drops.insert(.extraction) }
-            seed.dropFields = drops.viewFields
-            plan.digest?.seeds[playerID] = seed
-        }
-
-        // Encode using the shared stateUpdateEncoder
-        // Thread-safe DynamicKeyTable ensures no corruption during concurrent access
-        // .firstSync triggers "Define-on-first-use" for correct client mapping
-        let playerSlot = getPlayerSlot(for: playerID)
-        let updateData: Data
-        do {
-            updateData = try encodePerPlayerUpdate(update, playerID: playerID, playerSlot: playerSlot)
-        } catch {
-            // Row 13 (#535): a joiner's first view that doesn't encode ends the land.
-            throw stateFrameEncodeFailure(error, what: "first view for player \(playerID.rawValue)")
-        }
-
-        // Only compute logging metadata if debug logging is enabled
-        if logger.logLevel <= .debug {
-            logger.debug("📤 Sending initial state (firstSync)", metadata: [
-                "playerID": .string(playerID.rawValue),
-                "sessionID": .string(sessionID.rawValue),
-                "bytes": .string("\(updateData.count)"),
-                "patches": .string("\(patches.count)")
-            ])
-        }
-
-        // Log update preview (first 500 chars) - only compute if trace logging is enabled
-        if let preview = logger.safePreview(from: updateData, maxLength: 500) {
-            logger.trace("📤 FirstSync preview", metadata: [
-                "playerID": .string(playerID.rawValue),
-                "preview": .string(preview)
-            ])
-        }
-
-        plan.frames = [SyncPhaseFrame(data: updateData, sessionID: sessionID, kind: stateUpdateEncoder.encoding.frameKind, isStateUpdate: true)]
-        plan.stateUpdateCount = 1
-        // Marked as synced in the commit, so subsequent updates use diffs.
-        plan.staged.firstSyncReceived.insert(playerID)
-        // This firstSync defined keys in the player's per-player scope only (#90).
-        plan.needsBroadcastKeyReset = usesBroadcastKeyTable
-
-        try syncPlanFaultForTesting?()
-        return plan
-    }
-
-    /// Internal first sync for the router fallback.
-    package func syncStateForNewPlayerNotInTurn(playerID: PlayerID, sessionID: SessionID) async {
-        _ = await withInitialSync(for: playerID, sessionID: sessionID) { ticket in
-            await _syncStateForNewPlayer(playerID: playerID, sessionID: sessionID, ticket: ticket)
         }
     }
 

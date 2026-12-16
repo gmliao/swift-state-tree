@@ -206,17 +206,10 @@ private struct AttemptHarness {
 
     /// Holds the router once at `point`; the gate is opened by the test.
     func hold(at point: LandRouterHoldPoint) async -> TestGate {
-        await holdCounting(at: point).gate
-    }
-
-    /// `hold(at:)`, also returning the registry, which counts the router's arrivals at every
-    /// point: a send the router attempts arrives at its point first (`sendingJoinResponse`,
-    /// `sendingInitialSync`), whether or not the transport then drops it.
-    func holdCounting(at point: LandRouterHoldPoint) async -> (gate: TestGate, registry: HoldRegistry<LandRouterHoldPoint>) {
         let gate = TestGate()
         let registry = HoldRegistry<LandRouterHoldPoint>().on(point, arrival: 1) { await gate.arrive() }
         await router.installHolds(registry.hook)
-        return (gate, registry)
+        return gate
     }
 
     var players: [String] {
@@ -261,8 +254,6 @@ struct LandRouterJoinAttemptTests {
         let h = try await AttemptHarness.make { joined.withLock { $0 = true } }
         let session = SessionID("throwing-builder")
         let connection = await h.connect(session)
-        let registry = HoldRegistry<LandRouterHoldPoint>()
-        await h.router.installHolds(registry.hook)
         await h.router.installJoinResponseEncoderForTesting { _ in throw EncodeError.failed }
 
         await h.router.onMessage(try h.joinFrame("throw", player: "p1"), from: session)
@@ -279,8 +270,6 @@ struct LandRouterJoinAttemptTests {
         let didJoin = joined.withLock { $0 }
         #expect(!didJoin)
         #expect(await h.adapter.inTurnAdmissionCountForTesting == 0)
-        #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0)
-        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
         #expect(await connection.joinResponses == 0)
         // A firstSync is a state frame, outside the transport message envelope.
         let frames = await connection.frames
@@ -457,14 +446,16 @@ struct LandRouterJoinAttemptTests {
         #expect(await connection.joinResponses == 0)
     }
 
-    @Test("A disconnect after the admission: no phase entry, no JoinResponse, the player removed")
+    @Test("A disconnect after the admission removes the player and phase without a second JoinResponse")
     func disconnectAfterAdmit() async throws {
         let h = try await AttemptHarness.make()
         let session = SessionID("s-after-admit")
-        _ = await h.connect(session)
-        let (gate, registry) = await h.holdCounting(at: .afterAdmit)
+        let connection = await h.connect(session)
+        let gate = await h.hold(at: .afterAdmit)
         let join = try h.startJoin(session, requestID: "join-1", player: "p1")
         #expect(await gate.waitForArrivals(1))
+        // The adapter flipped before the router's hold. Drain the wire before disconnecting.
+        try #require(await connection.waitForJoinResponse())
         await h.transport.handleDisconnection(sessionID: session)
         gate.open()
         await join.value
@@ -478,10 +469,8 @@ struct LandRouterJoinAttemptTests {
         // directly. The joining record went earlier, at the admitted join's flip.
         #expect(!(await h.adapter.isJoined(sessionID: session)), "the stale attempt's membership outlived the disconnect")
         #expect(!(await h.adapter.isJoining(session)), "the stale attempt's joining record outlived the disconnect")
-        // The router attempts no send for the stale attempt (in-turn, the JoinResponse is the
-        // flip's, which may have run before the disconnect).
-        #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0, "no JoinResponse to the gone session")
-        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
+        await h.adapter.waitForOutboundIdleForTesting()
+        #expect(await connection.joinResponses == 1)
         #expect(!(await h.router.hasHandshakePhase(session)), "nothing re-added it since")
         // #1346 S1: the stale attempt's flip waiter doesn't outlive it (no flip answer will
         // forget it: the stale branch arms none).
@@ -556,7 +545,7 @@ struct LandRouterJoinAttemptTests {
         _ = await h.connect(session)
         let oldGeneration = try #require(await h.transport.connectionGeneration(for: session))
         // Only the first attempt holds (arrival 1).
-        let (gate, _) = await h.holdCounting(at: .afterAdmit)
+        let gate = await h.hold(at: .afterAdmit)
         let oldJoin = try h.startJoin(session, requestID: "join-old", player: "p1")
         #expect(await gate.waitForArrivals(1))
         // The first attempt goes stale; its disconnect reaches the adapter, then another
@@ -590,10 +579,12 @@ struct LandRouterJoinAttemptTests {
     func reconnectWithNewID() async throws {
         let h = try await AttemptHarness.make()
         let old = SessionID("s-old")
-        _ = await h.connect(old)
-        let (gate, registry) = await h.holdCounting(at: .afterAdmit)
+        let oldConnection = await h.connect(old)
+        let gate = await h.hold(at: .afterAdmit)
         let oldJoin = try h.startJoin(old, requestID: "join-old", player: "p1")
         #expect(await gate.waitForArrivals(1))
+        // The adapter flipped before the router's hold. Drain the wire before disconnecting.
+        try #require(await oldConnection.waitForJoinResponse())
         await h.transport.handleDisconnection(sessionID: old)
 
         let new = SessionID("s-new")
@@ -608,9 +599,9 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.isJoined(sessionID: new))
         #expect(await h.players == ["p1"])
         #expect(!(await h.router.hasHandshakePhase(old)))
-        // In-turn, the router sends neither for the new join; the old attempt adds none.
-        #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0, "the old join sends no JoinResponse")
-        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
+        await h.adapter.waitForOutboundIdleForTesting()
+        #expect(await oldConnection.joinResponses == 1)
+        #expect(await newConnection.joinResponses == 1)
     }
 
     @Test("A stale attempt on its way into admitJoin while the player rejoins: the newer session survives")

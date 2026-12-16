@@ -8,10 +8,6 @@ import Foundation
 /// `recordsSyncStream` and `submitSyncStream` inside `assumeIsolated`, so an implementation
 /// must be an actor in the same process. `LandKeeper` is the only conformer.
 ///
-/// The two members whose `LandKeeper` methods return `State` have names of their own
-/// (`settleTurnErased`, `currentStateLocatedErased`): the typed methods keep their names for
-/// their callers, and a requirement under the same name would either not be witnessed by the
-/// typed method or make untyped calls ambiguous.
 package protocol AdapterKeeperPort: LandKeeperProtocol {
     // MARK: The executor
 
@@ -25,10 +21,6 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
 
     /// `LandKeeper.settleTurn(attachment:fence:)`, with the state erased.
     func settleTurnErased(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome
-    /// `LandKeeper.currentStateLocated()`, with the state erased. `LandKeeper` answers a read
-    /// refused during a step with its empty state, as the typed method does, so the state is
-    /// never nil from it.
-    func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)
     func syncTurnNow(attachment: KeeperAttachment?, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
     func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket?
     /// The adapter refused a call into its own core that would nest in the core's work
@@ -102,10 +94,4 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     func waitForRequestedSyncTurnsForTesting() async
 }
 
-extension LandKeeper: AdapterKeeperPort {
-    /// `currentStateLocated()` with the state erased.
-    package func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool) {
-        let located = currentStateLocated()
-        return (located.state, located.position, located.recordsSyncStream)
-    }
-}
+extension LandKeeper: AdapterKeeperPort {}

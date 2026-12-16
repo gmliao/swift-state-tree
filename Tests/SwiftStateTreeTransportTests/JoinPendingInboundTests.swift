@@ -697,14 +697,13 @@ struct JoinPendingInboundTests {
         }
         // `bindJoin` and `admitJoining` replace a live ticket and end the
         // session's inbound queue there (`endInboundQueue`).
-        // `withInitialSync` issues only when the session has no ticket, so it has no queue.
         // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
         // supersede, a retire) end a member's ticket and its inbound queue with it.
         // `abandonJoining` before the join's flip: neither session has a flipped queue (the
         // abandon discards the deferred frames, `discardDeferredInbound`).
         #expect(sites == [
             "endSessionOwnState end",
-            "withInitialSync issue", "admitJoining issue",
+            "admitJoining issue",
             "endServerClosedSession end", "abandonJoining end", "bindJoin renew",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
         for replacing in ["bindJoin", "admitJoining"] {
