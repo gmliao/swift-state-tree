@@ -1,0 +1,10 @@
+# commit 23aa0891795904db6458e2d085c43107cfa3e7e9 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+P2 before budget=2 remainder=false owed=false after budget=2 remainder=false owed=false
+P2 remainder false nested false deliveries 1
+P2 before budget=2 remainder=false owed=false after budget=2 remainder=false owed=false
+P2 remainder false nested true deliveries 1
+P2 before budget=0 remainder=true owed=false after budget=0 remainder=true owed=false
+P2 remainder true nested false deliveries 1
+P2 before budget=0 remainder=true owed=false after budget=0 remainder=true owed=false
+P2 remainder true nested true deliveries 1
+✔ Test run with 1 test in 1 suite passed after 0.002 seconds.

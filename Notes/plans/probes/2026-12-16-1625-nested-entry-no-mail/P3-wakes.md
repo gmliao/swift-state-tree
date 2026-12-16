@@ -1,0 +1,3 @@
+# Held wakes
+
+Use the P2-skip.md patch on the same revision with skipping enabled. Run the wake1625 test alone. The temporary MailboxActor.simulate1625 enters a separate core's write borrow synchronously and calls a clean question and dirty send on B. It isolates receive bookkeeping from domain attachment. The no-call controls use the same gates. Hold an edge at job start or let two messages exhaust capacity while the first posts the target behind the second. Release the held job only after checking state and absence of target delivery. Await the target's own output. A final log borrow takes no mail.

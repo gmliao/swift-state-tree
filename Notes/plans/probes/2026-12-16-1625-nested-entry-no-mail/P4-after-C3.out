@@ -1,0 +1,1068 @@
+# commit 88dca13fad51d27b67b151827800670c36b1abf2 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+◇ Suite "AdapterTestHarness: the keeper harness with an adapter attached (#1319 §3.2)" started.
+◇ Test "two sessions' joins through the adapter, begun together, are both answered" started.
+P1625 KeeperModel/recordTaken endInboundQueue inboundQueueEnd joinAnswered count=0 repeat false segment false skip true
+P1625 KeeperModel/recordTaken debugDeferSyncIfFrozen freezeDeferSync joinAnswered applied=false repeat true segment false skip true
+◇ Suite "#546 B3-4 D1 (#1272): a bind refuses a connection that ended after the transport's answer" started.
+◇ Test "r2: a join's end whose socket closed after the transport's answer binds nothing and leaves the entry once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r2h: a held join whose socket closed after the transport's answer is answered nil by the ledger, not counted stale" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#546 B3-4 D1 on the join's end: the registration rows' join-end versions" started.
+◇ Test "r1s on the join's end: a join end released while stop awaits its first close binds nothing" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r1t control on the join's end: stop on a joined session leaves the player once; the handler's disconnect after it is a no-op" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "On the join's end, a refused bind's pending mapping is never routable, through send or sendBatch" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r3 on the join's end: a close before the transport's answer maps nothing, and the ledger refuses the bind" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r2b on the join's end: a join with no accepted generation, mapped and then closed, binds nothing" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Differential harness hooks (#555)" started.
+◇ Test "A land stop's leaves stop at stopLeave(session) before they reach the membership queue, so a test orders them" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "waitForDisconnectForwards returns only after the forward reached the adapter" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Dirty tracking on and off send the same frames" started.
+◇ Test "The same script sends the same frames with dirty tracking on and off" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#1055: the keeper's intake refuses a frame whose admitted membership ended" started.
+◇ Test "T1d: a frame parked in the freeze whose session disconnects through the adapter (unbind, then the keeper's leave) isn't applied" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, never reaches the keeper" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "T4d: the retire runs first: a frame sent after a keeper-only leave is dropped at the adapter, and the session is closed (#1069)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#546 B3-2a: the join's end binds at its commit, after the transport's mapping" started.
+◇ Test "E1: a disconnect before the join's bind leaves the keeper's entry once, and nothing stays bound" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "E2: a reconnect before the join's bind: the end maps nothing onto the later connection" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "S2: a teardown after the admission: the end finds the ticket ended, leaves the entry once, binds nothing" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A supersede during the join's end: the old entry is left once, the newer one stays" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A bind refused after the transport mapped the player leaves no mapping of the session" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#546 B3-3d 1c-2a: the mapping before the keeper join" started.
+◇ Test "r19b: a reconnect between the start's map and the admission isn't admitted" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r18: every end settles the start's hold on the mapping" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync joinAnswered applied=false repeat false segment false skip true
+◇ Test "X2: what comes during the start's map settles the map's hold once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync joinAnswered applied=false repeat false segment false skip true
+◇ Suite "#546 B3-3d 1c-2c: the owed command's ends (x1–x3)" started.
+◇ Test "x3: a transport disconnect before the answer's step: no mapping is left or committed, and the record goes" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r31: an answer taken after the teardown still reaches its decision; no output is dropped" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#546 B3-3d 1c-2c: an attempt the router ended after the keeper's insert" started.
+◇ Test "Teardown answers a router-ended builder attempt with landClosed without counting a stale refusal" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "M8: a join the router ended after the keeper's insert is refused as stale, and its entry left" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "H1: a retry on the same session after the refused join's answer joins" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Review-2: a disconnect between the answer and the owed commit leaves the keeper's player once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Takeover in the window: s1's late owed commit is a no-op, and .player(p1) reaches s1b" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "A join by name on the wire doesn't push a joined player out (#1097 step 6)" started.
+◇ Test "Router, no authentication: the refused connection joins on its retry after the joined session left" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "performJoin: the prebuilt session decides who joins and whether it may take over, not the AuthenticatedInfo beside it" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "Router, authenticated: a second connection with the player's token takes over" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "A reused session ID never joins as the earlier connection's player (#1159)" started.
+◇ Test "With the old connection's disconnect still on its way, an unauthenticated join on the same ID isn't admitted, and the old player then leaves cleanly" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "With no connection generation, a join on the reused ID as another player before the old disconnect ran is refused, and the old player then leaves" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "A join's start takes only its session's lane (#546 B3-3d D1)" started.
+◇ Test "r7: a held CanJoin of one session doesn't hold another session's disconnect" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r7b: a keeper join held before its intake doesn't hold another session's disconnect" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "D1: a direct join held before intake still takes over at its intake (no attempt number, no void)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "#1069: a keeper-only leave retires the adapter's session" started.
+◇ Test "A host's keeper-only leave unbinds the session and closes it with 4018" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Q1 (rev. #1623): a keeper-only leave retires the connection and drops its held ACK" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "The adapter's disconnect before the notice: one OnLeave, no 4018" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "#1069 r0: the retire against the keeper's own steps" started.
+◇ Test "A host's raw keeper join of a bound player: the old session ends with 4017, not 4018" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A removal pending in the adapter's mailbox during a keeper step's port call: the retire runs outside the step" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "A failed land's closes behind a router (#1312 M3 step 1)" started.
+◇ Test "f10: a join attempt's owed router answer is taken by the failure's close: it is present before, gone after, and no frame is sent" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "f11: an inbound frame after the failure's close is dropped and counted, never dispatched" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "A failed land's close marks the join attempt closed (#1312 M3 step 1)" started.
+◇ Test "f12: a join admitted before the failure, its flip held, is refused by the attempt's closed mark alone, after the ended-session set evicted the session; without the failure it registers" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "In-turn sync: tickless input turns" started.
+◇ Test "every tickless entry point runs as an input turn: join, action, client event, leave" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter: one join attempt at a time, no ghost join (#97, #99)" started.
+◇ Test "A disconnect after the admission removes the player and phase without a second JoinResponse" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "#1346 S3a: a flip timeout that fires before the router arms its answer is answered once" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A stale attempt's undo after its admission spares a new connection that joined under the same ID (#945)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A reconnect with a new SessionID while the old join is held: each touches only its own session" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r6c: an older attempt held before its intake joins once the newer session has left" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "D1: an older attempt past its admission is left to the newer join's takeover" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "LandRouter: a failed join's final frame carries its connection (#911)" started.
+◇ Test "A superseded failed join's final frame doesn't close a new connection that took its ID" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A flip-stage JOIN_DENIED is for the connection that joined: a new connection that took the ID doesn't get it (#941)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "LandRouter: a join over the held-event bound (#69)" started.
+◇ Test "JOIN_EVENT_OVERFLOW is sent, the session is unbound and closed, and the keeper's player is removed" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "r30: the overflow's error frame reaches the wire through the router, then close 1000, with no JOIN_DENIED" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter: the end-to-end join budget (#104)" started.
+◇ Test "A timed-out admission still on its way is refused after its session left the ended set: the player's live session stays (#242)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A frame for another session ended mid-join doesn't count against the timed-out session (#259)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A disconnected join's admission still on its way is refused after its session left the ended set: the player's live session stays (#242)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "#1295 R1-d: a queued start ended by the expiry, the admission's nil first: one JOIN_DENIED" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "#1295 R1-d: a queued start ended by the expiry, the expiry's resume first: one JOIN_DENIED" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter: the land a join names (#1215)" started.
+◇ Test "getSessions(for:) answers the land's sessions in session-ID order (#1580)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter shutdown (#351)" started.
+◇ Test "closeSessionsForShutdown returns after each joined session's leave ran, and closes joined and unjoined sessions with 1001" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "a disconnect forwarded just before the shutdown: closeSessionsForShutdown waits for its leave" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter Tests" started.
+◇ Test "Disconnect after join cleans up both LandRouter and TransportAdapter state" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "LandRouter: an in-turn join that fails before its flip is cleaned up" started.
+◇ Test "Timeout: OnJoin ran, and the cleanup removes the player through OnLeave" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "A join for a land type the server doesn't serve is refused before any land is created (#1490)" started.
+◇ Test "A direct join whose client ID isn't the transport's is left by the session's disconnect: one OnLeave, no keeper entry" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A host's keeper-only leave and rejoin under the session's own IDs: the leave retires the session, and the rejoined entry stays the host's (#1069)" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "The per-player tables send today's frames through failures and membership changes (#514)" started.
+◇ Test "Broadcast-only syncs, joins, leaves and supersedes" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A player's second session takes over: only the newer session gets the per-player patches" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+✔ Suite "The per-player tables send today's frames through failures and membership changes (#514)" passed after 0.743 seconds.
+◇ Suite "A routed join superseded at its flip (#1443)" started.
+◇ Test "A flip-stage supersede's JOIN_DENIED is the session's last frame, before the 4017 close" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A flip-stage supersede, unheld: JOIN_DENIED is the session's last frame, before the 4017 close" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A takeover whose joining connection goes after the kick, before its admission: the old session still ends with 4017 (#1069)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A routed join that flipped, then was superseded before its end ran, gets its JoinResponse and the 4017 close, never JOIN_DENIED" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A supersede raced by its session's pending removal: one denial, one 4017, one close (#1069 r1)" started.
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "A routed join superseded after its flip failed (#1451)" started.
+◇ Test "r23a: flip timed out, superseded before the router drops the waiter: JOIN_DENIED, then 4017" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "r23b: flip timed out, superseded after the router dropped the waiter: JOIN_DENIED, then 4017" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "r23d: inbound overflow, superseded after the router dropped the waiter: JOIN_DENIED, then 4017" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "r23g: flip timed out, superseded, its endedSessions entry evicted before the router resumes: JOIN_DENIED once, then 4017" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "r23i: flipped, superseded before the router handles the success: the join's frames, then 4017, no JOIN_DENIED" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "An old attempt's late answer after its session ID came back (#546 B3-3d r23f)" started.
+◇ Test "r23f: A's late failure answer sends nothing to B's connection, and B stays joining" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "A superseded session's close waits behind its queued frames (#909)" started.
+◇ Test "A frame queued for the old session reaches it before its 4017 close, and the close runs at its marker" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "The supersede's close goes through the transport's ordered close, with 4017 and the old connection's generation" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "The close waits in the writer behind A's held frame element, and reaches the transport after it" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "With the writer finished, the supersede still closes the old session, at once" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "The first close decided for a connection is the one it gets (#911)" started.
+◇ Test "An ended session's final frame doesn't overtake the supersede's pending 4017" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "An ended session's final frame, with the old connection's generation, leaves a new connection under the ID open" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A pending final frame's close keeps its place: a later supersede's 4017 is ignored" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "A deferred sync after a leave, across an in-turn late join (#1163, #1333)" started.
+◇ Test "The retry after an in-turn late join's OnJoin, before its flip: one deferral, and every recipient gets the same frames" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+✔ Suite "Sync-output golden recordings" passed after 0.880 seconds.
+✔ Suite "Sync-output verifier" passed after 1.281 seconds.
+◇ Suite "Sync ack frame" started.
+◇ Test "delta and full-snapshot rebuild identical client views after every sync" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite SyncStreamLeaveReplayTests started.
+◇ Test "A superseding join with an OnJoin input records its clear with no refused re-entry" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A leave's clear stays after the leave, for the last session only; the live record replays with every check passed (#553)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Sync stream producer (record format 2.1)" started.
+◇ Test "A newer session of the player records a clear; its seed is a rejoin (newest wins, #92)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "The broadcast diff on the typed tables sends the same frames" started.
+◇ Test "The same script sends the same frames with the tables on and off, and with typed leaves on" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A config built with init takes USE_SYNC_TABLES (on by default), so a whole test run can be switched" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Switching dirty tracking at run time sends the same frames with the tables on and off" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "The full-snapshot strategy keeps today's path" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+✔ Suite "The broadcast diff on the typed tables sends the same frames" passed after 2.495 seconds.
+◇ Suite "A takeover retires the old session at the kick (#1097 step 6)" started.
+◇ Test "A takeover that succeeds: the old session is retired before the join goes on (closed once, no member, no reply yet), and the new one then joins" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A takeover that fails after its kick: the old socket is closed, its membership and tickets are gone, the new socket gets JOIN_DENIED, and the player has no session" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A session retired while its own join is still returning isn't admitted again" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A takeover on a tick land that fails after the kick's leave applied: JOIN_DENIED, the OnLeave applied, and the player's slot is released" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A routed takeover whose connection drops while it waits for the leave's tick: the join ends before that tick, and the player has no session, entry or slot" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "While a routed takeover waits for the leave's tick, another player's join is admitted and a joined player's disconnect runs its leave" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A drain answers a join parked on a takeover's leave: JOIN_DENIED, and nothing of the attempt is left" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A land failure's close set doesn't include a routed attempt before its admission" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A final-frame close between the keeper's admission and the join's registration: the session isn't registered" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "An attempt ended between the keeper's insert and the in-step admission isn't admitted by the join's end" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "leaveEntry with an older generation leaves a replacement alone" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A disconnect between the keeper's admission and the join's end: an older attempt of the player is admitted meanwhile" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A takeover that retires a session between its admission and its end item: the first join ends as the supersede (its 4017 close, no Join denied), and the frame isn't counted against its connection" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A land failure's close before the registration: by the attempt's generation while the attempt is live, by ID once its connection has gone" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "An older connection's late disconnect doesn't end a later connection once the join record between them isn't live" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A final-frame close between the admission and the join's end, through the router: no second answer, and the frame isn't counted" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Adapter: actions with resolvers don't block the session's chain (tick lands)" started.
+◇ Test "A takeover drops a held pending error even after tombstone eviction" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=1 repeat true segment false skip true
+◇ Test "Duplicate playerID login kicks old session (Kick Old strategy)" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "Rapid connect and disconnect maintains state consistency" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Rapid leave and join maintains state consistency" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "TransportAdapter debug freeze (#79)" started.
+◇ Test "While frozen, syncNow and a leave's sync send nothing; they run on resume" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=true repeat false segment false skip true
+◇ Test "Freezing an empty land keeps its dirty flags for the next real sync" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+✔ Suite "TransportAdapter debug freeze (#79)" passed after 0.368 seconds.
+◇ Test "An older session's disconnect keeps the player's state while a newer session is in its initial sync" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+◇ Test "Join after disconnect maintains state consistency" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Join completes in a turn (#69)" started.
+◇ Test "Tickless land over the budget: leftover joins flip in follow-up sync-only turns" started.
+P1625 KeeperModel/recordTaken endInboundQueue inboundQueueEnd joinAnswered count=0 repeat false segment false skip true
+P1625 KeeperModel/recordTaken endInboundQueue inboundQueueEnd joinAnswered count=0 repeat true segment false skip true
+P1625 KeeperModel/recordTaken endInboundQueue inboundQueueEnd joinAnswered count=0 repeat true segment false skip true
+P1625 KeeperModel/recordTaken debugDeferSyncIfFrozen freezeDeferSync joinAnswered applied=false repeat true segment false skip true
+◇ Suite "Join holds targeted events until its firstSync (#69)" started.
+◇ Test "A disconnect or a newer join while events are held or queued: no event is sent, and the discard is counted" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+◇ Suite "Joining at admission (#69)" started.
+◇ Test "Player leave triggers syncBroadcastOnly and other players receive update" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Multiple players leave - state should still update for remaining players" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "Queued targeted event is dropped after duplicate login kicks stale session" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "Queued targeted event is dropped after duplicate login kicks stale session: nothing stale is submitted" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Suite "One session per player, newest wins (#92)" started.
+◇ Test "A second join of the player supersedes the first session: one member, the old one closed" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "A reconnect from the same client supersedes the old session; the old one's input is rejected" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "The old session's action between the keeper's kick and the admission never reaches the keeper" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "An action whose resolver awaits across the kick is rejected, not applied to the new session" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "Router join: the second join supersedes the first, OnLeave runs once" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+◇ Test "leave with a session leaves only that session's entry" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Kept events and follow-up cycles under a debug freeze (#79)" started.
+◇ Test "Single player connect -> leave -> reconnect should not receive previous leave records" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "TransportAdapter: skipped sync cycles converge" started.
+◇ Test "Multiple state transitions maintain consistency" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Test "A direct join cannot reuse a disconnected session ID" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Sync lag: the adapter" started.
+◇ Test "A player's second session supersedes the first (#531): lag tracking and the resync follow the survivor alone" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue startSyncLagTracking lagStart entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue applySyncLag lagCommit entryRemoved committed repeat true segment false skip true
+◇ Test "A newer join of the player supersedes the tracked session: its lag state goes, the new one is tracked" started.
+P1625 KeeperModel/join endInboundQueue inboundQueueEnd entryRemoved count=0 repeat false segment false skip true
+P1625 KeeperModel/join endSyncLag lagEnd entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/join endActions actionsEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue endInboundQueue inboundQueueEnd entryRemoved count=0 repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue startSyncLagTracking lagStart entryRemoved done repeat true segment false skip true
+P1625 KeeperModel/inputDrainDue applySyncLag lagCommit entryRemoved committed repeat true segment false skip true
+◇ Suite "TransportAdapter's turn core (B1)" started.
+◇ Test "the core is idle after a join, a sync and a leave" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+◇ Suite "Removed environment keys" started.
+◇ Test "Dirty tracking stays as configured through many syncs that change every field" started.
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+P1625 KeeperModel/inputDrainDue debugDeferSyncIfFrozen freezeDeferSync entryRemoved applied=false repeat false segment false skip true
+━ Test run with 1451 tests in 232 suites passed after 37.784 seconds with 1 known issue.
