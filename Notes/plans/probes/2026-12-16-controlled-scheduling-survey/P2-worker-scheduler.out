@@ -1,0 +1,55 @@
+# commit a3eadc917c3e3ede6f8f8b9fb9fc098d693f932c · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# with P2-worker-scheduler.md's patch (probe branch @ 7e48e20c for random/PCT; @ 5f6a54eec for the DFS run, stopped at 67 of 120 runs)
+
+## DFS (outcome counts over the 67 runs)
+      1 outcome=gate+1 intake+0 sends+0 closes=[4016]
+     66 outcome=gate+1 intake+0 sends+1 closes=[4016]
+first run: PROBE run choices=[] factors=[2, 2, 1, 1, 2, 1, 1, 1, 1] outcome=gate+1 intake+0 sends+0 closes=[4016] 
+
+## Random and PCT
+PROBE-random seed=1 new outcome gate+1 intake+0 sends+1 closes=[4016] order=["A", "B", "start awaitRecordTaken", "return awaitRecordTaken", "start awaitRecordTaken", "start flow", "start landFailureCheck", "return landFailureCheck", "return flow", "return awaitRecordTaken", "start flow", "return flow"]
+PROBE-random seed=7 new outcome gate+1 intake+0 sends+0 closes=[4016] order=["A", "start awaitRecordTaken", "return awaitRecordTaken", "B", "start landFailureCheck", "return landFailureCheck", "start flow", "return flow", "start flow", "return flow"]
+PROBE-random runs=20 elapsed=4.724842619 seconds
+PROBE-random outcome gate+1 intake+0 sends+1 closes=[4016] firstAtRun=1 count=15
+PROBE-random outcome gate+1 intake+0 sends+0 closes=[4016] firstAtRun=7 count=5
+PROBE-pct-d1 seed=1 new outcome gate+1 intake+0 sends+1 closes=[4016] order=["A", "start awaitRecordTaken", "B", "return awaitRecordTaken", "start awaitRecordTaken", "start landFailureCheck", "return landFailureCheck", "start flow", "return awaitRecordTaken", "return flow", "start flow", "return flow"]
+PROBE-pct-d1 seed=3 new outcome gate+1 intake+0 sends+0 closes=[4016] order=["A", "start awaitRecordTaken", "return awaitRecordTaken", "B", "start landFailureCheck", "return landFailureCheck", "start flow", "return flow", "start flow", "return flow"]
+PROBE-pct-d1 runs=20 elapsed=3.145522446 seconds
+PROBE-pct-d1 outcome gate+1 intake+0 sends+1 closes=[4016] firstAtRun=1 count=10
+PROBE-pct-d1 outcome gate+1 intake+0 sends+0 closes=[4016] firstAtRun=3 count=10
+PROBE-pct-d2 seed=1 new outcome gate+1 intake+0 sends+1 closes=[4016] order=["A", "B", "start awaitRecordTaken", "return awaitRecordTaken", "start awaitRecordTaken", "start flow", "start landFailureCheck", "return landFailureCheck", "return awaitRecordTaken", "return flow", "start flow", "return flow"]
+PROBE-pct-d2 seed=3 new outcome gate+1 intake+0 sends+0 closes=[4016] order=["A", "start awaitRecordTaken", "return awaitRecordTaken", "B", "start landFailureCheck", "start flow", "return flow", "start flow", "return flow", "return landFailureCheck"]
+PROBE-pct-d2 runs=20 elapsed=4.351024975 seconds
+PROBE-pct-d2 outcome gate+1 intake+0 sends+1 closes=[4016] firstAtRun=1 count=14
+PROBE-pct-d2 outcome gate+1 intake+0 sends+0 closes=[4016] firstAtRun=3 count=6
+
+## B's reply after A's encode failure (log order, random and PCT runs)
+runs=60 B reply sent after A encode failure=39 before=0
+
+## The test run
+✔ Test run with 3 tests in 1 suite passed after 12.223 seconds.
+
+## The candidate's trail (seeds 1 and 7, @ 7e0a88eed)
+PROBE-TRAIL ===== seed 1
+PROBE-TRAIL 1 adapter: enqueueFrames 2 frame(s) sync=true gateClosed=false
+PROBE-TRAIL 2 transport: sent #1: {"kind":"joinResponse","payload":{"joinResponse":{"encoding":"json","landID":"closed-gate","landInstanceId":"closed-gate
+PROBE-TRAIL 3 transport: sent #2: {"patches":[{"op":"replace","path":"\/round","value":0}],"type":"firstSync"}
+PROBE-TRAIL 4 keeper: B's action applied (handler)
+PROBE-TRAIL 5 adapter: enqueueFrames 1 frame(s) sync=true gateClosed=false
+PROBE-TRAIL 6 transport: sent #3: {"patches":[{"op":"replace","path":"\/round","value":2}],"type":"diff"}
+PROBE-TRAIL 7 adapter: output gate closed (responseEncode)
+PROBE-TRAIL 8 keeper: failure noted (responseEncode)
+PROBE-TRAIL 9 keeper: land failure applied (Land failed)
+PROBE-TRAIL 10 adapter: reply b encoded, to enqueue (gate closed: true)
+PROBE-TRAIL 11 adapter: enqueueFrames 1 frame(s) sync=false gateClosed=true
+PROBE-TRAIL ===== seed 1 outcome gate+1 intake+0 sends+1 closes=[4016] 
+PROBE-TRAIL ===== seed 7
+PROBE-TRAIL 12 adapter: enqueueFrames 2 frame(s) sync=true gateClosed=false
+PROBE-TRAIL 13 transport: sent #1: {"kind":"joinResponse","payload":{"joinResponse":{"encoding":"json","landID":"closed-gate","landInstanceId":"closed-gate
+PROBE-TRAIL 14 transport: sent #2: {"patches":[{"op":"replace","path":"\/round","value":0}],"type":"firstSync"}
+PROBE-TRAIL 15 adapter: output gate closed (responseEncode)
+PROBE-TRAIL 16 keeper: failure noted (responseEncode)
+PROBE-TRAIL 17 keeper: land failure applied (Land failed)
+PROBE-TRAIL 18 adapter: enqueueFrames 1 frame(s) sync=false gateClosed=true
+PROBE-TRAIL ===== seed 7 outcome gate+1 intake+0 sends+0 closes=[4016] 
+✔ Test run with 1 test in 1 suite passed after 0.387 seconds.

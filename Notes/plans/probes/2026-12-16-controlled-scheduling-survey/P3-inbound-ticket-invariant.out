@@ -1,0 +1,55 @@
+# commit d1cce9a22538400a23033871dfda5401343a379d · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# with P3-inbound-ticket-invariant.md's patches; debug builds
+
+## inv
+HEAD 6db09340 (origin/probe/invariant)
+== build exit 0 366s
+== inv run 1 filter 'JoinPendingInboundTests' exit 0 58s
+550:✔ Test run with 25 tests in 2 suites passed after 1.093 seconds.
+== inv run 1 filter 'SwiftStateTreeTransportTests' exit 0 59s
+25445:━ Test run with 1470 tests in 231 suites passed after 9.821 seconds with 1 known issue.
+### inv-JoinPendingInboundTests_-1.log
+PROBE-INV checks=45 violations=0 avgNs=7469 totalMs=0 first=[]
+### inv-SwiftStateTreeTransportTests_-1.log
+PROBE-INV checks=3378 violations=0 avgNs=3055 totalMs=10 first=[]
+
+## invm8
+HEAD b2a421ef (origin/probe/invariant-m8)
+== build exit 0 192s
+== invm8 run 1 filter 'JoinPendingInboundTests' exit 1 58s
+572:✘ Test run with 25 tests in 2 suites failed after 1.096 seconds with 4 issues.
+== invm8 run 1 filter 'SwiftStateTreeTransportTests' exit 1 60s
+25527:✘ Test run with 1470 tests in 231 suites failed after 9.619 seconds with 5 issues (including 1 known issue).
+### invm8-JoinPendingInboundTests_-1.log
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:549:9: Expectation failed: await h.adapter.inboundAfterFlipCount(h.session) == nil
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:554:9: Expectation failed: await h.adapter.inboundDroppedForJoiningSessions == 1
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:555:9: Expectation failed: await h.log == ["joined"]
+✘ Test "Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)" recorded an issue at JoinPendingInboundTests.swift:623:13: Expectation failed: bodies[replacing]?.contains("endInboundQueue(sessionID)") == true
+PROBE-INV checks=45 violations=0 avgNs=8549 totalMs=0 first=[]
+### invm8-SwiftStateTreeTransportTests_-1.log
+✘ Test "Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)" recorded an issue at JoinPendingInboundTests.swift:623:13: Expectation failed: bodies[replacing]?.contains("endInboundQueue(sessionID)") == true
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:549:9: Expectation failed: await h.adapter.inboundAfterFlipCount(h.session) == nil
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:554:9: Expectation failed: await h.adapter.inboundDroppedForJoiningSessions == 1
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:555:9: Expectation failed: await h.log == ["joined"]
+PROBE-INV checks=3371 violations=0 avgNs=2540 totalMs=8 first=[]
+
+## invdiag
+HEAD 65c02c19 (origin/probe/invariant-m8-diag)
+== build exit 0 379s
+== invdiag run 1 filter 'JoinPendingInboundTests' exit 1 60s
+571:✘ Test run with 25 tests in 2 suites failed after 1.104 seconds with 4 issues.
+### invdiag-JoinPendingInboundTests_-1.log
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:549:9: Expectation failed: await h.adapter.inboundAfterFlipCount(h.session) == nil
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:554:9: Expectation failed: await h.adapter.inboundDroppedForJoiningSessions == 1
+✘ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" recorded an issue at JoinPendingInboundTests.swift:555:9: Expectation failed: await h.log == ["joined"]
+✘ Test "Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)" recorded an issue at JoinPendingInboundTests.swift:623:13: Expectation failed: bodies[replacing]?.contains("endInboundQueue(sessionID)") == true
+PROBE-INV site=flush checks=45 withQueue=1 withRecordedTicket=1
+PROBE-INV site=registerBind after renew checks=2 withQueue=2 withRecordedTicket=2
+PROBE-INV checks=47 violations=2 avgNs=46345 totalMs=2 first=["[registerBind after renew] session s-pending: queue started under Optional(s-pending@1), ticket now Optional(s-pending@2)", "[registerBind after renew] session s-pending: queue started under Optional(s-pending@1), ticket now Optional(s-pending@2)"]
+
+## invrel: release build (-c release -Xswiftc -enable-testing), Transport module
+HEAD 6db09340 (origin/probe/invariant)
+== build exit 0 988s
+== invrel run 1 filter 'SwiftStateTreeTransportTests' exit 0 64s
+24604:━ Test run with 1426 tests in 217 suites passed after 5.973 seconds with 1 known issue.
+PROBE-INV checks=3216 violations=0 avgNs=1093 totalMs=3 first=[]
