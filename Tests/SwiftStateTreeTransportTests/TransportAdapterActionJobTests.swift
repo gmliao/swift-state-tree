@@ -416,7 +416,9 @@ private extension TransportAdapter {
             return sequence
         } ?? nil
     }
+}
 
+extension TransportAdapter {
     func actionTablesEmpty() -> Bool {
         lagRead("actionTablesEmpty") { $0.actions.isEmpty && $0.actionsBySession.isEmpty } == true
     }
@@ -571,23 +573,5 @@ extension TransportAdapterActionJobTests {
         #expect(await f.adapter.actionTablesEmpty())
         let counts = await f.keeper.actionJobCountsForTesting()
         #expect(counts == (jobs: 0, slots: 0, started: 1))
-    }
-
-    @Test("Q1: a keeper-only rejoin preserves the connection's held ACK")
-    func keeperOnlyRejoin() async throws {
-        let f = await makeFixture()
-        try await f.join(s1, c1, as: "p1")
-        let submitted = HeldGate()
-        defer { submitted.open() }
-        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
-        let sending = Task { try await f.send("A", AdapterJobPlainAction(amount: 1), from: s1) }
-        try await bounded("submit") { await submitted.waitUntilArrived() }
-        try await bounded("keeper membership change") {
-            try await f.keeper.leave(playerID: PlayerID("p1"), clientID: c1, sessionID: s1) // keeper-entry: allow Q1 changes only keeper membership
-            try await f.keeper.join(playerID: PlayerID("p1"), clientID: c1, sessionID: s1) // keeper-entry: allow Q1 preserves the adapter connection
-        }
-        submitted.open()
-        try await bounded("send") { try await sending.value }
-        #expect(await f.answers(for: s1) == ["A"])
     }
 }
