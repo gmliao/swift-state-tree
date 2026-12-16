@@ -60,7 +60,7 @@ So #1069's option 1 ("tell the adapter") needs no new protocol: the notice is th
   - the sink's generation changes at the recovery;
   - frames after the recovery are refused one by one;
   - a fresh registration after the recovery binds.
-- **A follow-up issue for the relist, filed with PR 1.** Its row flips the pinned outcome: the session retires after the recovery.
+- **A follow-up issue for the relist, filed with PR 1 (#1622).** Its row flips the pinned outcome: the session retires after the recovery.
 
 Rows (red first on main): P1 kept (the session unbound after a keeper-only leave, its next action not refused one by one); a newer entry of the player untouched (red under the no-generation-compare mutant); the adapter's own disconnect before and after the notice (one end, one OnLeave); the router's owed answer taken once; the player's state cleared when the session was its last; `droppedOutputs` unchanged across the retire; a notice overflow (a missed notice can't retire, and a read after the recovery doesn't either).
 
