@@ -36,10 +36,10 @@
 14 Sources/SwiftStateTreeTransport/LandRouter.swift
 7 Sources/SwiftStateTreeTransport/OutboundWriter.swift
 1 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift
-1 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
+2 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
 5 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
-115 Sources/SwiftStateTreeTransport/TransportAdapter.swift
+117 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 18 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 2 Sources/SwiftStateTurns/SettleWait.swift

@@ -132,7 +132,7 @@ extension AdapterMachine {
 
     /// The land's teardown: every queue goes; the count of the frames they held.
     mutating func endAllInboundQueues() -> Int {
-        let dropped = inboundQueues.values.reduce(0) { $0 + $1.frames.count }
+        let dropped = inboundQueues.values.reduce(0) { $0 + $1.frames.count } // unordered: count-contains
         inboundQueues.removeAll()
         return dropped
     }
@@ -140,7 +140,7 @@ extension AdapterMachine {
     /// Whether the inbound barrier `key` holds, given the drains with a dispatch out.
     static func inboundSettled(_ key: BarrierKey, drainsOut: [UInt64: SessionID]) -> Bool {
         switch key {
-        case .inboundDrainEnded(let rawID): !drainsOut.values.contains { $0.rawValue == rawID }
+        case .inboundDrainEnded(let rawID): !drainsOut.values.contains { $0.rawValue == rawID } // unordered: count-contains
         case .inboundDrainsOut(let atMost): drainsOut.count <= atMost
         default: false
         }
