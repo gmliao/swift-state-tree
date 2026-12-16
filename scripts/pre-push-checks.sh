@@ -36,6 +36,10 @@
 #               files of SwiftStateTreeTransport: every Dictionary or Set iteration is sorted
 #               or carries `// unordered: <tag>` from a fixed set (#1580)
 #               (CI: build › Unordered iteration)
+#   register-session  scripts/check-register-session-callers.py --self-test, then the repository:
+#               no call of the adapter's test-only `registerSession(sessionID:...)` outside
+#               Tests/ and Notes/, nor of its implementation `_registerSessionQueued` but for its
+#               two wrappers (#1312 q2g, baseline zero) (CI: build › Register-session callers)
 #   submodels   scripts/lint-submodels.py --self-test, then the repository: no whole replacement of
 #               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
 #               sub-model's file (#1382) (CI: build › Keeper sub-models)
@@ -428,6 +432,7 @@ run timelimit-hangbound bash -c 'python3 -I scripts/check-timelimit-hangbound.py
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
 run unordered-iteration bash -c 'python3 -I scripts/check-unordered-iteration.py --self-test && python3 -I scripts/check-unordered-iteration.py'
+run register-session bash -c 'python3 -I scripts/check-register-session-callers.py --self-test && python3 -I scripts/check-register-session-callers.py'
 run submodels bash -c 'python3 -I scripts/lint-submodels.py --self-test && python3 -I scripts/lint-submodels.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes

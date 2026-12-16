@@ -367,8 +367,8 @@ struct PerPlayerSyncTablesScenarioTests {
             // A leave and a reconnect: the player's view again from empty.
             await run.leave("p2")
             await run.sync()
-            try await run.join("p2")
-            try await run.step("p2", hand: "h", mark: 8)
+            try await run.join("p2", suffix: "-new")
+            try await run.step("p2", suffix: "-new", hand: "h", mark: 8)
             await run.sync()
 
             // A second join supersedes the player's session.

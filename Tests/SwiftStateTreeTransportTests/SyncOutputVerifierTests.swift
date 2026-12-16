@@ -352,14 +352,14 @@ struct VerifierFixture {
         return gate
     }
 
-    func join(_ n: Int) async throws {
-        await adapter.onConnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
+    func join(_ n: Int, suffix: String = "") async throws {
+        await adapter.onConnect(sessionID: SessionID("s\(n)\(suffix)"), clientID: ClientID("c\(n)"))
         if throughRouter {
             // The same join metadata in every run: records keep it.
             let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
                 playerSession: PlayerSession(playerID: Self.player(n).rawValue, deviceID: "dev", metadata: [:]),
                 clientID: ClientID("c\(n)"),
-                sessionID: SessionID("s\(n)"),
+                sessionID: SessionID("s\(n)\(suffix)"),
                 authInfo: nil,
                 joinResponse: { playerID, slot in
                     let encoder = JSONEncoder()
@@ -376,7 +376,7 @@ struct VerifierFixture {
         try await simulateRouterJoin(
             adapter: adapter,
             keeper: keeper,
-            sessionID: SessionID("s\(n)"),
+            sessionID: SessionID("s\(n)\(suffix)"),
             clientID: ClientID("c\(n)"),
             playerID: Self.player(n)
         )
@@ -1636,7 +1636,7 @@ struct SyncOutputVerifierOldDropTests {
         await f.tick(2)
         await f.leave(2)
         await f.tick()
-        try await f.join(2)  // a seed with a view hash
+        try await f.join(2, suffix: "-new")  // a seed with a view hash
         await f.tick()
         // The two ticks between the degraded seed and the leave: the test's second and third.
         let between = [f.tickID(1), f.tickID(2)]
@@ -1751,7 +1751,7 @@ struct SyncOutputVerifierOldDropTests {
         // with a synthetic order (`seedBeforeNextOutput`): the seed moved right after the clear,
         // and the next output, which then reads a seeded p2 that its hash left out, lists it.
         await f.leave(2)
-        if arm != .noRejoin { try await f.join(2) }
+        if arm != .noRejoin { try await f.join(2, suffix: "-new") }
         await f.tick()
         // The hash of player 1 alone, as live recorded it for an output that left player 2 out.
         let alone = await VerifierFixture.make(encoding: .json)
@@ -1808,7 +1808,7 @@ struct SyncOutputVerifierOldDropTests {
         await f.tick(2)
         await f.leave(2)
         await f.tick(2)
-        try await f.join(2)
+        try await f.join(2, suffix: "-new")
         await f.tick()
         let target = f.tickID(5)
         let departing = departingBeforeItsClear(VerifierFixture.player(2))

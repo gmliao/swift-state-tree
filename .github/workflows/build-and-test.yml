@@ -761,6 +761,13 @@ jobs:
         python3 -I scripts/check-unordered-iteration.py --self-test
         python3 -I scripts/check-unordered-iteration.py
 
+    # #1312 q2g: the adapter's test-only registerSession(sessionID:...) has no caller outside
+    # Tests/: a production caller would reopen the connection-generation gap q2g describes.
+    - name: Register-session callers
+      run: |
+        python3 -I scripts/check-register-session-callers.py --self-test
+        python3 -I scripts/check-register-session-callers.py
+
     # Every test step's log goes through scripts/check-test-run.sh: `swift test` exits 0 when a
     # bundle discovers no tests or a filter matches none (#975). Its self-test proves it still
     # fails a zero-test, a no-match and an empty log, in CRLF and UTF-16 too.
