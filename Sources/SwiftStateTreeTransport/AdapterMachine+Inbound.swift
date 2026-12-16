@@ -59,6 +59,7 @@ extension AdapterMachine {
             // The ingress read the queue in the segment that sent this, and nothing steps between
             // that read and this step; a frame that still finds no queue is counted, not routed.
             guard var queue = inboundQueues[sessionID] else {
+                assertionFailure("AdapterMachine: an inbound append found no queue for \(sessionID)")
                 inboundQueuedWithoutQueue += 1
                 return
             }
@@ -80,6 +81,8 @@ extension AdapterMachine {
     /// first frame and files its dispatch in this step. A parked queue (`runs` false) only
     /// holds its frames.
     private mutating func startInboundDrain(_ sessionID: SessionID, frames: [Data], bytes: Int, runs: Bool, _ turn: inout Turn<AdapterMachine>) {
+        // The commit ended (and counted) any queue the session had before it sent this.
+        assert(inboundQueues[sessionID] == nil, "AdapterMachine: a drain start found \(sessionID)'s queue still there")
         guard runs, !frames.isEmpty else {
             inboundQueues[sessionID] = InboundQueue(drain: nil, frames: frames, bytes: bytes)
             return
@@ -122,6 +125,12 @@ extension AdapterMachine {
     private mutating func endInboundDrain(_ drain: UInt64, _ turn: inout Turn<AdapterMachine>) {
         inboundDrainsOut.removeValue(forKey: drain)
         turn.end(.inboundDrain(drain))
+    }
+
+    /// A drain's dispatch result that came back after its key ended (none does today: the key
+    /// ends only in the result's step): the drain no longer runs.
+    mutating func retireLateInboundDispatch(_ input: Input) {
+        if case .inboundDispatched(let drain) = input { inboundDrainsOut.removeValue(forKey: drain) }
     }
 
     /// The session's end (a disconnect, a supersede, a close, the land failure's close): its

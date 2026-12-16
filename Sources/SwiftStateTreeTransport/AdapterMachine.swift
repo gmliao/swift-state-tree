@@ -593,6 +593,7 @@ package struct AdapterMachine: FlowHost {
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         if case .freezeSettleResult = input { noteLateFreezeSettle(&turn) }
+        retireLateInboundDispatch(input)
         flowRouteLate(input)
         drainLanes(&turn)
         // An ended flow's worker returned: the waits that counted it may be settled now.

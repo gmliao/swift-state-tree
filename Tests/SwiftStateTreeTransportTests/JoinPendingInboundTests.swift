@@ -530,6 +530,100 @@ struct JoinPendingInboundTests {
     }
     #endif
 
+    // The rebind's queue end is pinned at `registerBind` only. The join end's bind renews the
+    // ticket the same way, but no row reaches it with a queue: a joined session's join as
+    // another player is refused before the keeper's join (`admitJoin`, #1469), so its bind never
+    // rebinds a flipped session. The census row below checks that its queue end is there.
+    @Test("A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)")
+    func rebindEndsTheInboundQueue() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        try await h.send("old")
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "p1's frame wasn't popped")
+        let outcome = await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil)
+        #expect(outcome == .registered)
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "the rebind left p1's queue")
+        gate.open()
+        try await bounded("the old drain's end") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.adapter.inboundDroppedForJoiningSessions == 1, "p1's popped frame isn't counted as dropped")
+        #expect(await h.log == ["joined"], "p1's frame was routed after the rebind")
+    }
+
+    @Test("A later join's drain after a rebind: every deferred frame is applied or counted as dropped, none lost (#1609)")
+    func laterDrainLosesNoFrame() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["one", "two"] { try await h.send(tag) }
+        let gate = TestGate(), admitted = TestGate()
+        defer { gate.open() }
+        // Open, so arrivals only count: p2's join reaches it once registered, before its flip.
+        admitted.open()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }
+            .on(.joinSyncRequested) { await admitted.arrive() }
+            .hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "p1's first frame wasn't popped")
+        #expect(await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil) == .registered)
+        // The adapter's own join of p2 on the session, held before its flip, with "three" deferred.
+        await h.adapter.setJoinFlipHeldForTesting(true)
+        let adapter = h.adapter, session = h.session
+        let response = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
+        let join = Task {
+            try await adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: ClientID("c-rebind"), sessionID: session, authInfo: nil, joinResponse: response
+            )
+        }
+        defer { join.cancel() }
+        #expect(await admitted.waitForArrivals(1), "p2's join wasn't admitted")
+        try await h.send("three")
+        await h.flip()
+        _ = try? await join.value
+        gate.open()
+        try await bounded("the drains") { [adapter] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        let applied = await h.log.filter { ["one", "two", "three"].contains($0) }.count
+        #expect(await h.adapter.inboundDroppedForJoiningSessions + applied == 3, "a frame was lost: applied \(applied)")
+    }
+
+    @Test("Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)")
+    func sessionTicketSiteCensus() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/TransportAdapter.swift"), encoding: .utf8)
+        let funcName = try Regex(#"\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+        var function = ""
+        var sites: [String] = []
+        var bodies: [String: String] = [:]
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let match = line.firstMatch(of: funcName), let name = match.output[1].substring {
+                function = String(name)
+            }
+            bodies[function, default: ""] += line + "\n"
+            for kind in ["renew", "issue"] {
+                let count = line.components(separatedBy: "sessionTickets.\(kind)(").count - 1
+                sites += Array(repeating: "\(function) \(kind)", count: count)
+            }
+        }
+        // `registerBind`, `joinEndBind` and `admitJoining` replace a live ticket and end the
+        // session's inbound queue there (`endInboundQueue`). `_registerSessionQueued` and
+        // `withInitialSync` issue only when the session has no ticket, so it has no queue.
+        #expect(sites == [
+            "_registerSessionQueued issue", "registerBind renew", "withInitialSync issue",
+            "admitJoining issue", "joinEndBind renew",
+        ], "a new site that renews or issues the session's ticket must end its inbound queue; list it here")
+        for replacing in ["registerBind", "joinEndBind", "admitJoining"] {
+            #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
+        }
+    }
+
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
     func orderAcrossTheFlip() async throws {
         let h = try await PendingHarness.make()

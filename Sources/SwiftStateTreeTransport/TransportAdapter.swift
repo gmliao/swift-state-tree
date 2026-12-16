@@ -2071,6 +2071,11 @@ package actor TransportAdapter: TransportDelegate {
             }
             ticket = renewed
             _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+            // The previous player's deferred frames end with its ticket (#1609, Codex MF1): a
+            // frame its drain popped is dropped at its entry check, never routed as the new
+            // player. Every site that renews, issues or ends the session's ticket ends its
+            // inbound queue (the census row in JoinPendingInboundTests pins the list).
+            endInboundQueue(sessionID)
         }
         applySessionPerPlayerPolicy(to: playerID, keeping: sessionID)
         // The session's input is bound to the entry the read found (#1055); with none, it is
@@ -2379,6 +2384,9 @@ package actor TransportAdapter: TransportDelegate {
         )
         // Allocate playerSlot (uses playerID as accountKey by default)
         let slot = allocatePlayerSlot(accountKey: playerID.rawValue, for: playerID)
+        // The new ticket replaces the session's current one: a drain of an earlier join's
+        // frames ends with it, counted (#1609, Codex S; the old drain's ticket check did this).
+        endInboundQueue(sessionID)
         let ticket = sessionTickets.issue(SessionLifeKey(sessionID))
         var joining = JoiningSession(playerID: playerID, playerSlot: slot, ticket: ticket)
         if let inTurn, let response = inTurn.joinResponse(playerID, slot) {
@@ -4153,6 +4161,11 @@ package actor TransportAdapter: TransportDelegate {
             }
             ticket = renewed
             _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+            // The previous player's deferred frames end with its ticket (#1609, Codex MF1): a
+            // frame its drain popped is dropped at its entry check, never routed as the new
+            // player. Every site that renews, issues or ends the session's ticket ends its
+            // inbound queue (the census row in JoinPendingInboundTests pins the list).
+            endInboundQueue(sessionID)
         }
         // The registration writes, unless the keeper's in-step admission made them (D2d step 4,
         // #546 B3-3d 1c-2b): only a join the end's own admission admitted (`joinEndAdmit`) is
@@ -6468,6 +6481,9 @@ package actor TransportAdapter: TransportDelegate {
         // the drain begins before any later input of the core. Its dispatches run as effects,
         // after this segment. With the gate closed the frames are only held, as before M1.
         for drain in drainsToStart {
+            // A queue the session still has (none is expected: every ticket change ends it) is
+            // ended and counted before the new one replaces it (#1609, Review's backstop).
+            endInboundQueue(drain.sessionID)
             coreSend("inboundDrainStart", .inboundDrainStart(drain.sessionID, frames: drain.frames, bytes: drain.bytes, runs: gateOpen))
         }
         // After the commit: the joins this plan's events took over the held-event bound. A full
