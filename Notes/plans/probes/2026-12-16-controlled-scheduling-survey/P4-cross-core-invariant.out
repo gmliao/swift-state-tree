@@ -1,0 +1,16 @@
+# commit 2e175ea9cfb29fc627821a224424d93aa193d140 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# with P4-cross-core-invariant.md's patch (@ 53f2503c8); the first build (@ 1cf44e02e) crashed in the test's own final check, read off the domain's executor (assumeIsolated)
+
+PROBE-COMP leave --- keeper-only leave
+PROBE-COMP leave keeper#1 ok s1→p1@1
+PROBE-COMP leave keeper#2 inFlight s1→p1@1 (entry gone, .entryRemoved in the mailbox)
+PROBE-COMP leave adapter#1 VIOLATION s1→p1@1 keeper=none mailbox=0
+PROBE-COMP leave --- after the adapter's idle wait
+PROBE-COMP leave final VIOLATION s1→p1@1 keeper=none mailbox=0
+PROBE-COMP lost --- mailbox filled: posted=1024 capacity=1024 refusedSoFar=1
+PROBE-COMP lost keeper#1 ok s1→p1@1
+PROBE-COMP lost keeper#2 VIOLATION s1→p1@1 keeper=none mailbox=1024
+PROBE-COMP lost --- leave returned: refused=2
+PROBE-COMP lost afterLeave VIOLATION s1→p1@1 keeper=none mailbox=1024
+PROBE-COMP lost final VIOLATION s1→p1@1 keeper=none mailbox=1024
+✔ Test run with 2 tests in 1 suite passed after 0.076 seconds.
