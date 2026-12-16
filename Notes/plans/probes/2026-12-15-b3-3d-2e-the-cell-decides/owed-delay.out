@@ -1,0 +1,13 @@
+# commit 9d344da379f832cbac20815d9f6d79c12883503b · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+delays inserted: 3
+== parallel: every bundle's summary
+━ Test run with 1451 tests in 231 suites passed after 11.252 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 48.265 seconds.
+== parallel: failed tests (✘)
+(none)
+== serial: every bundle's summary
+━ Test run with 1451 tests in 231 suites passed after 90.787 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 52.575 seconds.
+== serial: failed tests (✘)
+(none)
+rebuild after restore: exit 0

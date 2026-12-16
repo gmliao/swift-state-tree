@@ -1,11 +1,11 @@
-# commit 24cde0f115b9c297855e0cb2e9e8e72bdefb8550 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 96b078601b944429b5403a82cd669295c3b6aa09 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 == suites (every bundle's summary)
-━ Test run with 1444 tests in 231 suites passed after 11.037 seconds with 1 known issue.
-✔ Test run with 404 tests in 64 suites passed after 3.261 seconds.
+━ Test run with 1448 tests in 231 suites passed after 12.201 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 3.543 seconds.
 == failed tests (✘)
 (none)
 == decisions per cell
-3198 bound
+3221 bound
   83 notInserted
   31 retired
   24 terminalAdmitted
@@ -14,7 +14,7 @@
    2 terminalUnadmitted
    1 detached
 == decisions per flag combination, cell and the old path's branch
-3184 IATCLFWZ=11100000 cell=bound branch=bind
+3207 IATCLFWZ=11100000 cell=bound branch=bind
   33 IATCLFWZ=00000100 cell=notInserted branch=refused
   24 IATCLFWZ=11110000 cell=terminalAdmitted branch=bind
   18 IATCLFWZ=01010100 cell=notInserted branch=refused
@@ -36,55 +36,6 @@
    1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=entryRead
    1 IATCLFWZ=10001000 cell=detached branch=refused
    1 IATCLFWZ=00011101 cell=notInserted branch=refused
-   1 IATCLFWZ=00001101 cell=notInserted branch=refused
-   1 IATCLFWZ=00001100 cell=notInserted branch=refused
-== cells never reached
-failedAfterAdmission
-
-== the first run at the same commit, kept (§6): one NIO ✘, the #908 back-pressure row, not reproduced
-## first run, commit 24cde0f115b9c297855e0cb2e9e8e72bdefb8550 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-== suites (every bundle's summary)
-━ Test run with 1444 tests in 231 suites passed after 19.288 seconds with 1 known issue.
-✘ Test run with 404 tests in 64 suites failed after 6.031 seconds with 2 issues.
-== failed tests (✘)
-✘ Test "A run reports the sync phases the writer's back-pressure deferred, outside the comparison (#908)" recorded an issue at DiffSelfCheckTests.swift:514:13: Expectation failed: deferred.diagnostics.syncPhasesDeferredByBackPressure == 1
-✘ Test "A run reports the sync phases the writer's back-pressure deferred, outside the comparison (#908)" recorded an issue at DiffSelfCheckTests.swift:515:13: Expectation failed: deferred.diagnostics.summary == "sync phases deferred by the writer's back-pressure: 1"
-✘ Test "A run reports the sync phases the writer's back-pressure deferred, outside the comparison (#908)" failed after 0.062 seconds with 2 issues.
-✘ Suite "Differential harness self-checks (#555)" failed after 1.335 seconds with 2 issues.
-✘ Suite DifferentialHarness failed after 6.029 seconds with 2 issues.
-✘ Test run with 404 tests in 64 suites failed after 6.031 seconds with 2 issues.
-== decisions per cell
-3200 bound
-  83 notInserted
-  35 retired
-  20 terminalAdmitted
-   8 waiterFailed
-   5 retryable
-   2 terminalUnadmitted
-   1 detached
-== decisions per flag combination, cell and the old path's branch
-3186 IATCLFWZ=11100000 cell=bound branch=bind
-  33 IATCLFWZ=00000100 cell=notInserted branch=refused
-  20 IATCLFWZ=11110000 cell=terminalAdmitted branch=bind
-  18 IATCLFWZ=01010100 cell=notInserted branch=refused
-  14 IATCLFWZ=11100001 cell=bound branch=bind
-  14 IATCLFWZ=00000000 cell=notInserted branch=refused
-  12 IATCLFWZ=11011000 cell=retired branch=refused
-  10 IATCLFWZ=11000011 cell=retired branch=bind
-   8 IATCLFWZ=11100010 cell=waiterFailed branch=4a
-   7 IATCLFWZ=00011100 cell=notInserted branch=refused
-   6 IATCLFWZ=11000001 cell=retired branch=bind
-   5 IATCLFWZ=10000000 cell=retryable branch=entryRead
-   4 IATCLFWZ=11001000 cell=retired branch=refused
-   4 IATCLFWZ=01000100 cell=notInserted branch=refused
-   2 IATCLFWZ=11010000 cell=retired branch=refused
-   2 IATCLFWZ=00010100 cell=notInserted branch=refused
-   2 IATCLFWZ=00000101 cell=notInserted branch=refused
-   1 IATCLFWZ=11000000 cell=retired branch=refused
-   1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=refused
-   1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=entryRead
-   1 IATCLFWZ=10001000 cell=detached branch=refused
-   1 IATCLFWZ=00010101 cell=notInserted branch=refused
    1 IATCLFWZ=00001101 cell=notInserted branch=refused
    1 IATCLFWZ=00001100 cell=notInserted branch=refused
 == cells never reached

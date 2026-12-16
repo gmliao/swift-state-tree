@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.3, plan only (0.3: P1–P4 rerun at 1c-2d's 24cde0f11 (main + 1c-2c + 1c-2d), §4 re-anchored there; #548's line in §6; 0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.3.3, plan only (0.3.3: P1–P4 rerun on main's 96b078601 after 1c-2d merged; P2's serial ✘ and the owed-delay probe's three, four rows fixed in 2e; 0.3: P1–P4 rerun at 1c-2d's 24cde0f11 (main + 1c-2c + 1c-2d), §4 re-anchored there; #548's line in §6; 0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -44,9 +44,17 @@ A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin,
 
 **Why one function and not more flags.** Every exit of the old bind answers by this one precedence (flipped, the waiter, the fallback), so a lookup per cell would repeat it nine times. Two of its inputs aren't flags: the waiter's failure is a value, and which C it was decides only the side record, not what the caller gets. Adding them as flags would grow the table past nine cells without changing any answer.
 
-## 4. Evidence (probes at 24cde0f11: main with 1c-2c and 1c-2d, debug, the Transport and NIO suites)
+## 4. Evidence (probes at main's 96b078601: 1c-2c and 1c-2d merged, debug, the Transport and NIO suites)
 
-Rev 0.3 reran P1–P4 at 1c-2d's head 24cde0f11, which holds main, 1c-2c (#1588) and 1c-2d, before 2e's code (§6). Rev 0.1's numbers at 8edb192cd are in git history.
+Rev 0.3.3 reran P1–P4 at main's 96b078601 (1c-2d's merge, #1596), before 2e's code (§6); their `.out` files name that commit. Rev 0.3's numbers at 1c-2d's head 24cde0f11 and rev 0.1's at 8edb192cd are in git history. Line numbers in §4–§6 stay 24cde0f11's; each row is named too.
+
+- **P1 (P-cells)**, a parallel run: 3221 `bound`, 83 `notInserted`, 31 `retired`, 24 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`; `failedAfterAdmission` (4b) never. Both bundles green.
+- **P2 (P-cells-rows)**, serial: rev 0.3's divergent combinations and rows less one combination and two rows. `11011000 retired`/old `bind` is no longer reached: its one row, "A join's end doesn't overtake its own session's disconnect queued before it", is 1c-2d's rewritten S-1 row now ("A routed join's answer and its own session's disconnect, in either order, leave nothing of the player"), which holds the decision point and reaches no divergent combination; §5's flipped-first source keeps its other rows. `DiffLeaveTurnTests`' "The pinned row keeps the leave's sync in its turn" no longer reaches `11110000 terminalAdmitted`/`bind`; that combination keeps its other rows. One Transport ✘: `JoinFlipBeforeCommitTests:114` (1c-2b's "A tick land's joiner has its join frames before its mapping commits…"), which reads the mapping's commit right after the join's reply. Since #1588 the commit is an owed call after the answer, so the row raced it. 20/20 green alone at 96b078601; a 100 ms delay after the owed Task's `.registrationBound` hold turns it red every time (:114 and :118). Fixed in 2e: the row waits for the owed calls before it reads the commit. P2's other bundle (NIO) green.
+- **P3 (P-answer-equivalence v1)**: 3292 compared, **1 disagreement**, the same as rev 0.3's: `retired`, expected nil, actual `landClosed`, in C-M4. Green.
+- **P4 (P-answer-equivalence v2)**: **0 disagreements over 3292 compared decisions** (3222 `bound`, 34 `retired`, 20 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`). Green.
+- **Owed-delay (the implicit-order sweep)**, on 2e's code: a legal 100 ms delay at the owed Task's start and after each of its holds, the whole Transport and NIO modules, parallel and serial. Its first run, at 2e's a5d0ff3fd with the P2 row's fix in the working tree, turned three more rows red, each reading an owed effect after the reply: f0b (`TransportAdapterDebugFreezeTests`, parallel: its baselines taken before carol's owed join sync request), r1t (`BindFenceTests`, serial: the late commit, now landed before stop's close is let go, as the row describes) and #1443's superseded routed join (`RoutedJoinSupersededTests`, serial: the hold's settle). Each now waits for the owed calls first. At 9d344da37 (`owed-delay.out`) both modes are green.
+
+Rev 0.3's P1–P4 at 24cde0f11, for the record:
 
 - **P1 (P-cells)**, a parallel run, so a few decisions move between cells from run to run: decisions per cell over both suites: 3198 `bound`, 83 `notInserted`, 31 `retired`, 24 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`. `detached` (6) is reached once, by #1588's Cell 6 row; `failedAfterAdmission` (4b; unreachable, C-F1) never. Its first run at the same commit (kept in the `.out`, §6) had one NIO ✘: the #908 back-pressure row (`DiffSelfCheckTests:514`, `syncPhasesDeferredByBackPressure == 1`), seen once and not reproduced: 10/10 alone, 3/3 in serial NIO runs, and the rerun quoted here is green. P2–P4's NIO bundles in the same build were green. That run's cells: 3200 `bound`, 35 `retired`, 20 `terminalAdmitted`, the rest as above.
 - **P2 (P-cells-rows)**: a serial run naming the rows that reach each combination where the cell and the old branch read differently, with the old answer (§5). Green; besides rev 0.1's rows, it names #1588's: Cell 6, Cell 7, the :921 arm, r31, M8.
@@ -93,7 +101,7 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 
 **#548.** #548 keeps Z reply-only (Z → 4a was tried and reverted: it left a flip-ready admission; production can't reach Z ∧ T-current, rows d1/d1b); its rows x2/x2b/x2c/d1/d1b join the P1–P4 rerun's Transport bundle. When #548 lands, those rows are added to the bundle.
 
-**The rerun (rev 0.3).** Done at 1c-2d's head 24cde0f11 (main, 1c-2c, 1c-2d), stacked before both merge; its outputs replace rev 0.1's and name that commit.
+**The rerun (rev 0.3).** Done at 1c-2d's head 24cde0f11 (main, 1c-2c, 1c-2d), stacked before both merge; its outputs replace rev 0.1's and name that commit. **Rev 0.3.3** reran them once more on main's 96b078601 after both merged, since a squash merge leaves 24cde0f11 off main; those outputs replace rev 0.3's.
 
 **The PR.** One PR after that rerun, Part of #546: the decision as §2–§3, the deletions, the census rows, the callers' end row, §5's mutants and the three oracle rows' fates. The PR guards with §5's rows and mutants, not with P4.
 
@@ -115,10 +123,12 @@ Probes: none — rev 0.2.2 changes P1–P4's summary lines (every bundle's summa
 
 Probes: none — rev 0.2.3 names the three serial failures behind rev 0.1's outputs and orders the rerun after #1588's fix; no new output.
 
-Probes: none — rev 0.2.4 states #1588's re-anchor of the three rows at a22d5a971 (Main's relay of Review and Code-1's triage); no new output.
+Probes: none — rev 0.2.4 states #1588's re-anchor of the three rows at a22d5a971 (from the review's triage); no new output.
 
 Probes: P1–P4 rerun at 24cde0f11 (1c-2d's head: main, 1c-2c, 1c-2d), macOS, Swift 6.4.2, debug; the same four scripts, their outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (output `P1-cells.out`: the green rerun, then the first run with its ✘), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`).
 
 Probes: none — rev 0.3.1 adds r2h to §5's ledger row: the 2e mutant run showed the ledger-as-stale mutant surviving every row listed there (none reads the stale count); r2h kills it. No new probe output.
 
 Probes: none — rev 0.3.2 folds Review's early read of 2e's code (S-1 to S-4 as rows, each shown red by a mutant in the PR; the H1 wording); no new probe output.
+
+Probes: P1–P4 rerun at main's 96b078601 (1c-2d's merge), macOS, Swift 6.4.2, debug, outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (`P1-cells.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`, its ✘ explained in §4), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`); the owed-delay probe at 2e's 9d344da37: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/owed-delay.sh` (`owed-delay.out`).
