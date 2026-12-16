@@ -173,6 +173,9 @@ struct KeeperCaller: Sendable {
     let clientID: ClientID
     let sessionID: SessionID?
     let ticket: SenderTicket
+    /// A leave of one entry (`.entry` ticket) whose entry has moved on falls to the identity
+    /// checks with this caller's client and session IDs, in the same step (#1586).
+    var entryOrIdentity: Bool = false
 }
 
 /// The entries that `send` or `sendAndWait`, and the results that come back from `run`
@@ -947,7 +950,8 @@ extension KeeperModel {
                 if case .entry(let generation) = who.ticket {
                     return m.leaveBegin(
                         behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID,
-                        sessionID: who.sessionID, entryGeneration: generation, useEntryIdentity: true
+                        sessionID: who.sessionID, entryGeneration: generation, useEntryIdentity: true,
+                        identityIfMoved: who.entryOrIdentity
                     )
                 }
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
