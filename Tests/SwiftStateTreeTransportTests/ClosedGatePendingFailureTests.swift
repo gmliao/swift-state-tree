@@ -160,13 +160,15 @@ extension UntypedPayloadLand {
 
 /// Starts `fail` and returns once it holds at `.failureSubmit`: the adapter has closed the gate
 /// and noted the failure, and the keeper hasn't been sent it yet. `submit.open()` releases it.
+/// `holds`: other adapter holds to install with it.
 func holdAtFailureSubmit(
     _ land: UntypedPayloadLand,
     _ label: String,
+    holds: HoldRegistry<TransportAdapterHoldPoint> = HoldRegistry(),
     fail: @escaping @Sendable () async throws -> Void
 ) async throws -> (TestGate, Task<Void, any Error>) {
     let submit = TestGate()
-    await land.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
+    await land.adapter.installHolds(holds.on(.failureSubmit) { await submit.arrive() }.hook)
     let failing = Task { try await fail() }
     guard await submit.waitForArrivals(1) else {
         submit.open()
@@ -198,21 +200,51 @@ func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: 
 
 @Suite("A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)", .serialized, .timeLimit(.minutes(2)))
 struct ClosedGatePendingFailureTests {
-    @Test("an answer completed after another answer's failure closed the gate doesn't reach the transport (#696)", arguments: UntypedPayloadEncoding.allCases)
-    func replyAfterAdapterCloseIsDropped(encoding: UntypedPayloadEncoding) async throws {
+    /// Which of two legal orders the row stages (#1610): the noted failure's own keeper check
+    /// ends the land and closes its sessions (`closeSessionsForLandFailure`) whether or not B
+    /// has arrived, so B's frame meets either the gate (its error is dropped there) or the
+    /// adapter's intake after the close (the frame is dropped there). Either way nothing of B's
+    /// goes out. The close is held at `.landFailureClose` so each order is the one the row says.
+    enum BArrives: String, CaseIterable, CustomTestStringConvertible, Sendable {
+        case beforeTheClose, afterTheClose
+        var testDescription: String { rawValue }
+    }
+
+    @Test("an answer completed after another answer's failure closed the gate doesn't reach the transport (#696, #1610)", arguments: UntypedPayloadEncoding.allCases, BArrives.allCases)
+    func replyAfterAdapterCloseIsDropped(encoding: UntypedPayloadEncoding, order: BArrives) async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: encoding)
         await land.adapter.waitForOutboundIdleForTesting()
-        let (submit, failing) = try await holdAtFailureSubmit(land, "\(encoding)") {
+        let close = TestGate()
+        let (submit, failing) = try await holdAtFailureSubmit(
+            land, "\(encoding)", holds: HoldRegistry().on(.landFailureClose) { await close.arrive() }
+        ) {
             try await land.sendUnencodableAction(requestID: "a")
         }
-        // Released on an early exit too, so the held failure never outlives the test.
-        defer { submit.open() }
+        // Released on an early exit too, so neither hold outlives the test.
+        defer { submit.open(); close.open() }
+        if order == .afterTheClose {
+            // The failure's check ends the land on its own; let its close run to the end.
+            #expect(await close.waitForArrivals(1), "\(encoding): the land failure's close never started")
+            close.open()
+            try #require(await withinHangBound { await land.keeper.waitUntilDrained() }, "\(encoding): the land never drained")
+            #expect(await land.transport.closes == [SessionClose.Code.landFailed], "\(encoding): the 4016 close before B")
+        }
         let sentBefore = await land.transport.sends
         let droppedBefore = await land.adapter.framesDroppedLandFailed
+        let intakeDroppedBefore = await land.adapter.inboundDroppedForJoiningSessions
         try await land.sendOkAction(requestID: "b")
         await land.adapter.waitForOutboundIdleForTesting()
-        #expect(await land.transport.sends == sentBefore, "\(encoding): B's reply doesn't go out")
-        #expect(await land.adapter.framesDroppedLandFailed > droppedBefore, "\(encoding): the gate counted the drop")
+        #expect(await land.transport.sends == sentBefore, "\(encoding), \(order): B's reply doesn't go out")
+        switch order {
+        case .beforeTheClose:
+            #expect(await land.adapter.framesDroppedLandFailed == droppedBefore + 1, "\(encoding): the gate counted the drop")
+            #expect(await land.adapter.inboundDroppedForJoiningSessions == intakeDroppedBefore, "\(encoding): B reached the gate, not a closed intake")
+            #expect(await land.transport.closes.isEmpty, "\(encoding): the close is still held")
+            close.open()
+        case .afterTheClose:
+            #expect(await land.adapter.inboundDroppedForJoiningSessions == intakeDroppedBefore + 1, "\(encoding): the closed intake dropped B's frame")
+            #expect(await land.adapter.framesDroppedLandFailed == droppedBefore, "\(encoding): nothing of B's reached the gate")
+        }
         try await releaseAndDrain(land, submit, failing)
         #expect(land.keeper.failure?.kind == .responseEncode, "\(encoding): A's failure is the cause")
         #expect(await land.transport.closes == [SessionClose.Code.landFailed], "\(encoding): the 4016 close still goes out")
