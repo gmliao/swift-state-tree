@@ -1,0 +1,25 @@
+# commit 79812091791bcce9334ea9a4fb0ca25be20bb2e8 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== keeper mail takes
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1263:    mutating func handleMail(_ mail: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1314:    static func takeFailureMail(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1316:        for mail in turn.takeMail() {
+== .joinVoided consumers (re-arm, then queue)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1302:        case .joinVoided:
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1306:            turn.behavior.flowReads?.credits.voidTaken(by: .mailStep)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1307:            _ = turn.queue(.joinCallerCancelled, behind: .land)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1327:            case .joinVoided:
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1328:                reads.credits.voidTaken(by: .inStepTake)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1329:                _ = turn.queue(.joinCallerCancelled, behind: .land)
+== .joinCallerCancelled is a .control input
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:763:        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainS
+== the keeper's credit limit and the start's reserve
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:47:            guard let void = reserve(), let note = reserve(), let submit = reserve() else {
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:50:    package static let mailCreditLimit = 3
+== the own-leave mark: insert, consume, remove
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2837:        if ownEntryLeaves.remove(EntryOfPlayer(player: playerID, generation: generation)) != nil { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4162:        ownEntryLeaves.insert(own)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4169:        ownEntryLeaves.remove(own)
+== the reevaluation record's writers' call sites
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5691:            await recorder.recordTick(record, endsTurn: endsTurn)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5708:            await recorder.recordTick(record, endsTurn: endsTurn)
+Sources/SwiftStateTree/Runtime/ReevaluationRecorder.swift:209:        legacyModel?.recordLifecycleEvent(event)

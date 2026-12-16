@@ -1,0 +1,54 @@
+# commit 79812091791bcce9334ea9a4fb0ca25be20bb2e8 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== report\?\(\.recovered\)|case \.recovered
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:137:        report?(.recovered)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1509:            case .recovered:
+== func recoverAfterMailboxTake
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:130:    package func recoverAfterMailboxTake() {
+== enum KeeperMail
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:715:enum KeeperMail: Sendable {
+== case joinVoided
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:726:    case joinVoided
+== voidCredit = |func (arm|take|post)Void|credit\.post\(\.joinVoided\)
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:50:            voidCredit = void
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:67:    func postVoid() -> Bool {
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:73:        voidCredit = nil
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:76:        credit.post(.joinVoided)
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:92:                voidCredit = credit
+Sources/SwiftStateTree/Runtime/KeeperCredits.swift:147:            defer { voidCredit = nil; noteCredit = nil; submitCredit = nil }
+== func playerServiceGenerationsForTesting
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1900:    package func playerServiceGenerationsForTesting() -> (services: [PlayerID: Epoch], players: [PlayerID: Epoch]) {
+== case retireSessionsOfEntry|\.retireSessionsOfEntry\(
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:144:        case retireSessionsOfEntry(PlayerID, Epoch)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:593:            turn.emit(.retireSessionsOfEntry(player, generation), for: .entryRetires)
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:43:            case let .retireSessionsOfEntry(player, generation): retireSessions(of: player, entry: generation)
+== ownEntryLeaves\.(insert|remove|contains)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2837:        if ownEntryLeaves.remove(EntryOfPlayer(player: playerID, generation: generation)) != nil { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4162:        ownEntryLeaves.insert(own)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4169:        ownEntryLeaves.remove(own)
+== deferredRetires
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2808:    private var deferredRetires: [EntryOfPlayer] = []
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2811:        let retires = deferredRetires
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2812:        deferredRetires = []
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2844:            deferredRetires.append(EntryOfPlayer(player: playerID, generation: generation))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2845:            if deferredRetires.count == 1 { Task { self.runDeferredRetires() } }
+== onBeforeCloseCheckForTesting
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:88:        core.hooks.onBeforeCloseCheckForTesting = { [weak core] in
+Sources/SwiftStateTurns/TurnActor.swift:1082:            core.hooks.onBeforeCloseCheckForTesting?()
+Sources/SwiftStateTurns/TurnTestHooks.swift:39:    @usableFromInline package var onBeforeCloseCheckForTesting: (() -> Void)?
+Tests/SwiftStateTurnsTests/MailboxCloseCheckTests.swift:27:        core.hooks.onBeforeCloseCheckForTesting = { once.take()?() }
+== func lostRemovalNoticeRetiresNothing
+Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift:288:    func lostRemovalNoticeRetiresNothing() async throws {
+== Known limit
+Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift:282:@Suite("#1069: a lost removal notice retires nothing (Known limit)", .timeLimit(.minutes(2)))
+Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift:301:        #expect(await f.isJoined("s1"), "a lost notice retired the session: the Known limit moved, update the row and the docs")
+== keeper entry writes (Runtime)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:617:        players[player] = entry
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1037:                m.players.removeAll()
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3150:                m.players.removeAll()
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3243:            m.players.removeAll()
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:114:        model.players.removeAll()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2292:        model.players.removeAll()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2782:            m.players.removeAll()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5335:        players.removeValue(forKey: playerID)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5656:        players.removeAll()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6556:                players.removeAll()
