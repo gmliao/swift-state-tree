@@ -259,6 +259,12 @@ extension LiveLandTurns {
         try await leave(KeeperCaller(playerID: playerID, clientID: ClientID(""), sessionID: nil, ticket: .entry(generation)))
     }
 
+    /// `LandKeeper.leaveEntryOrIdentity`: the `.leave` call with the entry's generation as the
+    /// ticket and the caller's IDs as the fallback, decided in the leave's own step.
+    func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws {
+        try await leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .entry(generation), entryOrIdentity: true))
+    }
+
     private func leave(_ who: KeeperCaller) async throws {
         try await ensureInitialized()
         // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
