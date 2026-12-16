@@ -41,6 +41,26 @@ private actor GatedFramesTransport: Transport {
     func closeSession(_ sessionID: SessionID) async {}
 }
 
+/// A WebSocket connection whose sends wait at a gate: the session's drain stays busy.
+private struct GatedConnection: WebSocketConnection {
+    let gate: TestGate
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await gate.arrive() }
+    func close() async throws {}
+}
+
+/// A transport whose closes wait at a gate: a detached close stays in flight.
+private actor GatedCloseTransport: Transport {
+    var delegate: TransportDelegate?
+    let gate: TestGate
+    init(gate: TestGate) { self.gate = gate }
+    func setDelegate(_ delegate: TransportDelegate?) { self.delegate = delegate }
+    func start() async throws {}
+    func stop() async throws {}
+    func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
+    func closeSession(_ sessionID: SessionID, with close: SessionClose, generation: UInt64?) async { await gate.arrive() }
+    func closeSession(_ sessionID: SessionID) async { await gate.arrive() }
+}
+
 @Suite("The fixture settle: the adapter's keys at rest, a fixture at rest, a held executor named (#1626 b)", .timeLimit(.minutes(2)))
 struct FixtureSettleTests {
     /// Keys a step starts and no step ends stay live while the adapter is at rest, so the
@@ -103,6 +123,44 @@ struct FixtureSettleTests {
         gate.open()
         _ = try await harness.reply(of: call)
         let after = await settle.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+
+    /// #1640 F2: a WebSocket send still blocked in its session's drain keeps the settle busy;
+    /// the final read re-reads the drains, so a send queued after a flush's markers isn't missed.
+    @Test("a send blocked in a session's drain is named (#1640 F2)")
+    func aBlockedSendIsNamed() async throws {
+        let transport = WebSocketTransport()
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: transport)
+        let gate = TestGate()
+        defer { gate.open() }
+        let session = SessionID("blocked")
+        _ = await transport.handleConnection(sessionID: session, connection: GatedConnection(gate: gate))
+        await transport.send(Data("frame".utf8), to: .session(session))
+        #expect(await gate.waitForArrivals(1), "the drain never reached its send")
+        let fixture = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter, webSocket: transport))
+        // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["send drains"]))
+        #expect(await FixtureCores(keeper: harness.keeper, adapter: harness.adapter, webSocket: transport).inFlight.pendingSends == 1)
+        gate.open()
+        let after = await fixture.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+
+    /// #1640 F3: a detached close (`closeSessionDetached`) still in the transport keeps the
+    /// settle busy, tracked for tests or not.
+    @Test("a detached close still in the transport is named (#1640 F3)")
+    func aDetachedCloseIsNamed() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: GatedCloseTransport(gate: gate))
+        await harness.adapter.closeSessionDetached(SessionID("s1"), generation: nil)
+        #expect(await gate.waitForArrivals(1), "the detached close never reached the transport")
+        let fixture = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["detached closes"]))
+        gate.open()
+        let after = await fixture.settle()
         #expect(after.isSettled, "\(after)")
     }
 

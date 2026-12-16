@@ -358,3 +358,44 @@ extension JoinFlipBeforeCommitTests {
         await keeper.forceShutdown()
     }
 }
+
+extension JoinFlipBeforeCommitTests {
+    /// #1640 F1 (the second track's probe, kept as a row): a hook installed for another point
+    /// (`.joinSyncRequested`, open) doesn't make the owed commit at rest. Held at
+    /// `.registrationBound` by a hold that doesn't park, the owed work stays busy, and the
+    /// fixture's settle says so instead of answering `.settled` while the commit is pending.
+    @Test("an owed commit held by a hold that doesn't park stays busy for the fixture's settle (#1640 F1)")
+    func registrationPassthroughRemainsBusy() async throws {
+        let definition = Land("passthrough-busy", using: FlipBeforeCommitState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let transport = WebSocketTransport()
+        let harness = try await AdapterTestHarness(definition, initialState: FlipBeforeCommitState(), transport: transport, landID: "passthrough-busy")
+        let keeper = harness.land.keeper, adapter = harness.adapter
+        let session = SessionID("s1"), player = PlayerID("p1")
+        _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: FlipBeforeCommitFrames()))
+        let generation = try #require(await transport.connectionGeneration(for: session))
+        let bound = TestGate()
+        defer { bound.open() }
+        let requested = TestGate()
+        requested.open()
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.joinSyncRequested) { await requested.arrive() }
+            .on(.registrationBound, arrival: 1) { await bound.arrive() } // not parked
+            .hook)
+        let landID = await adapter.landIDForOutbound
+        let join = Task {
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
+        }
+        try #require(await bound.waitForArrivals(1, within: testHangBound), "the owed commit never reached its hold")
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
+        // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+        bound.open()
+        _ = try await join.value
+        let after = await fixture.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+}

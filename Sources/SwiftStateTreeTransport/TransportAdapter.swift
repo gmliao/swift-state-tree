@@ -2220,8 +2220,12 @@ package actor TransportAdapter: TransportDelegate {
     /// wait for frames queued for the session; `closeSessionBehindQueuedFrames` does (#909).
     func closeSessionDetached(_ sessionID: SessionID, generation: UInt64?, with close: SessionClose = .normal) {
         let transport = self.transport
+        detachedClosesInFlight += 1
         guard tracksDetachedClosesForTesting else {
-            Task { await transport.closeSession(sessionID, with: close, generation: generation) }
+            Task { [weak self] in
+                await transport.closeSession(sessionID, with: close, generation: generation)
+                await self?.detachedCloseReturned()
+            }
             return
         }
         let id = nextDetachedCloseID
@@ -2255,6 +2259,27 @@ package actor TransportAdapter: TransportDelegate {
 
     private func detachedCloseEnded(_ id: UInt64) {
         detachedCloses[id] = nil
+        detachedCloseReturned()
+    }
+
+    /// Closes started outside both cores and not yet returned from the transport: the detached
+    /// ones (`closeSessionDetached`), tracked or not, and the lag close's (`endAndCloseSession`).
+    /// An executor a harness's settle waits for (#1640 F3).
+    private(set) var detachedClosesInFlight = 0
+    private var detachedClosesIdleWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func detachedCloseReturned() {
+        detachedClosesInFlight -= 1
+        guard detachedClosesInFlight == 0 else { return }
+        let waiters = detachedClosesIdleWaiters
+        detachedClosesIdleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once every detached close has returned from the transport (`AdapterTestPort`).
+    func waitForDetachedClosesIdle() async {
+        if detachedClosesInFlight == 0 { return }
+        await withCheckedContinuation { detachedClosesIdleWaiters.append($0) }
     }
 
     /// Tests only (#555): whether `closeSessionDetached` keeps each close's handle, so
@@ -2823,6 +2848,20 @@ package actor TransportAdapter: TransportDelegate {
         let retires = deferredRetires
         deferredRetires = []
         for retire in retires { retireSessions(of: retire.player, entry: retire.generation) }
+        let waiters = deferredRetiresIdleWaiters
+        deferredRetiresIdleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Retires deferred to a later adapter job and not yet run: work outside both cores that a
+    /// harness's settle waits for (`AdapterTestPort`).
+    var deferredRetiresPending: Int { deferredRetires.count }
+    private var deferredRetiresIdleWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Returns once no retire is deferred.
+    func waitForDeferredRetiresRun() async {
+        if deferredRetires.isEmpty { return }
+        await withCheckedContinuation { deferredRetiresIdleWaiters.append($0) }
     }
 
     /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
@@ -5826,10 +5865,13 @@ package actor TransportAdapter: TransportDelegate {
         // A refused read (the land is ending) closes with the default grace.
         let close = SessionClose(code: code, reason: reason, closeGrace: (syncLagPolicy ?? .default).closeGrace)
         let holds = self.holds
-        Task {
+        // A close outside both cores, counted with the detached ones for a harness's settle.
+        detachedClosesInFlight += 1
+        Task { [weak self] in
             await holds.at(.syncLagClose, isolation: nil)
             await transport.closeSession(sessionID, with: close, generation: generation)
             await holds.at(.syncLagClosed, isolation: nil)
+            await self?.detachedCloseReturned()
         }
     }
 

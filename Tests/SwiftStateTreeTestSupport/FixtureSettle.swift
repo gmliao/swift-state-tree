@@ -30,22 +30,37 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
     /// What is in flight between the cores and outside them, read now.
     package var inFlight: FixtureInFlight {
         get async {
-            guard let port = adapterPort else { return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0) }
+            let pendingSends = await webSocket?.pendingSendCount ?? 0
+            guard let port = adapterPort else {
+                return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0, pendingSends: pendingSends, detachedCloses: 0, deferredRetires: 0)
+            }
             return FixtureInFlight(
                 joinAnswerWork: await port.joinAnswerWorkBusy,
-                outboundElements: port.outboundQueuedElements)
+                outboundElements: port.outboundQueuedElements,
+                pendingSends: pendingSends,
+                detachedCloses: await port.detachedClosesInFlight,
+                deferredRetires: await port.deferredRetiresPending)
         }
     }
 }
 
-/// The in-flight reads a fixture shares between its capabilities. More come with the work that
-/// adds them (#1623's deferred retires, #1622's relist credit, #1632's late completions).
+/// The in-flight reads a fixture shares between its capabilities: every executor a settle's pass
+/// waits for has a count here, which its final read re-reads (#1640 F2). More come with the work
+/// that adds them (#1622's relist credit, #1632's late completions).
 package struct FixtureInFlight: Equatable, Sendable {
     /// The join answers' work outside both cores, not parked: owed calls, and outcomes not yet
     /// posted to the adapter's core.
     package let joinAnswerWork: Int
     package let outboundElements: Int
-    package var isIdle: Bool { joinAnswerWork <= 0 && outboundElements == 0 }
+    /// Frames a `WebSocketTransport`'s session queues hold and haven't sent.
+    package let pendingSends: Int
+    /// Detached closes not yet returned from the transport (#1640 F3).
+    package let detachedCloses: Int
+    /// Retires deferred from inside a keeper step and not yet run (#1623).
+    package let deferredRetires: Int
+    package var isIdle: Bool {
+        joinAnswerWork <= 0 && outboundElements == 0 && pendingSends == 0 && detachedCloses == 0 && deferredRetires == 0
+    }
 }
 
 package enum FixtureSettleOutcome: Equatable, Sendable, CustomStringConvertible {
@@ -95,6 +110,8 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             if let port = cores.adapterPort {
                 guard await within(bound, { await port.waitForJoinAnswerWorkAtRest() }) else { return .hung(notIdle: ["join answer's work"]) }
                 guard await within(bound, { await port.waitForOutboundIdle() }) else { return .hung(notIdle: ["outbound writer"]) }
+                guard await within(bound, { await port.waitForDetachedClosesIdle() }) else { return .hung(notIdle: ["detached closes"]) }
+                guard await within(bound, { await port.waitForDeferredRetiresRun() }) else { return .hung(notIdle: ["deferred retires"]) }
             }
             if let webSocket = cores.webSocket {
                 guard await within(bound, { await webSocket.flushSessionQueues() }) else { return .hung(notIdle: ["send drains"]) }

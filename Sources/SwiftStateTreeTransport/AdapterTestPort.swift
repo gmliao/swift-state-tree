@@ -19,19 +19,19 @@ package enum AdapterSettleOutcome: Equatable, Sendable {
 }
 
 extension AdapterMachine {
-    /// The keys that stay live while the adapter is at rest: `.joinAnswers` and `.land` never end
-    /// while the adapter lives, and `.lagTimer` is live while its timer runs, like a keeper's loop.
+    /// The keys that stay live while the adapter is at rest: `.joinAnswers`, `.land` and
+    /// `.entryRetires` (#1623) never end while the adapter lives, and `.lagTimer` is live while its timer runs, like a keeper's loop.
     /// The list is checked against the source by a row (`AdapterSettleKeysTests`): a key that a
     /// step starts and no step ends must be here.
     package static func isLiveAtRest(_ key: Key) -> Bool {
         switch key {
-        case .joinAnswers, .land, .lagTimer: return true
+        case .joinAnswers, .land, .lagTimer, .entryRetires: return true
         case .flow, .freeze, .freezeResume, .inboundDrain: return false
         }
     }
 
     /// The names of `isLiveAtRest`'s keys, for the row that checks them against the source.
-    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer"]
+    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
     /// no untracked effect is in flight unless parked on a test gate, and no key is live but the
@@ -84,6 +84,26 @@ package struct AdapterTestPort: Sendable {
         await adapter.parkTestHold()
         await body()
         await adapter.unparkTestHold()
+    }
+
+    /// Detached closes (`closeSessionDetached`) not yet returned from the transport.
+    package var detachedClosesInFlight: Int {
+        get async { await adapter.detachedClosesInFlight }
+    }
+
+    /// Returns once every detached close has returned.
+    package func waitForDetachedClosesIdle() async {
+        await adapter.waitForDetachedClosesIdle()
+    }
+
+    /// Retires deferred from inside a keeper step (#1623) and not yet run.
+    package var deferredRetiresPending: Int {
+        get async { await adapter.deferredRetiresPending }
+    }
+
+    /// Returns once no retire is deferred.
+    package func waitForDeferredRetiresRun() async {
+        await adapter.waitForDeferredRetiresRun()
     }
 
     /// Elements the outbound writer holds and hasn't handed to the transport.
