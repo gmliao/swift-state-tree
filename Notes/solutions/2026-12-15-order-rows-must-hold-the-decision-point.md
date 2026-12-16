@@ -25,6 +25,7 @@ related:
   - "#1105"
   - "#1596"
   - "#1598"
+  - "#1645"
 ---
 
 **Problem.** #546 B3-3d 1c-2c replaced the join's end item (a membership lane item) with a credited mail whose step decides the answer. Three Takeover rows still placed their second actor (a teardown, a `registerSession`, a second join start) relative to a *nearby* point (the keeper's `.turnRecord`, `.keeperJoinOutcome`, a held CanJoin resolver) and relied on the lane to put the join's end after it. Without the lane item, the decision runs whenever the mail is stepped: one row read stale state in every run (the record hold sits after the keeper's commit point), and one flipped between two legitimate outcomes depending on scheduling, visible only in a serial run.
@@ -44,3 +45,9 @@ related:
 **How it is caught.** Before such a change is ready: the touched targets once with `--no-parallel`; an owed-delay probe (a legal ~100 ms delay on the moved work) over the touched rows; a loaded run of the touched suites (×20 beside CPU burners); and the harness's perturbation mode (#1598). Each ✘ is named and fixed by intent, never with a longer timeout.
 
 **Where the delay goes.** A delay only at the start of the moved work misses rows that already wait at one of its holds: they pass the start before the row lets the hold go, and the race is in what follows the hold. On 2e (#546) a start-only delay left `JoinFlipBeforeCommitTests` green; it read the mapping's commit right after the join's reply, and the commit follows the owed Task's `.registrationBound` hold. A delay after each hold as well turned it red every time, and over the whole Transport and NIO modules found three more rows outside the touched suites (f0b, r1t, a superseded routed join). Put the delay at the start and after every hold in the moved work, and run whole modules.
+
+## A mailbox query can return before retirement (#1645)
+
+Four tests took the adapter's mailbox with `waiterCountForTesting(.backgroundIdle)` and assumed a keeper-only leave had retired the session. A removal taken inside a keeper step cannot clear player state there without calling back into the keeper. [TransportAdapter](../../Sources/SwiftStateTreeTransport/TransportAdapter.swift) queues it in `deferredRetires` for its next own job. A later query can find the mailbox empty while the session is still bound.
+
+Wait for the work's own observable. In these rows, wait for the session's close before checking the unbind, rejoining under the same IDs, or sending the next frame. Keep the close-code assertion separate so a wrong code fails directly. To expose the missing order, temporarily delay the drain task before it calls `runDeferredRetires()`, then repeat without the delay. A mailbox-taking query alone is no completion barrier.

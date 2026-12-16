@@ -149,12 +149,12 @@ struct KeeperOnlyLeaveRetireTests {
         let dropped = await f.adapter.coreDroppedOutputsForTesting
         try await f.keeperLeave("p1", client: "c1", session: "s1")
         await f.takeNotices()
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "no close reached the connection")
         #expect(await f.adapter.isJoined(sessionID: SessionID("s1")) == false, "the session is still bound")
         #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         #expect(await f.adapter.sessionsRemovedByHost == 1)
         #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the retire's output was dropped")
         #expect(await f.marks("p1").retiredThrough == generation)
-        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "no close reached the connection")
         #expect(await connection.closes == [SessionClose.Code.removedByHost])
         let counts = await f.counts()
         #expect(counts.players == 0 && counts.joins == 1 && counts.leaves == 1, "\(counts)")
@@ -420,12 +420,12 @@ struct KeeperOnlyLeaveRetireInStepTests {
         appended.open()
         _ = await posting.value
         await f.takeNotices()
+        #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
         #expect(f.keeper.failure == nil, "the land failed: \(String(describing: f.keeper.failure))")
         #expect(await f.keeper.reentryViolationsForTesting == violations, "the retire's clear re-entered the keeper inside its step")
         _ = await f.counts()
         #expect(await f.keeper.syncStreamCounterForTesting() > streamBefore, "the retire's clear wasn't recorded")
         #expect(await f.adapter.sessionsRemovedByHost == 1, "p2's session wasn't retired")
-        #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
         #expect(await other.closes == [SessionClose.Code.removedByHost])
     }
 }
