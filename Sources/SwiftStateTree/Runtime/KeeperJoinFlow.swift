@@ -433,11 +433,8 @@ extension KeeperModel {
             holdsPlace = true
         case let .takeOver(clientID, sessionID, generation):
             behavior.logger.info("Duplicate playerID login detected: \(player.rawValue), taking over from client: \(clientID.rawValue)")
-            // The kick's notice is a takeover's (#1069) only when the kick's retirement will end
-            // the old session (`retireKickedSessionBody` acts only with an attached in-turn
-            // transport); otherwise it is a plain removal, which an adapter retires with 4018.
             let request = frame.withSideAndOutputs { side, outputs in
-                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation, byTakeover: side.storedSyncsInTurn)
+                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
             // #1414: the takeover's leave is begun and filed for the `.join` step to drive.
@@ -601,9 +598,6 @@ extension KeeperModel {
         let generation = entryGenerations.next()
         entry.generation = generation
         players[player] = entry
-        // Row c's notice, in the step of the insert (#546): a registration whose read found no
-        // entry sees this insert.
-        behavior.entryNotices.post(.inserted(player, generation))
         frame.side.playerServices[player] = (generation: generation, services: row?.services ?? LandServices())
         row?.inserted?()
         membership.releasePlace(call.attempt)

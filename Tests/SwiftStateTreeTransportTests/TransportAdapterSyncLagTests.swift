@@ -188,7 +188,6 @@ struct TransportAdapterSyncLagTests {
         holds: HoldRegistry<TransportAdapterHoldPoint>? = nil,
         policy: SyncLagPolicy? = nil,
         captureJoinCommits: Bool = false,
-        notInTurnJoin: Bool = false,
         logger: Logger? = nil
     ) async throws -> Fixture {
         // nil: the environment's side (`USE_SYNC_TABLES`), so the suite runs on either.
@@ -236,14 +235,6 @@ struct TransportAdapterSyncLagTests {
             await adapter.installHolds(holds.hook)
         }
         await adapter.onConnect(sessionID: fixture.sessionID, clientID: fixture.clientID)
-        if notInTurnJoin {
-            // Legacy path, removed with it in PR C (#1333).
-            try await simulateRouterJoinNotInTurn(
-                adapter: adapter, keeper: keeper,
-                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID
-            )
-            return fixture
-        }
         do {
             try await simulateRouterJoin(
                 adapter: adapter, keeper: keeper,
@@ -453,27 +444,6 @@ struct TransportAdapterSyncLagTests {
         #expect(await f.adapter.syncLagPendingMarks == 0)
         #expect(await f.adapter.syncLagUnresponsiveCloses == 0)
         #expect(await f.adapter.syncLagSlowConsumerCloses == 0)
-    }
-
-    @Test("The standalone firstSync's commit is the attempt's initialSyncCommitted, with no flip (#555)")
-    func standaloneFirstSyncCommitIsInitialSyncCommitted() async throws {
-        typealias Key = TransportAdapter.JoinAttemptKey
-        // Opt-in: without it the commit records nothing.
-        let plain = try await makeFixture()
-        #expect(try await plain.stateFrames().map(\.op) == [1])
-        #if DEBUG
-        #expect(await !plain.adapter.initialSyncCommittedForTesting(Key(sessionID: plain.sessionID, attempt: nil)), "not captured")
-        #endif
-
-        // The keeper has no transport here, so the join's first view is the standalone firstSync.
-        let f = try await makeFixture(captureJoinCommits: true, notInTurnJoin: true)  // legacy path, removed with it in PR C (#1333)
-        #expect(try await f.stateFrames().map(\.op) == [1], "the firstSync was sent")
-        // The capture is DEBUG-only: outside DEBUG the hooks answer `false`.
-        #if DEBUG
-        #expect(await f.adapter.initialSyncCommittedForTesting(Key(sessionID: f.sessionID, attempt: nil)))
-        #expect(await !f.adapter.joinFlippedForTesting(Key(sessionID: f.sessionID, attempt: nil)), "no in-turn flip")
-        #expect(await !f.adapter.initialSyncCommittedForTesting(Key(sessionID: SessionID("other"), attempt: nil)))
-        #endif
     }
 
     @Test("Silent past 3 s: frames are withheld; acks resuming bring a resync")
@@ -985,16 +955,6 @@ struct TransportAdapterSyncLagTests {
         #expect(await f.adapter.syncLagTrackedSessionCount == 1, "only the newer session")
         await f.ack(1)
         #expect(await f.adapter.syncLagDroppedAcks == 1, "the superseded session's ack")
-    }
-
-    @Test("Rebinding a session to another player removes its lag state")
-    func rebindRemovesLagState() async throws {
-        let f = try await makeFixture()
-        #expect(await f.adapter.syncLagTrackedSessionCount == 1)
-        await f.adapter.registerSession(sessionID: f.sessionID, clientID: f.clientID, playerID: PlayerID("other"), authInfo: nil)
-        #expect(await f.adapter.syncLagTrackedSessionCount == 0)
-        await f.ack(1)
-        #expect(await f.adapter.syncLagDroppedAcks == 1)
     }
 
     /// #1105: a log handler is user code. One that calls the keeper's facade while the lag close

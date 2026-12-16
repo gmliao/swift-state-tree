@@ -5758,9 +5758,7 @@ struct KeeperFacadeSyncEntryTests {
                 "the failure's record, then one turn end: \(trace)")
     }
 
-    /// Review on #1074: `entrySession` answers nil during a step only because the refusal fails
-    /// the land (`keeperReentry`). A soft nil would let the public `registerSession`, which reads
-    /// it, bind the session `.unfenced`. Pinned: a read inside a step answers nil and fails the land.
+    /// A read inside a step returns nil and fails the land with `keeperReentry` (#1074).
     @Test("entrySession during a step is a refusal that fails the land, never a soft nil")
     func entrySessionDuringAStepFailsTheLand() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-entry-session-in-step", records: true)

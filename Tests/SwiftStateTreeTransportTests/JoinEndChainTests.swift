@@ -357,19 +357,20 @@ struct JoinStartMappingTests {
         return gate
     }
 
-    @Test("A direct join without a generation cannot revive a disconnected session",
-          arguments: [false, true], [false, true])
-    func directDisconnectAheadOfStart(webSocket: Bool, builder: Bool) async throws {
-        try await checkDisconnectedStart(await JoinEndChainFixture(), webSocket: webSocket, builder: builder)
+    // performJoin delegates to admitJoin before checking the result. A disconnected start
+    // returns nil before the flip wait, so both public entries exercise this same refusal.
+    @Test("A direct join without a generation cannot revive a disconnected session", arguments: [false, true])
+    func directDisconnectAheadOfStart(webSocket: Bool) async throws {
+        try await checkDisconnectedStart(await JoinEndChainFixture(), webSocket: webSocket)
     }
 
-    @Test("A custom transport cannot revive a disconnected session with a direct join", arguments: [false, true])
-    func customDisconnectAheadOfStart(builder: Bool) async throws {
+    @Test("A custom transport cannot revive a disconnected session with a direct join")
+    func customDisconnectAheadOfStart() async throws {
         let f = await JoinEndChainFixture(customTransport: RecordingTransport())
-        try await checkDisconnectedStart(f, webSocket: false, builder: builder)
+        try await checkDisconnectedStart(f, webSocket: false)
     }
 
-    private func checkDisconnectedStart(_ f: JoinEndChainFixture, webSocket: Bool, builder: Bool) async throws {
+    private func checkDisconnectedStart(_ f: JoinEndChainFixture, webSocket: Bool) async throws {
         await f.keeper.awaitInitialization()
         let start = TestGate()
         defer { start.open() }
@@ -381,13 +382,9 @@ struct JoinStartMappingTests {
         let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
             await start.arrive()
             let request = PlayerSession(playerID: player.rawValue)
-            if builder {
-                return try await adapter.admitJoin(
-                    playerSession: request, clientID: client, sessionID: session, authInfo: nil,
-                    joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
-            }
-            return try await adapter.performJoin( // keeper-entry: allow the builder-less direct path (#1178)
-                playerSession: request, clientID: client, sessionID: session, authInfo: nil)
+            return try await adapter.admitJoin(
+                playerSession: request, clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         }
         try #require(await start.waitForArrivals(1))
         if webSocket {
@@ -931,17 +928,15 @@ struct JoinOwedCommandEndsTests {
         let gate = TestGate()
         defer { gate.open() }
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let stale = await f.adapter.staleJoinAttemptsRefused
         let join = f.admit()
         try #require(await gate.waitForArrivals(1), "the answer never reached its step")
         let dropped = await f.adapter.coreDroppedOutputsForTesting
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the caller was never answered after the teardown")
-        // Z (Codex C-M4, red at ebf6354b4: the stale refusal): the teardown's latch, set before
-        // its core send, makes the answer the land's closing in either order of post and wake.
-        // The ticket end came before the in-turn join's waiter existed, so the answer binds it,
-        // as x2 does (pins today's behaviour; #548 changes it). A builder-less join is answered
-        // the land's closing instead (`teardownBeforeTheAnswerAnswersLandClosed`).
+        // The flipped join keeps its answer. D2 removed the builder-less answer (#1333).
+        #expect(await f.adapter.staleJoinAttemptsRefused == stale)
         #expect(try await join.value?.playerID == f.player)
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the decision's output was dropped after the teardown")
@@ -982,6 +977,25 @@ extension JoinEndChainFixture {
 /// #546 B3-3d 1c-2c: cell 8 (retryable) and the owed leave's window (M8, Review H1, H1b).
 @Suite("#546 B3-3d 1c-2c: an attempt the router ended after the keeper's insert", .serialized, .timeLimit(.minutes(2)))
 struct JoinAnswerRetryableCellTests {
+    @Test("Teardown answers a router-ended builder attempt with landClosed without counting a stale refusal")
+    func teardownAfterRouterEndedAttempt() async throws {
+        let f = await JoinEndChainFixture()
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let stale = await f.adapter.staleJoinAttemptsRefused
+        let join = try await f.joinEndedAtItsAdmission()
+        try #require(await gate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        let result = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(throws: JoinFlipError.landClosed) { try result.get() }
+        #expect(await f.adapter.staleJoinAttemptsRefused == stale)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
     /// M8: the stale refusal, not the unattached one. The answer is nil, counted as stale, and
     /// the keeper's entry is left by its generation. Mutant M8 (the `mayBeAdmitted` branch
     /// skipped) throws `JoinFlipError.notAttached` here: the connection is still open.
@@ -1110,31 +1124,6 @@ struct JoinAnswerRetryableCellTests {
         #expect(await f.keeper.entrySession(for: f.player) == nil, "s2's inserted entry stayed")
         #expect(await f.adapter.getPlayerSlot(for: f.player) == nil, "cell 7 didn't clear the player: its slot stayed")
         #expect(cleared.arrivalCount == 1, "cell 7's owed last-session clear was sent \(cleared.arrivalCount) times")
-    }
-
-    /// Z (Codex C-M4, red at ebf6354b4 with `staleJoinAttemptsRefused` 0 → 1 and a nil
-    /// answer): a join that doesn't complete in a turn, its answer held before its post, then the
-    /// teardown: the answer is the land's closing, not the stale refusal. The latch is set
-    /// before the teardown's core send, so the order of post and wake doesn't matter.
-    @Test("C-M4: a teardown before the answer's step answers a builder-less join the land's closing, not stale")
-    func teardownBeforeTheAnswerAnswersLandClosed() async throws {
-        let f = await JoinEndChainFixture()
-        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
-        let gate = TestGate()
-        defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
-        let stale = await f.adapter.staleJoinAttemptsRefused
-        let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
-            try await adapter.performJoin(playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session, authInfo: nil) // keeper-entry: allow a builder-less join, the only kind the Z latch answers
-        }
-        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
-        await f.adapter.endSessionTicketsForTeardown()
-        gate.open()
-        let answered = await join.result
-        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
-        #expect(throws: JoinFlipError.landClosed) { try answered.get() }
-        #expect(await f.adapter.staleJoinAttemptsRefused == stale, "the teardown's answer was counted as stale")
-        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
 
     /// Review-2 on 2c (red at ebf6354b4: the keeper kept the player, OnLeave never ran): the

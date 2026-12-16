@@ -37,9 +37,8 @@
 #               or carries `// unordered: <tag>` from a fixed set (#1580)
 #               (CI: build › Unordered iteration)
 #   register-session  scripts/check-register-session-callers.py --self-test, then the repository:
-#               no call of the adapter's test-only `registerSession(sessionID:...)` outside
-#               Tests/ and Notes/, nor of its implementation `_registerSessionQueued` but for its
-#               two wrappers (#1312 q2g, baseline zero) (CI: build › Register-session callers)
+#               reject calls to the removed adapter registration and _registerSessionQueued
+#               outside Tests/ and Notes/ (#1312 q2g, #1333) (CI: build › Register-session callers)
 #   submodels   scripts/lint-submodels.py --self-test, then the repository: no whole replacement of
 #               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
 #               sub-model's file (#1382) (CI: build › Keeper sub-models)

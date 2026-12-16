@@ -20,8 +20,7 @@ func benchmarkJoinResponse(landID: String) -> @Sendable (PlayerID, Int32) throws
     }
 }
 
-/// Joins one player with the builder join and stops the run unless the join completed in a turn
-/// (#1333): an unbound keeper's join falls back, and the session then gets nothing.
+/// Joins one player with a response builder and stops the run on denial (#1333).
 func benchmarkJoin(
     adapter: TransportAdapter, landID: String, playerSession: PlayerSession, clientID: ClientID, sessionID: SessionID
 ) async {
@@ -34,7 +33,7 @@ func benchmarkJoin(
     } catch {
         fatalError("benchmark join of \(sessionID.rawValue) threw \(error)")
     }
-    guard let joined, joined.completedInTurn else {
-        fatalError("benchmark join of \(sessionID.rawValue) was denied or didn't complete in a turn")
+    guard joined != nil else {
+        fatalError("benchmark join of \(sessionID.rawValue) was denied")
     }
 }

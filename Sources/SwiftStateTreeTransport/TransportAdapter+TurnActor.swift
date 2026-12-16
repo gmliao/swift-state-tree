@@ -110,10 +110,8 @@ extension TransportAdapter: TurnActor {
         return count
     }
 
-    /// Tests: begins a background sync flow: a behind-commit repair, as a failed plan does, or
-    /// with `lagEpoch`, the lag timer's sync request of that epoch.
-    func beginBackgroundSyncForTesting(lagEpoch: UInt64? = nil) {
-        send(lagEpoch.map { .lagSync(epoch: $0) } ?? .repair)
+    func beginBackgroundSyncForTesting(lagEpoch: UInt64) {
+        send(.lagSync(epoch: lagEpoch))
     }
 
     /// Tests: returns once no background sync is live, or when the caller's task is cancelled.
