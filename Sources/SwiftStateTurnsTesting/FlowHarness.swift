@@ -9,6 +9,9 @@ import SwiftStateTurns
 /// Test support for flows on the engine (`FlowHost`).
 package enum FlowHarness {
     /// What one link did when it ran.
+    /// A step round's outcome (#1637).
+    package typealias StepRound<M: FlowHost> = FlowStepSummary<M>
+
     package enum LinkOutcome<M: FlowHost> {
         /// The link handed this value on: an `apply`, an accepted `validate` or `prepare`
         /// decision, a gate that opened. The model it returned with holds the link's writes.
@@ -35,6 +38,9 @@ package enum FlowHarness {
         ///   engine traps there (the builder checked the chain, so only a test can hand it
         ///   one); a test gets this line instead of losing its process.
         case mismatch(FlowError)
+        /// A step link's round (#1637): what it returned, its answer and its owed effects. The
+        /// model it returned with holds the round's writes.
+        case stepped(StepRound<M>)
     }
 
     /// One link's run: what it did, the model after it, and what the engine would record for
@@ -151,6 +157,15 @@ package enum FlowHarness {
             }
         case .after(_, let delay):
             return done(.after(delay))
+        case .step(_, _, let resolves, _, _, let body):
+            if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
+            let wake: FlowStepWake<any FlowValue, any FlowValue> = switch ctx {
+            case .first: .first(payload: .empty)
+            case .released: .released
+            case .result(let value): .result(value, payload: .empty)
+            case .timer: .timer
+            }
+            return done(.stepped(body(&model, &frame, FlowStep(harnessCall: carried), wake, .harness()).summary()))
         }
     }
 

@@ -111,6 +111,12 @@ Each message names this rule.
 
 **Not yet.** The join's flow (#954 5b-2) is its first user: its admission runs in the commit's step through the host's drain.
 
+**A step link's rounds (#1637).** A step link is a loop as a link that runs again, never a link that leads back. Each round is one wake (a result, a failure with `failures: true`, the timer, a release), one segment and one turn, so this rule holds per round: the round decides from the model as it is now, stages its writes and its next request, and the commit files them. Two rules close the loop's own windows:
+- **No carry-over (Q1).** Nothing passes from one round to the next except the model. The body gets no carried value; it reads what the earlier rounds wrote. A round that wants the next to know something writes it into the model.
+- **Exactly one answer (Q2).** The caller can be answered mid-flow, on any round, and the flow goes on. The answer token (`FlowStep.answer`, taken with `consume step.answer`) exists only while the caller is unanswered, and `reply(_:)` consumes it, so a second answer doesn't compile. Dropping the token means "not yet", never "answered nil". The engine answers a caller that is still unanswered when the instance ends (its exit's value, or the abandonment answer), and a settled round's answer is dropped with the round, so the settlement answers that caller instead.
+
+The host effects a round owes (`FlowStepNext.owes`) are commands in rule 7's sense: committed with the round's step and run by the host after the final check, in the same step (`flowTakeOwed()`).
+
 ## 7. The model is the only source of truth; host state follows it
 
 Anything a decision reads lives in the model. The host keeps some state outside it: running tasks, timers, connections, and, until #546 B3, the adapter's session mappings. That state changes only as an effect the model owes: the apply decides, and the host runs it after the commit (rule 6). A worker never writes it. `interimAct` is the one exception, and it has an end date (#1427).

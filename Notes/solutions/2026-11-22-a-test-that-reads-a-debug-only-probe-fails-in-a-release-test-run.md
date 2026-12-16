@@ -68,4 +68,6 @@ A member declared only under `#if DEBUG` (not a probe that answers a constant in
 
 The same trap at file scope: a file wrapped whole in `#if DEBUG` … `#endif`, imports included, compiles in release with nothing in it, so a declaration appended after the last `#endif` compiles with no imports. #1361 added `DiffJoinReplies` after `DiffRunner.swift`'s `#endif`; CI's release build failed with "cannot find 'Mutex' in scope". Before pushing, check that nothing but blank lines follows the last `#endif` of a file that opens with `#if`.
 
+The same trap at run time: a parameterized row whose arguments include a mutated run (`arguments: [false, true]`, `mutations: mutant ? [...] : []`) builds in release and then traps there, because a release `FlowTable` refuses any rule switch or mutation by design ("FlowTable: rule switches and mutations need a debug build", signal 4). #1650's E1 row did this; only CI's release job ran it. Give such a row a debug-only argument list (`[false, true]` under `#if DEBUG`, `[false]` otherwise) so release still runs the unmutated case, and grep a test diff for `mutations:` and `rules:` before pushing.
+
 A non-test target never uses `@testable import`. Give the hooks it needs `package` access, so a whole-package `swift build -c release` keeps building.

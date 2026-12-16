@@ -1,0 +1,10 @@
+# commit 26fe6131ddf22775086a5890d9c3656852c971d5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+c1-wake-then-token: compiles (SIL)
+c2-token-some-cases: compiles (SIL)
+c3-consume-field: compiles (SIL)
+n1-reply-twice: P4-token-n1-reply-twice.swift:5:16: error: 'token' consumed more than once
+n2-token-escape: P4-token-n2-token-escape.swift:3:13: error: 'step' is borrowed and cannot be consumed
+x-take-c1-wake-then-token: P4-token-x-take-c1-wake-then-token.swift:8:40: error: cannot use mutating member on immutable value: 'step' is a 'let' constant
+run c1-wake-then-token: exit answered
+run c2-token-some-cases: keep
+run c3-consume-field: exit
