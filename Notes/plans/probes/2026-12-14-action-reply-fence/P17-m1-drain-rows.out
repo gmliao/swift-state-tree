@@ -1,0 +1,59 @@
+# commit 0b6df54df8dfc1647a14c3e2baf0a0aa2c88df78 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Run on the development Mac (macOS, debug), the rows inserted as in this script; the test file restored after. A second run at 1c-2d's head (#1596) follows. Rerun for rev 5.1 (m1-end held at the last pop).
+== run 1
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.047 seconds.
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.049 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.087 seconds.
+== run 2
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.042 seconds.
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.044 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.055 seconds.
+== run 3
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.039 seconds.
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.040 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.078 seconds.
+
+== at 1c-2d's head (#1596):
+# commit 5698d7182409a35f4780316e3ca58744091cb19c · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.046 seconds.
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.047 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.113 seconds.
+== run 2
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.040 seconds.
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.041 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.097 seconds.
+== run 3
+◇ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" started.
+◇ Test "PROBE M1 lanes: another session's join completes while a drain is held" started.
+PROBE M1 m1-end queuedBefore=Optional(0) queuedAfter=Optional(1)
+PROBE M1 lanes joinReturned=true p2members=[s-other] drainsRunning=1 log=["joined", "joined"]
+PROBE M1 m1-end log=["joined", "a", "b", "late"]
+✔ Test "PROBE M1 lanes: another session's join completes while a drain is held" passed after 0.041 seconds.
+✔ Test "PROBE M1 m1-end: a frame while the drain holds its last popped frame queues behind it" passed after 0.041 seconds.
+✔ Test run with 19 tests in 2 suites passed after 1.112 seconds.
