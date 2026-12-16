@@ -12,7 +12,6 @@ extension TransportAdapter: TurnActor {
         switch effect {
         case let .actionSubmit(id, context): await submitActionWork(id, context)
         case let .actionAwait(id, context, sequence): await awaitActionWork(id, context, sequence)
-        case .actionProfile(let start): await profileAction(start)
         case .landFailureSubmit(let failure): await wakeAfterActionFailure(failure)
         case .flow(let seam, let call): .result(seam, await flowRun(seam, call, behavior: flowBehavior))
         // The debug freeze's requests (#1312 M4): reads and keeper calls only; each result is a
@@ -30,11 +29,6 @@ extension TransportAdapter: TurnActor {
         case let .inboundDispatch(drain, sessionID, frame):
             await inboundDispatchWork(drain: drain, sessionID: sessionID, frame: frame)
         }
-    }
-
-    private func profileAction(_ start: ContinuousClock.Instant) async -> AdapterMachine.Input? {
-        await recordProfiling(startTime: start, operation: .handle)
-        return nil
     }
 
     private func wakeAfterActionFailure(_ failure: LandFailure) async -> AdapterMachine.Input? {

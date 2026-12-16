@@ -7680,6 +7680,8 @@ package actor TransportAdapter: TransportDelegate {
         switch outcome {
         case .success(let response):
             profilerCounters?.incrementActions()
+            // Measure handling through the decision, before encoding and queueing the reply.
+            if profiler != nil { recordProfiling(startTime: context.start, operation: .handle) }
             failure = sendActionResponse(
                 requestID: context.requestID, actionType: context.envelope.typeIdentifier,
                 response: response, playerID: context.playerID, sessionID: context.sessionID

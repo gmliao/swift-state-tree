@@ -130,7 +130,6 @@ package struct AdapterMachine: FlowHost {
         case inboundDispatch(drain: UInt64, SessionID, Data)
         case actionSubmit(UInt64, ActionContext)
         case actionAwait(UInt64, ActionContext, Int64)
-        case actionProfile(ContinuousClock.Instant)
         case landFailureSubmit(LandFailure)
     }
 

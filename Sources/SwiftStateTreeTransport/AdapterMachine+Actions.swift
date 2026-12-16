@@ -85,7 +85,6 @@ extension AdapterMachine {
         // Encoding itself can close the land's output gate. Fence it as well as the send.
         if let instance = actions[id], !instance.connectionEnded, turn.isLive(.action(id)) {
             turn.emit(.actionAnswer(context, outcome), for: .action(id))
-            if case .success = outcome { turn.run(.actionProfile(context.start)) }
         }
         retireAction(id, &turn)
     }
