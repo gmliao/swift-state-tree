@@ -7722,7 +7722,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Retired workers still reporting late completions no longer count.
     func actionResponseTaskCountForTesting() -> Int {
-        lagRead("actionResponseTaskCount") { $0.actions.values.count(where: { $0.awaiting }) } ?? 0
+        lagRead("actionResponseTaskCount") { $0.actions.values.count(where: { $0.awaiting }) } ?? 0 // unordered: count-contains
     }
 
     /// Called synchronously from flush after the connection check. Encoding failure closes
