@@ -1,0 +1,14 @@
+# commit 26fe6131ddf22775086a5890d9c3656852c971d5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P6-frozen-use: compiles (SIL)
+P6-plain-use: P6-plain-use.swift:3:22: error: cannot partially consume 's' of non-frozen type 'PlainStep' imported from 'Lib'
+generic-W1: P6-generic-W1.swift:3:25: error: copy of noncopyable typed value. This is a compiler bug. Please file a bug with a small example of the bug
+generic-W2: P6-generic-W2.swift:3:22: error: copy of noncopyable typed value. This is a compiler bug. Please file a bug with a small example of the bug
+generic-W4: compiles (SIL)
+generic-W5: compiles (SIL)
+params-X1: compiles (SIL)
+params-X2: compiles (SIL)
+params-X3: compiles (SIL)
+escape-a-captured-var: P6-escape-a-captured-var.swift:7:9: error: mutation of captured var 'saved' in concurrently-executing code [#SendableClosureCaptures]
+escape-b-captured-box: compiles (SIL)
+escape-c-model: P6-escape-c-model.swift:3:20: error: stored property 'saved' of 'Copyable'-conforming struct 'Model' has non-Copyable type 'Token?'
+escape-d-frame: P6-escape-d-frame.swift:3:20: error: stored property 'saved' of 'Copyable'-conforming struct 'Frame' has non-Copyable type 'Token?'

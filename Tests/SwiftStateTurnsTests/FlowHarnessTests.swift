@@ -143,6 +143,7 @@ private func text(_ outcome: FlowHarness.LinkOutcome<FlowProbeMachine>) -> Strin
     case .request(let ask, let deadline): "request \((ask as! ProbeRequest).gate) \((ask as! ProbeRequest).value) \(deadline.map { "\($0)" } ?? "no deadline")"
     case .after(let delay): "after \(delay)"
     case .mismatch(let error): "mismatch \(error)"
+    case .stepped(let round): "stepped \(round.then) answer \(round.answer.map { "\($0)" } ?? "none")"
     }
 }
 
