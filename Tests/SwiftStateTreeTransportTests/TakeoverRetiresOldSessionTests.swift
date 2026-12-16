@@ -323,9 +323,14 @@ private func routedJoinOnRetireTickLand(
 /// step it, made before the join begins; nil on a tickless land. The join is named by its
 /// session (#1154 D3): the keeper marks it through the harness seams when it takes it and when
 /// it fixes its reply, so the stepper waits for that join, not for a count of every join.
-private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, session: SessionID) -> SessionJoinStepper<State>? {
+/// It settles the whole fixture (#1626 b): a row's hold on the join answer's work must park
+/// (`AdapterTestPort.parked(on:)`), or the settle reports it busy.
+private func joinTickStepper<State: StateNodeProtocol>(
+    _ keeper: LandKeeper<State>, adapter: TransportAdapter, webSocket: WebSocketTransport?, session: SessionID
+) -> SessionJoinStepper<State>? {
     guard keeper.testPort.isTickLand else { return nil }
-    let stepper = SessionJoinStepper(keeper: keeper, session: session)
+    let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: webSocket))
+    let stepper = SessionJoinStepper(keeper: keeper, fixture: fixture, session: session)
     keeper.testPort.attach(KeeperHarnessSeams(
         joinTaken: { [taken = stepper.taken] in if $0 == session { taken.open() } },
         joinReplied: { [replied = stepper.replied] in if $0 == session { replied.open() } }))
@@ -335,18 +340,20 @@ private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<Stat
 /// Steps a keeper's ticks at settled points until the keeper replied to one session's join.
 private struct SessionJoinStepper<State: StateNodeProtocol>: Sendable {
     let keeper: LandKeeper<State>
+    let fixture: FixtureSettle<State>
     let session: SessionID
     let taken = HarnessGate()
     let replied = HarnessGate()
 
-    /// Waits for the join to reach the keeper, then settles and steps a tick until the keeper
-    /// replied to it, at most `maxTicks`.
+    /// Waits for the join to reach the keeper, then settles the fixture and steps a tick until
+    /// the keeper replied to it, at most `maxTicks`. The fixture's settle, not the keeper's
+    /// alone: the join's progress also waits on the adapter's core and the writer (#1626 S1).
     func step(maxTicks: Int = 8) async throws {
         let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) }
         guard await taken.wait(giveUp: giveUp) else { throw HarnessFailure("\(session)'s join never reached the keeper") }
         for _ in 0 ... maxTicks {
-            let outcome = await keeper.testPort.settle(within: testHangBound)
-            guard outcome == .settled else { throw HarnessFailure("the land answered \(outcome) instead of settling") }
+            let outcome = await fixture.settle()
+            guard outcome.isSettled else { throw HarnessFailure("the fixture answered \(outcome) instead of settling") }
             if replied.isOpen { return }
             await keeper.stepTickOnce() // keeper-entry: allow the session-marked stepper (#1154 D3)
         }
@@ -524,16 +531,21 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
         try #require(await keeper.playerCount() == 1, "control: only p3 has an entry while the takeover waits")
 
+        // Each tick below is stepped once the fixture settles, not the keeper alone: the
+        // takeover's join comes back to the keeper only after the kick's close went through the
+        // writer (#1626 b).
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         // Another player's join: its handler returns once the session is admitted.
         await transport.handleConnection(sessionID: other, connection: RetireConnection("other", log), authInfo: AuthenticatedInfo(playerID: "p2"))
-        let otherStepper = joinTickStepper(keeper, session: other)
+        let otherStepper = joinTickStepper(keeper, adapter: adapter, webSocket: transport, session: other)
         let otherJoin = Task { await transport.handleIncomingMessage(sessionID: other, data: queueJoin("join-other", playerID: "p2")) }
         let joinWaitsForTick = keeper.testPort.isTickLand
         if let otherStepper {
             // The adapter's lane let p2's join through to the keeper while the takeover waits
             // (its intake mark, #1154 D3); the keeper holds it for the land's next tick, as any join.
             #expect(await otherStepper.taken.wait(giveUp: { try? await safeTaskSleep(for: testHangBound) }), "p2's join waited behind the parked takeover")
-            #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
         } else {
             #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
             #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
@@ -559,9 +571,13 @@ extension TakeoverRetiresOldSessionTests {
             #expect(await keeper.entrySession(for: PlayerID("p1")) == nil, "the takeover committed at p2's tick")
             #expect(!log.events.contains("new join ok"), "the takeover was answered before p2's commit: \(log.events)")
             // That tick applied the kick's leave; the takeover commits at the next one.
+            let beforeLeaveTick = await fixture.settle()
+            #expect(beforeLeaveTick.isSettled, "the fixture never settled: \(beforeLeaveTick)")
             await keeper.stepTickOnce()
         }
         await takeover.value
+        let beforeCommitTick = await fixture.settle()
+        #expect(beforeCommitTick.isSettled, "the fixture never settled: \(beforeCommitTick)")
         await keeper.stepTickOnce()
         #expect(await log.waitFor("new join ok"), "\(log.events)")
         #expect(await log.waitFor("other join ok"), "\(log.events)")
@@ -966,8 +982,9 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): only a held flip keeps the in-step-registered join
         // admitted and unflipped when the close comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
-        let stepper = joinTickStepper(keeper, session: id)
+        // Parked: the answer stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await AdapterTestPort(adapter: adapter).parked(on: gate) })
+        let stepper = joinTickStepper(keeper, adapter: adapter, webSocket: transport, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation,
@@ -1018,8 +1035,9 @@ extension TakeoverRetiresOldSessionTests {
         defer { returned.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
         let generation = try #require(await transport.connectionGeneration(for: id))
-        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
-        let stepper = joinTickStepper(keeper, session: id)
+        // Parked: the answer stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await AdapterTestPort(adapter: adapter).parked(on: returned) })
+        let stepper = joinTickStepper(keeper, adapter: adapter, webSocket: transport, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation,
@@ -1045,8 +1063,9 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it unflipped while the end's bind runs; the teardown then comes first.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
-        let stepper = joinTickStepper(keeper, session: id)
+        // Parked: the answer stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await AdapterTestPort(adapter: adapter).parked(on: gate) })
+        let stepper = joinTickStepper(keeper, adapter: adapter, webSocket: transport, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -1122,10 +1141,11 @@ extension TakeoverRetiresOldSessionTests {
         // The teardown ends the admission's ticket before the join's end registers it (the
         // admission then throws the flip waiter's failure), or during the registration's
         // transport call (the admission returns, and the flip's waiter answers).
-        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await registration.arrive() })
+        // Parked: the answer stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await AdapterTestPort(adapter: adapter).parked(on: registration) })
         // The answer is held after the router read the connection it is for, before the send.
         await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
-        let stepper = joinTickStepper(container.keeper, session: id)
+        let stepper = joinTickStepper(container.keeper, adapter: adapter, webSocket: transport, session: id)
         let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("land-closed-request")) }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
         try await stepper?.step()
@@ -1262,7 +1282,8 @@ extension TakeoverRetiresOldSessionTests {
                 }
             }, initialState: RouterTestState(), autoStartLoops: false
         )
-        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "abandon")
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "abandon")
         await keeper.setTransport(adapter)
         await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
@@ -1285,7 +1306,7 @@ extension TakeoverRetiresOldSessionTests {
         let intake = TestGate()
         defer { intake.open() }
         await keeper.installHolds { point in if point == .join { await intake.arrive() } }
-        let stepper = joinTickStepper(keeper, session: id)
+        let stepper = joinTickStepper(keeper, adapter: adapter, webSocket: transport, session: id)
         let rejoin = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p", isVerified: true),
             clientID: client, sessionID: id, authInfo: nil,
