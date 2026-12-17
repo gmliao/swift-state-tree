@@ -3,7 +3,7 @@ import SwiftStateTurns
 // #1637 PR 1b: a signal flow shares every builder with a plain one; its step has `onSignal`,
 // its `end()` keeps the signal type, and a pre-commit step of a plain flow still parks the caller.
 enum SnippetSignal: FlowValue { case mark, cancel; static func _plainDataCheck() {} }
-func signalCompiles<M: FlowHost>(_: M.Type, key: M.BarrierKey) {
+func signalCompiles<M: FlowHost>(_: M.Type, key: M.BarrierKey, at: TurnInstant) {
     let signalled: TypedSignalFlow<M, FlowCaller, Int, SnippetSignal> = M.signalFlow("s", call: Int.self, signal: SnippetSignal.self, group: { "g\($0)" })
         .step("s", yields: Int.self) { _, _, _, wake, answer in
             switch consume wake {
@@ -33,4 +33,13 @@ func signalCompiles<M: FlowHost>(_: M.Type, key: M.BarrierKey) {
         .onFailure { _, _, error in .failed(error) }
         .end()
     _ = (signalled, plain)
+    // The gates' controls (the Codex track's should on #1663): a pre-commit gate parks the
+    // caller with a timeout and until an instant, in a signal flow and in a plain one, so the
+    // post-commit gate's refusal is its wait policy, not a missing `wait`.
+    let signalGate = M.signalFlow("g", call: Int.self, signal: SnippetSignal.self)
+    _ = signalGate.gate("timeout", yields: Int.self, maxRuns: 2) { _, _, _, _ in .wait(key, timeout: .seconds(1)) }
+    _ = signalGate.gate("until", yields: Int.self, maxRuns: 2) { _, _, _, _ in .wait(key, until: at) }
+    let plainGate = M.flow("g", call: Int.self)
+    _ = plainGate.gate("timeout", yields: Int.self, maxRuns: 2) { _, _, _, _ in .wait(key, timeout: .seconds(1)) }
+    _ = plainGate.gate("until", yields: Int.self, maxRuns: 2) { _, _, _, _ in .wait(key, until: at) }
 }

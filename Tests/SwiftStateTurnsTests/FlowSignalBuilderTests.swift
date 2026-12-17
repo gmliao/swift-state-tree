@@ -4,7 +4,8 @@ import Testing
 
 // #1637 PR 1b-1 (plan `Notes/plans/2026-12-16-flow-engine-loops-and-signals.md` §3.2.1, §3.2):
 // the typed spelling of a signal flow. `signalFlow(...)` writes the definition's signal settings,
-// `FlowSet.add` refuses a bound below 1 and a `mustArrive` layout that would queue a signal, and
+// `buildRefusal` names a bound below 1 and a `mustArrive` layout that would queue a signal (the
+// predicate: `FlowSet.add(TypedSignalFlow)`, PR 1b-2, enforces it, with its own test), and
 // a signal step routes a signal to `onSignal` and every other wake to its body. The engine
 // delivers no signal before PR 1b-2, so the routing rows call the erased link directly.
 
@@ -53,6 +54,23 @@ private func runErased(_ definition: FlowDefinition<FlowProbeMachine>, link: Int
     return model.log
 }
 
+/// A resolving signal step (`resolves:`, `run:`) that notes which body ran and what the typed
+/// wake carried.
+private func notingResolving<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>, FlowSignals<MatchSignal>>)
+    -> Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCallerWaits<FlowProbeMachine>, FlowSignals<MatchSignal>> {
+    flow.step("r", resolves: Int.self, yields: Int.self, failures: true, run: { (ask: Int, _) in ask }) { model, _, _, wake, _ in
+        switch consume wake {
+        case .result(let value, _): model.log.append("body result \(value)")
+        case .failure(let error): model.log.append("body failure \(error)")
+        default: model.log.append("body other")
+        }
+        return .keep()
+    } onSignal: { model, _, _, signal, _ in
+        model.log.append("onSignal \(signal)")
+        return .keep()
+    }
+}
+
 @Suite("#1637 PR 1b-1: a signal flow's typed spelling", .timeLimit(.minutes(2)))
 struct FlowSignalBuilderTests {
     @Test("signalFlow writes the signal type, the group, the bound and mustArrive; a plain flow takes no signals")
@@ -82,13 +100,13 @@ struct FlowSignalBuilderTests {
         #expect(plain.buildRefusal == nil)
     }
 
-    @Test("T1: a signal bound below 1 is refused at the build", arguments: [0, -1])
+    @Test("T1, the predicate: buildRefusal names a signal bound below 1", arguments: [0, -1])
     func boundBelowOne(_ bound: Int) {
         let definition = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, bound: bound)))
         #expect(definition.buildRefusal == "Match: its signal bound is \(bound): an instance may queue at least 1 signal")
     }
 
-    @Test("T2: mustArrive needs a first step link and no other link before the last step link")
+    @Test("T2, the predicate: buildRefusal names a mustArrive layout without a first step link, or with a link before the last step link")
     func mustArriveLayout() {
         let gateFirst = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true)
             .wait("park", key: { _, _ in "k" })))
@@ -103,7 +121,7 @@ struct FlowSignalBuilderTests {
         #expect(stepsThenApply.buildRefusal == nil)
     }
 
-    @Test("a hand-built definition that must have every signal arrive, but takes none, is refused")
+    @Test("the predicate: buildRefusal names a hand-built definition that must have every signal arrive but takes none")
     func mustArriveWithoutSignals() {
         let definition = FlowDefinition<FlowProbeMachine>(
             name: "Hand", links: [], onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
@@ -119,5 +137,13 @@ struct FlowSignalBuilderTests {
         #expect(runErased(definition, link: 0, .signal(MatchSignal.mark), token: false) == ["onSignal mark token false"])
         #expect(runErased(definition, link: 0, .first(payload: .empty), token: true) == ["body first"])
         #expect(runErased(definition, link: 0, .timer, token: false) == ["body timer"])
+    }
+
+    @Test("the resolving step routes a signal to onSignal, and a result or a failure to its body, typed")
+    func routingResolving() {
+        let definition = ended(notingResolving(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self)))
+        #expect(runErased(definition, link: 0, .signal(MatchSignal.mark), token: false) == ["onSignal mark"])
+        #expect(runErased(definition, link: 0, .result(5, payload: .empty), token: false) == ["body result 5"])
+        #expect(runErased(definition, link: 0, .failure(ProbeRefusal.refused(3)), token: false) == ["body failure \(ProbeRefusal.refused(3))"])
     }
 }
