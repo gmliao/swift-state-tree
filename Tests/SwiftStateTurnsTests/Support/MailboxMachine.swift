@@ -115,6 +115,7 @@ struct MailboxMachine {
     enum Query: Sendable {
         case ask(String)
         case nestedHook
+        case emitNote(String)
         /// Logs "answer `label` took" and the labels of `Turn.takeMail()`.
         case take(String)
     }
@@ -212,6 +213,9 @@ struct MailboxMachine {
         switch query {
         case .nestedHook:
             StepHooks.duringStep?()
+            return true
+        case .emitNote(let label):
+            turn.emit(.note(label), for: 0)
             return true
         case .ask(let label):
             log.append("answer \(label)")

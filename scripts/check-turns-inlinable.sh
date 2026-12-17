@@ -311,6 +311,37 @@ if [ -n "$adapter_missing" ]; then
   exit 1
 fi
 echo "check-turns-inlinable: adapter: the step path is specialized on TransportAdapter/AdapterMachine"
+# A specialized send path can coexist with a generic query entry that calls the generic
+# stepAnswer and runSegment. Check the two cross-module entries on their own actors (#1671).
+keeper_query_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.LiveLandTurns' \
+  '(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(')" || exit 1
+# checkedQuery can fold into lagQuery and its callers. Require the concrete answer
+# path and reject direct calls (including tail calls) to the generic wrapper.
+adapter_query_missing="$(missing_in "$keeper_binary" 'SwiftStateTreeTransport\.AdapterMachine' \
+  'SwiftStateTurns.TurnCore.stepAnswer(')" || exit 1
+query_branches() {
+  if [ "$(uname -s)" = Darwin ]; then
+    otool -tvV "$1"
+  else
+    objdump -d "$1"
+  fi | awk '/[[:space:]](b|bl|callq?|jmpq?)[[:space:]]/ && /checkedQuery|receiveAndQuery/ && !/\+0x/' | swift demangle --compact
+}
+branches="$(query_branches "$keeper_binary")" || exit 1
+if grep -E '(^|[[:space:]<])[(]extension in SwiftStateTurns[)]:SwiftStateTurns.TurnActor[.](checkedQuery|receiveAndQuery)[(]' \
+    <<<"$branches" | grep -v 'generic specialization' > /dev/null; then
+  echo "check-turns-inlinable: FAILED: direct branch to a generic query entry"
+  exit 1
+fi
+if [ -n "$keeper_query_missing$adapter_query_missing" ]; then
+  if [ -n "$keeper_query_missing" ]; then
+    echo "check-turns-inlinable: FAILED: no specialization on LiveLandTurns for $keeper_query_missing"
+  fi
+  if [ -n "$adapter_query_missing" ]; then
+    echo "check-turns-inlinable: FAILED: no specialization on AdapterMachine for $adapter_query_missing"
+  fi
+  exit 1
+fi
+echo "check-turns-inlinable: query entries specialized on LiveLandTurns and TransportAdapter"
 keeper_fatal_binary="$(build_bench "$root" "$scratch/keeper-step-fatal" KeeperStepBench -Xswiftc -assert-config -Xswiftc Debug)"
 for kind in plain resolved; do
   if ! keeper_out="$("$keeper_fatal_binary" "$kind" 2000 2>&1)"; then

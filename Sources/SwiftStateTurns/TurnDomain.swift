@@ -63,6 +63,7 @@ final class DomainDelivery: @unchecked Sendable {
     @usableFromInline var queue = FIFO<() -> Void>()
     var waiters: [CheckedContinuation<Void, Never>] = []
     #if DEBUG
+    var appendCount = 0
     var hold: (@Sendable () async -> Void)?
     var held: (() -> Void)?
     #endif
@@ -77,6 +78,9 @@ final class DomainDelivery: @unchecked Sendable {
     }
 
     @usableFromInline func append(at position: Int? = nil, _ batch: @escaping () -> Void) {
+        #if DEBUG
+        appendCount += 1
+        #endif
         generation &+= 1
         if let position, position < queue.items.count {
             // Only nested products can have arrived since the root pushed.

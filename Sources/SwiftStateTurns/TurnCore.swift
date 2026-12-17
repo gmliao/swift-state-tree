@@ -176,7 +176,7 @@ public final class TurnCore<M: TurnMachine> {
     /// steps, inside a `read`, and in `flush`. An adopter's synchronous entry reads it on the
     /// shared executor to refuse a call made from inside a step before it reaches the core,
     /// whose own stop for that call ends the process (#700 K2, plan draft 7 §4.2).
-    package var isStepping: Bool { borrows < 0 }
+    @inlinable package var isStepping: Bool { borrows < 0 }
     /// Whether the driver's segment is running now: the steps it takes after an entry's own
     /// (due follow-ups, queued sends, released inputs, abandonments) and their products, `flush`
     /// included, or an entry's mailbox take (mail). False between entries, inside a `read` made

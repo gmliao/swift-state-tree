@@ -395,3 +395,37 @@ extension NestedEntryTests {
         #expect(f.trace == prefix + ["A", "resume A", "B", "resume B"])
     }
 }
+
+#if DEBUG
+private extension NestedSibling {
+    func probeAppends(_ dirty: Bool) -> Int {
+        let query: MailboxMachine.Query = dirty ? .emitNote("output") : .ask("clean")
+        let before = domain.delivery.appendCount
+        for _ in 0..<64 {
+            let answer = receiveAndQuery(query, in: domain)
+            #expect(answer == true)
+        }
+        return domain.delivery.appendCount - before
+    }
+}
+
+extension NestedEntryTests {
+    @Test("Only nested dirty answers append a delivery batch", arguments: [false, true])
+    func rootAndNestedAppends(dirty: Bool) async {
+        let d = TurnDomain(), f = Fixture()
+        let a = NestedSibling(d, f), b = NestedSibling(d, f)
+        await b.send(.control([.start(0)]))
+        let root = await b.probeAppends(dirty)
+        #expect(root == 0)
+        #expect(f.trace.count == (dirty ? 64 : 0))
+        await a.outer({
+            b.enter { actor in
+                let nested = actor.probeAppends(dirty)
+                #expect(nested == (dirty ? 64 : 0))
+            }
+        }, clean: true)
+        await d.waitForDelivery()
+        #expect(f.trace.count == (dirty ? 128 : 0))
+    }
+}
+#endif

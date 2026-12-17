@@ -128,7 +128,7 @@ extension TurnActor {
 
     /// Crossing into an attached core is checked before touching its mail or ordinal.
     /// The caller maps refusal to its own result rather than fabricating an M.Answer.
-    package func acceptsEntry(in domain: TurnDomain, diagnoseOnly: Bool = false) -> Bool {
+    @inlinable package func acceptsEntry(in domain: TurnDomain, diagnoseOnly: Bool = false) -> Bool {
         guard let binding = core.binding, binding.domain === domain else {
             if !diagnoseOnly { assertionFailure("Unbound or foreign turn domain") }
             return false
@@ -150,13 +150,13 @@ extension TurnActor {
     /// A recorded mailbox cannot express a nested entry in the current format.
     package var recordingInvalid: Bool { core.binding?.recordingInvalid == true }
 
-    package func checkedQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+    @inlinable package func checkedQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
         guard acceptsEntry(in: domain) else { return nil }
         return query(request)
     }
 
     /// The mailbox fence is explicit. Its effects still observe domain delivery order.
-    package func receiveAndQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+    @inlinable package func receiveAndQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
         guard acceptsEntry(in: domain), !core.isStepping else { return nil }
         // A same-core callback between steps shares the existing receive span.
         // A sibling cannot open a second span on this already active segment.
@@ -175,7 +175,7 @@ extension TurnActor {
 
     /// Keep host cleanup behind the effects of an explicit receive, including
     /// when an earlier drain has handed its tail to a continuation.
-    package func afterDelivery(_ body: @escaping (isolated Self) -> Void) {
+    @inlinable package func afterDelivery(_ body: @escaping (isolated Self) -> Void) {
         if let binding = core.binding, binding.defersDelivery {
             binding.delivery.append { body(self) }
         } else { body(self) }
