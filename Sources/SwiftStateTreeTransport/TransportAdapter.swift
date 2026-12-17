@@ -23,6 +23,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// it returned (#546 B3-3d 1c, r29f): the join admitted (or refused), its outcome not yet
     /// published to the attempt.
     case keeperJoinOutcomeBeforeReturn
+    /// `admitJoin`'s completion at its resume with the keeper's outcome, before anything else
+    /// runs (#1666): the answer in transit from the keeper to the adapter, which a fixture's
+    /// settle must count as busy.
+    case keeperJoinOutcomeResumed
     /// The owed command with its answer in hand, before its credited post (#546 B3-3d 1c-2c,
     /// §R16.4.7). The answer's decision runs after the post.
     case joinAnswerStep
@@ -3216,6 +3220,7 @@ package actor TransportAdapter: TransportDelegate {
                 if failure == .thrown { thrown = error }
                 ended = .failed(failure)
             }
+            await self.holds.at(.keeperJoinOutcomeResumed)
             // The outcome is back: from here to the post, the answer is work outside both cores.
             self.joinAnswerPostOwed += 1
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)

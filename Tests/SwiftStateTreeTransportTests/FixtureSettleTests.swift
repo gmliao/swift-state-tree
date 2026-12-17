@@ -91,6 +91,26 @@ struct FixtureSettleTests {
         #expect(!AdapterMachine.isLiveAtRest(.action(1)), "an action in flight (#1632) is work a settle waits for")
     }
 
+    /// #1666: the keeper fixed the join's reply in its step, and the adapter's command has
+    /// resumed with it but hasn't posted it: the answer is in transit between the two cores. The
+    /// fixture isn't at rest there; a hold that doesn't park keeps it busy.
+    @Test("an answer in transit from the keeper to the adapter keeps the fixture busy (#1666)")
+    func anAnswerInTransitIsBusy() async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let window = TestGate()
+        defer { window.open() }
+        await harness.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcomeResumed, arrival: 1) { await window.arrive() }.hook)
+        let call = harness.begin(join: "p1", session: "s1")
+        #expect(await window.waitForArrivals(1), "the answer never reached its resume")
+        let settle = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+        #expect(await settle.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+        window.open()
+        _ = try await harness.reply(of: call)
+        let after = await settle.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+
     @Test("a fixture at rest after a join settles")
     func aFixtureAtRestSettles() async throws {
         let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
