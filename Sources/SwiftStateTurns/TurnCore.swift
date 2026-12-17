@@ -728,6 +728,10 @@ public final class TurnCore<M: TurnMachine> {
         scopeEndsWhileDeferred[key] = scopeEndClock
     }
 
+    // Domain entry and exit can be outlined, leaving a wrapper small enough to disappear
+    // into its callers. Keep one out-of-line step per specialization (#1625) so the release
+    // check can verify the same dispatch boundary as before domain binding.
+    @inline(never)
     @inlinable func step(_ input: M.Input, caller: InputID?, admission: AdmissionStamp? = nil) {
         noteDispatch()
         enterStep(input)
