@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.3 (Review's plan GO on v6.2 @ `a1f7f03a9`, with two text edits: answered entries, row D11; see Rev 6.3 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.4 (PR 3's start as one command `.startJoin` with the loss answered through the model, agreeing with 0b rev 0.2; see Rev 6.4 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -20,7 +20,7 @@ Line references, at `a63677697`:
   - it never enters a core of its domain: `send` is an entry, so no `send` either;
   - it never runs another member's turn.
 - **0b:** the adapter's `Owed` and `runOwed`. Its first command kinds are:
-  1. the mapping writer element, `.registerMapping` (§2, joinStart);
+  1. the mapping writer element, `.registerMapping` (§2, joinStart). In 0b a test-only deciding entry exercises it; PR 3 makes it the last part of `.startJoin`;
   2. **o1, the kick's close.** A takeover kicks the old session with a JOIN_DENIED frame plus a 4017 close, as one writer element.
      - In a nested entry (the kick decided inside the outer keeper step) the hook runs it at the nested entry's end: before the outer keeper step's flip, outside the domain's FIFO. Its order against the replacement session's frames is the property (row K1, §4). It is the one command that relies on running before its step's outputs.
      - The apply decides the close. The command only enqueues what was decided, and the apply does not also owe a second close.
@@ -84,10 +84,15 @@ Line references, at `a63677697`:
   - the start checks (unchanged);
   - the connection ledger, synchronously: `isLiveConnection` (WST:774) for the accepted generation, or for the generation captured below;
   - `isEnded`;
-  - the credit.
-- It owes, in order:
-  1. `.startKeeperJoin(startKey)`: `reserveMail` (TA:3184), the atomic `advance(to: .keeperStarted)` (TA:3192), `keeper.makeJoin` (nonisolated, synchronous, LandKeeper.swift:1642). The keeper's outcome comes back as the credited `.joinAnswered` post with the attempt's identity (TA:1190): the existing pattern, not a flow wait.
-  2. `.registerMapping(session, player, generation)`: **a writer element only.** It is a new `OutboundElement` case (OW:67) that the writer's single consumer task performs in FIFO order (OW:210–219), by calling the atomic `registerSession(_:for:connectionGeneration:)` (WST:704–706). WebSocketTransport is its own actor, so a synchronous command can't call it. The mapping becomes active when the writer reaches the element: after every element enqueued before it, and before every element enqueued after it.
+  - the credit carried from the `prepare` link.
+- **The answer's credit is reserved before the decision**, in a `prepare` link that carries the `MailCredit` as its resolved value. None left: the start is refused `queueFull` before the decision, as today (TA:3184–3187). If the round refuses or settles, the engine drops the value, and an unspent credit gives its slot back (TurnActor:180–190). No host effect runs in the round.
+- It owes ONE command, `.startJoin(startKey, mapping)`, so that the keeper join and the mapping happen both or neither (Review on 0b rev 0.1). Its body, in order:
+  1. **The atomic `advance(to: .keeperStarted)`** (TA:3192, `JoinTimeout.swift:218–225`). It reads the decision of an ender off the actor (a LandRouter ender, or `expire()`); the command itself decides nothing.
+     - **Lost:** the command posts `.joinAnswered(attempt, .staleRefused)` on the SAME answer credit, and does nothing else: no keeper join, no element. The model's `.joinAnswered` step clears the start's record and answers the caller; `staleJoinAttemptsRefused` is counted there (it was counted at TA:3193).
+     - The loss can't be left to the ender's disconnect: several LandRouter enders and `expire()` answer the caller with no adapter input, which would leave a stale started record.
+     - A direct start with no attempt skips this step.
+  2. **Won:** `keeper.makeJoin` (nonisolated, synchronous, LandKeeper.swift:1642; it launches its task and enters no core). The keeper's outcome comes back as the credited `.joinAnswered` post with the attempt's identity (TA:1190): the existing pattern, not a flow wait.
+  3. **The mapping element:** **a writer element only.** It is a new `OutboundElement` case (OW:67) that the writer's single consumer task performs in FIFO order (OW:210–219), by calling the atomic `registerSession(_:for:connectionGeneration:)` (WST:704–706). WebSocketTransport is its own actor, so a synchronous command can't call it. The mapping becomes active when the writer reaches the element: after every element enqueued before it, and before every element enqueued after it.
 - **Who reads the mapping** (P1): no non-test code sends `.player` to the transport.
   - The adapter expands `.player` through its own membership (TA+Outbound:185–195; TA:4508, 4549), and so does the event pipeline's `.player` target (Pipeline/EventSendingPipeline.swift:116 → TA:4549).
   - Transport-level `.player` routing (WST:512–513) serves only external callers of the public `WebSocketTransport.send(_:to:)`, and already starts at the join end's commit today (TA:2898).
@@ -95,10 +100,11 @@ Line references, at `a63677697`:
 - **A direct `performJoin` with no connection generation** (P2, P4) reads one at its deciding round, through a new `Transport` requirement that joins the protocol the way `isLiveConnection` does (Transport.swift:100–108). It is `nonisolated func liveConnection(of sessionID:) -> LiveConnection`, where `LiveConnection` is `.unknown`, `.none` or `.live(generation)`, and the default answers `.unknown`. WebSocketTransport answers from its ledger, under the same lock (WST:255, 774–775). Only WebSocketTransport keeps a ledger (P4): every test transport keeps the default.
   - **`.unknown`** (no ledger): today's direct join. No generation is captured; the mapping element carries `nil`, and maps whatever connection is live when the writer reaches it, as `mapSession` does today with nil (WST:717–719).
   - **`.none`** (the ledger says no live connection): refused at the decision, as today's ended direct start is (TA:3139–3141). No keeper join, no mapping element.
-  - **`.live(g)`:** `g` goes to `.registerMapping`. After a same-ID reconnect, `registerSession`'s compare refuses the new connection, and the old connection's disconnect arrives as its own input. Keeping today's map before the commit would instead map the NEW connection, because a nil generation binds whatever is live at the call.
+  - **`.live(g)`:** `g` goes to the mapping element. After a same-ID reconnect, `registerSession`'s compare refuses the new connection, and the old connection's disconnect arrives as its own input. Keeping today's map before the commit would instead map the NEW connection, because a nil generation binds whatever is live at the call.
   - **Rows:**
     - **J1:** on a ledgerless test transport, a direct join joins and maps, as on main.
     - **J2:** with a ledger that answers `.none`, the join is refused, with no `OnJoin` and no element.
+    - **J9, a lost advance answers through the model:** an ender off the actor ends the attempt between the decision and the command (a hold at the hand-off, then the router's expiry). Then: one `.joinAnswered(.staleRefused)` on the start's credit; the caller is answered once; the start's model record is gone; `staleJoinAttemptsRefused` is 1; no `OnJoin`; no element. Mutant: drop the loss post → the caller hangs and the started record stays (red, caught by the row's bound).
     - **J3:** with `.live(g)` and a same-ID reconnect before the writer reaches the element, the new connection is not mapped, and the old one's disconnect runs.
     - Mutant: treat `.unknown` as `.none` → J1 red.
 - **A mapping that fails after the commit** (`registerSession` writes nothing): nothing join-specific is undone. The connection's removal is the ordinary disconnect input.
@@ -197,7 +203,7 @@ The earlier spec, v5.2, was never committed. These are its rows that (C) keeps, 
 | K2 | 0b | o1's three paths, a duplicate retirement and a generation reuse: exactly one 4017 and one JOIN_DENIED in K1's fixture |
 | K3 | 0b | The membership mark order (`ownEntryLeaves`) under a FIFO retire |
 | K4 | PR 3 | Kick, rebind, the same step's sync, then a drain, cache and slot included, for two kicks in a row |
-| J4 | PR 3 | The join's answer credit: a full queue refuses before any work; a credit reserved and then an off-actor end before the attempt's advance → no keeper join, the credit released, nothing mapped |
+| J4 | PR 3 | The join's answer credit: no credit left refuses before the decision (in the `prepare` link); a round that refuses or settles after the reservation releases the credit. A lost advance is J9 |
 | J5 | PR 3 | The keeper join starts inside the command's synchronous body. Mutant: launch it in a `Task` → a voided join starts (red) |
 | J6 | PR 3 | Two direct joins of one session ID in sequence |
 | J7 | PR 3 | A join outcome for a start that is gone settles everything once |
@@ -218,7 +224,7 @@ A rejoin from another session during a held leave (the earlier spec's (b')) is D
 | 0b | The adapter's `Owed`/`runOwed`: the mapping writer element and o1's close | K1–K3; the mapping element's FIFO row |
 | 1 | The model move (after 0b; ActFreezeLint stays 6) | Both readers read one copy (§1); the epochs stay distinct; `connectionGenerations`, `sessionTickets` and `endedSessions` move together; the outbound stamping reads the model; a release A/B against its pre-move parent (#621) |
 | 2 | flipTimeout (after the engine's apply owes, (b)) | Pin 5; the timer row with #1673; the apply-owes row and its mutant |
-| 3 | joinStart | Pin 4; the mapping element's row; J1–J8, K4 |
+| 3 | joinStart | Pin 4; the mapping element's row; J1–J9, K4 |
 | 4 | disconnect | Pin 2; D1–D11 |
 | 5 | lagSync | Pin 0, the lint deleted; L1 |
 
@@ -230,7 +236,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -263,3 +269,11 @@ Probes: none — rev 6.3 is text and one row: the `connectionEnded` check D11 re
 | D11 | An action whose pending submission arrives between the decision and step 1 is retired there and sends no answer; mutant on Actions:59's `connectionEnded` check |
 | Window | The note on an awaiting action's key staying live until step 1: a wider window, the same behaviour |
 | C8 | Each command's declaration lists its task's awaits in order; 0b's lint for command tasks |
+
+## Rev 6.4 (Review on 0b rev 0.1; PR 3's start)
+
+| Point | Change |
+|---|---|
+| One command | `.startJoin(startKey, mapping)`: advance first; on a win, `makeJoin`, then the mapping element; both or neither, with no engine commit gate |
+| The loss | A lost advance posts `.joinAnswered(attempt, .staleRefused)` on the start's own credit; the model's step clears the record and answers the caller; `staleJoinAttemptsRefused` moves there; row J9 with the drop-the-post mutant |
+| The credit | Reserved in a pre-decision `prepare` link, carried as its value, released by the engine if the round refuses or settles; J4 restated |
