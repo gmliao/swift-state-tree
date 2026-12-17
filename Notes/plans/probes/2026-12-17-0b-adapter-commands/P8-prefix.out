@@ -1,0 +1,5 @@
+# commit 9071d41758bc9d5a52944eb6f14f011dbd214b62 · Python 3.13.18
+Current unbind precedes inbound entry. Split waiter send before testing the interval.
+['accept', 'consume', 'checked entry', 'owe', 'other entry'] second refusals 0
+['accept', 'consume', 'other entry', 'checked entry', 'owe'] second refusals 0
+['accept', 'consume', 'count', 'close and note', 'other entry'] second refusals 1
