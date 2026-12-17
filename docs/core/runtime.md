@@ -436,6 +436,8 @@ In-turn sync can't be turned off. The `IN_TURN_SYNC` environment variable was it
 
 Each adapter sends through one ordered outbound writer. While the writer still holds a sync cycle's frames from an earlier cycle, a new cycle is skipped before it takes its copy: nothing is planned, the dirty flags and queued events stay, and the next cycle diffs against the last state sent, so it carries every change. On a land with periodic sync that is its next periodic cycle; a land without one gets one retry once the writer has drained. Overload thus turns into skipped cycles instead of a growing queue. Event and action-response frames are not held back. A skipped phase is counted as a skip and as a deferred turn; the transport profiler reports both (see [Transport](../transport/README.md#profiling)).
 
+A join that was due to flip in a skipped cycle flips in the next cycle that isn't skipped. Its JoinResponse and firstSync go out with that cycle. On a land with periodic sync, that is a later periodic cycle: each skip delays the reply by up to one sync interval. Example: on a land that syncs every 100 ms, one skipped cycle makes the reply up to 100 ms later. A land without periodic sync flips the join in its retry. Limit: nothing else retries the flip sooner, so a land with a long sync interval (an hourly tick and no shorter sync) can delay such a reply by up to that whole interval.
+
 ### Dirty Tracking
 
 State changes automatically mark dirty:
