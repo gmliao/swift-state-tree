@@ -343,9 +343,9 @@ extension AdapterFlowBehavior {
     /// the begin's step, so both places are taken there), `queued` (the test hold
     /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.
     private static func laneLinks(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
-    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         let laned = sessionLane(flow)
             .validate("membership", yields: MembershipItem.self, acquires: MembershipHolds.land) { model, _ -> FlowVerdict<Bool> in
                 .accept(model.landLane.isFree)
@@ -359,15 +359,15 @@ extension AdapterFlowBehavior {
     /// A join start's lane links (#546 B3-3d D1): `lane`, then `queued` and `wait`, with no
     /// `.membership` place.
     private static func sessionLaneLinks(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
-    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         queuedAndWait(sessionLane(flow), holds: holds)
     }
 
     private static func sessionLane(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>
-    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>> {
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         flow
             .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
                 return .accept(model.sessionLaneIsFree(item.session))
@@ -380,9 +380,9 @@ extension AdapterFlowBehavior {
     /// `queued` (the test hold `.membershipQueued`, after the places are taken and before the
     /// gate) and `wait`, which opens once the item owns its lanes (`ownsLanes`).
     private static func queuedAndWait(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
-    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         flow
             .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
                 await holds.at(.membershipQueued)
