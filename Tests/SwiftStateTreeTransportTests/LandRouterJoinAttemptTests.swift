@@ -142,6 +142,16 @@ private struct AttemptHarness {
     var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
+    /// One settle over this harness's keeper, adapter and transport (#1626 b): both cores, the
+    /// join answer's owed calls, the outbound writer and the send drains. Records an issue and
+    /// returns false when it doesn't settle.
+    @discardableResult
+    func settle(sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        let outcome = await FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport)).settle()
+        #expect(outcome.isSettled, "the fixture never settled: \(outcome)", sourceLocation: sourceLocation)
+        return outcome.isSettled
+    }
+
     static func make(onJoin: @escaping @Sendable () -> Void = {}) async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
@@ -257,8 +267,7 @@ struct LandRouterJoinAttemptTests {
         await h.router.installJoinResponseEncoderForTesting { _ in throw EncodeError.failed }
 
         await h.router.onMessage(try h.joinFrame("throw", player: "p1"), from: session)
-        await h.adapter.waitForOutboundIdleForTesting()
-        await h.transport.flushSessionQueues()
+        await h.settle()
 
         #expect(await connection.waitUntilClosed())
         #expect(await connection.closeCodes == [4016])
@@ -469,7 +478,7 @@ struct LandRouterJoinAttemptTests {
         // directly. The joining record went earlier, at the admitted join's flip.
         #expect(!(await h.adapter.isJoined(sessionID: session)), "the stale attempt's membership outlived the disconnect")
         #expect(!(await h.adapter.isJoining(session)), "the stale attempt's joining record outlived the disconnect")
-        await h.adapter.waitForOutboundIdleForTesting()
+        await h.settle()
         #expect(await connection.joinResponses == 1)
         #expect(!(await h.router.hasHandshakePhase(session)), "nothing re-added it since")
         // #1346 S1: the stale attempt's flip waiter doesn't outlive it (no flip answer will
@@ -565,7 +574,7 @@ struct LandRouterJoinAttemptTests {
         // The first attempt's undo is for its own connection only.
         gate.open()
         await oldJoin.value
-        await h.adapter.waitForOutboundIdleForTesting()
+        await h.settle()
         #expect(await h.adapter.isJoined(sessionID: session), "the stale undo removed the new connection's membership")
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
@@ -599,7 +608,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.isJoined(sessionID: new))
         #expect(await h.players == ["p1"])
         #expect(!(await h.router.hasHandshakePhase(old)))
-        await h.adapter.waitForOutboundIdleForTesting()
+        await h.settle()
         #expect(await oldConnection.joinResponses == 1)
         #expect(await newConnection.joinResponses == 1)
     }
@@ -721,7 +730,7 @@ struct LandRouterJoinAttemptTests {
         await h.transport.handleDisconnection(sessionID: second)
         // The router forwards the disconnect to the adapter in a task of its own; then the leave's turn.
         await h.router.waitForDisconnectForwardsForTesting()
-        try #require(await h.keeper.testPort.settle(within: testHangBound) == .settled, "the keeper didn't settle after the leave")
+        try #require(await h.settle(), "the fixture didn't settle after the leave")
         try #require(await h.keeper.playerCount() == 0, "control: the newer session's leave didn't remove its entry")
 
         intake.open()
@@ -808,7 +817,7 @@ struct LandRouterFlipFailureGenerationTests {
         // wouldn't return.)
         failed.open()
         #expect(await handled.waitForArrivals(1), "the router's failure path for A ended")
-        await h.adapter.waitForOutboundIdleForTesting()
+        await h.settle()
         // No close marker is on the new connection's queue: a frame for it still goes out.
         let dropsBefore = await h.transport.framesDroppedAfterCloseMarker
         await h.transport.sendSessionFrames([SessionFrame(data: Data("hello".utf8), sessionID: a, connectionGeneration: reusedGeneration)])
@@ -892,8 +901,7 @@ struct LandRouterFlipFailureGenerationTests {
         failed.open()
         #expect(await handled.waitForArrivals(1), "the router's failure path for A ended")
         await newerJoin?.value
-        await h.adapter.waitForOutboundIdleForTesting()
-        await h.transport.flushSessionQueues()
+        await h.settle()
         switch stage {
         case .superseded:
             // The adapter sent A's JOIN_DENIED with its 4017, on A's old connection (#1443):
@@ -942,8 +950,7 @@ struct LandRouterFlipFailureGenerationTests {
 
         await connection.releaseSends()
         #expect(await connection.waitUntilClosed())
-        await h.adapter.waitForOutboundIdleForTesting()
-        await h.transport.flushSessionQueues()
+        await h.settle()
         let errorCodes = await connection.errorCodes, closeCodes = await connection.closeCodes
         #expect(errorCodes == [ErrorCode.joinInboundOverflow.rawValue], "\(errorCodes)")
         #expect(closeCodes == [1000], "\(closeCodes)")
