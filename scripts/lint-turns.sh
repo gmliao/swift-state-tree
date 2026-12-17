@@ -83,7 +83,7 @@
 #                Examples/ and Benchmarks/, the trees check-turns-generic-machines.py reads too.
 #   isolated     no `assumeIsolated` outside the boundary files listed below, and no more calls in
 #                a listed file than its count.
-#   unchecked-state  every stored `var` of `TurnCore` (Sources/SwiftStateTurns/TurnCore.swift)
+#   unchecked-state  each stored var of the classes in scripts/turns-unchecked-state.txt
 #                carries `@exclusivity(unchecked)` under exactly
 #                `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED`, on the three lines above it (#621), unless
 #                it is the first member under `#if DEBUG` (a debug-only var, which keeps the checks;
@@ -722,7 +722,7 @@ hint_for() {  # rule, finding line
       HINT_WHY="the keeper's facade only forwards to \`live\`; work done in it runs outside the turn core (#700)."
       HINT_INSTEAD="move the work into the live keeper's turn and forward with \`live.…\` (Sources/SwiftStateTree/Runtime/KeeperOwner.swift)." ;;
     unchecked-state)
-      HINT_WHY="a stored var of TurnCore without @exclusivity(unchecked) pays the runtime exclusivity check on every use in release builds."
+      HINT_WHY="a hot stored var without @exclusivity(unchecked) pays the runtime exclusivity check on every use in release builds."
       HINT_INSTEAD="put \`@exclusivity(unchecked)\` on its own line under \`#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED\` (Notes/solutions/2026-11-19-inlined-class-state-pays-dynamic-exclusivity-checks.md)." ;;
     table-key)
       HINT_WHY="one key type per GenerationTable, so a ticket of one table is a compile error at another's (#1198)."
@@ -835,21 +835,42 @@ table_key() {  # corpus
     }' "$1" "$1"
 }
 
-# unchecked-state, over TurnCore.swift as written (its `#if` lines are what it checks).
+# One class and its defining file per line, shared with the SwiftSyntax reader.
+unchecked_classes="$(cat "$(dirname "$0")/turns-unchecked-state.txt")"
 unchecked_state() {
-  local file=Sources/SwiftStateTurns/TurnCore.swift
-  if [ ! -f "$file" ]; then
-    echo "$file: [unchecked-state] not found: the rule checks TurnCore's stored vars there"
+  local name file extra
+  if [ -z "$unchecked_classes" ]; then
+    echo "turns-unchecked-state.txt: [unchecked-state] empty class list"
     return
   fi
+  while read -r name file extra; do
+    if [ -z "$name" ] || [ -z "$file" ] || [ -n "$extra" ]; then
+      echo "turns-unchecked-state.txt: [unchecked-state] expected class and path"
+      continue
+    fi
+    if [ ! -f "$file" ]; then
+      echo "$file: [unchecked-state] not found: the rule checks $name's stored vars there"
+      continue
+    fi
+    unchecked_class "$name" "$file" || return 1
+  done <<<"$unchecked_classes"
+}
+
+unchecked_class() {
+  local name="$1" file="$2"
   # shellcheck disable=SC2016 # awk program, not shell
-  run_awk unchecked-state awk -v path="$file" '
+  run_awk unchecked-state awk -v path="$file" -v name="$name" '
     function isVar(l) { return l ~ /^    (@?[A-Za-z_]+(\([^)]*\))? )*var [A-Za-z_]+/ }
     function unguarded(n) {
-      print path ":" n ": [unchecked-state] a stored var of TurnCore without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
+      print path ":" n ": [unchecked-state] a stored var of " name " without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
     }
-    /^public final class TurnCore</ { inClass = 1; next }
-    inClass && /^}/ { inClass = 0 }
+    $0 ~ ("^([[:alnum:]_]+[[:space:]]+)*class[[:space:]]+" name "([<:{[:space:]]|$)") {
+      found = inClass = 1; prev = prev2 = pending = ""; guarded = 0; next
+    }
+    inClass && /^}/ {
+      if (pending == "bare") { stored++; if (!pendingGuarded) unguarded(pendingLine) }
+      inClass = 0
+    }
     !inClass { next }
     {
       line = $0
@@ -895,7 +916,10 @@ unchecked_state() {
       }
       prev2 = prev; prev = line
     }
-    END { if (stored == 0) print path ": [unchecked-state] no stored var of TurnCore found: the rule matches nothing" }' "$file"
+    END {
+      if (!found) print path ": [unchecked-state] " name " not found"
+      else if (stored == 0) print path ": [unchecked-state] no stored var of " name " found: the rule matches nothing"
+    }' "$file"
 }
 
 # facade, over the file that declares `enum KeeperOwner` (K2 plan §3): the facade is
@@ -1109,6 +1133,26 @@ domain_wants() {  # expected.txt
   [ "$n" -gt 20 ] || { echo "self-test: only $n findings in $1" >&2; return 1; }
 }
 
+domain_state_fixture() {
+  cat > "$1/Sources/SwiftStateTurns/TurnDomain.swift" <<'EOF'
+final class DomainDelivery: @unchecked Sendable {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    var scheduled = false
+    #if DEBUG
+    var probe = 0
+    #endif
+}
+final class DomainBinding {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    var previous: ObjectIdentifier?
+}
+EOF
+}
+
 self_test() {
   local dir out
   # The other fixtures' tasks (a machine file's, say) are not the ratchet's business.
@@ -1132,6 +1176,7 @@ Sources/App/Facade.swift 2 the facade forwards on its core's executor
     for _ in $(seq "$n"); do echo 'x.assumeIsolated { _ in }'; done > "$dir/$path"
   done <<<"$ISOLATED_BOUNDARIES"
   # Passing fixture. The marked file carries as many markers as ALLOW_MARKERS lists.
+  domain_state_fixture "$dir"
   cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
 public final class TurnCore<M: TurnMachine> {
     /// A doc line above the condition.
@@ -1534,6 +1579,11 @@ let z = 0 // lint-allow: turns-isolated: unlisted file, but a reason
 let w = 0 // lint-allow: turns-isolated: the first reason // lint-allow: turns-plain-data: a hidden second
 EOF
   echo 'y.assumeIsolated { _ in }' > "$dir/Sources/App/Calls.swift"
+  # A missing guard and a new stored member in the second class must both be reported.
+  local domain_file="$dir/Sources/SwiftStateTurns/TurnDomain.swift"
+  awk '/@exclusivity/ && !removed { removed = 1; next } { print } /var previous:/ { print "    var added = 0" }' \
+    "$domain_file" > "$dir/mutant"
+  mv "$dir/mutant" "$domain_file"
   cp "$dir/Sources/SwiftStateTurns/TurnCore.swift" "$dir/GoodTurnCore.swift"
   cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
 public final class TurnCore<M: TurnMachine> {
@@ -1647,6 +1697,8 @@ BadFacade.swift:17: [facade] a public or package entry of the facade is one forw
 BadFacade.swift:25: [facade] the facade has no stored var besides owner
 BadFacade.swift:26: [facade] a public or package entry of the facade is one forwarding expression
 BadFacade.swift:26: [facade] assumeIsolated in the facade file is live.assumeIsolated only
+TurnDomain.swift:4: [unchecked-state] a stored var of DomainDelivery
+TurnDomain.swift:14: [unchecked-state] a stored var of DomainBinding
 TurnCore.swift:2: [unchecked-state] a stored var
 TurnCore.swift:3: [unchecked-state] @exclusivity(unchecked) outside
 TurnCore.swift:4: [unchecked-state] a stored var
@@ -1709,6 +1761,11 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
   remove_fixtures "$domain_fixtures/bad" "$dir"
   mv "$dir/GoodTurnCore.swift" "$dir/Sources/SwiftStateTurns/TurnCore.swift"
+  domain_state_fixture "$dir"
+  sed -i.bak 's/class DomainBinding/class Renamed/' "$dir/Sources/SwiftStateTurns/TurnDomain.swift"
+  out="$(lint "$dir" 2>&1)" && { echo "self-test: missing DomainBinding passed"; return 1; }
+  grep -q -F '[unchecked-state] DomainBinding not found' <<<"$out" || { echo "$out"; return 1; }
+  domain_state_fixture "$dir"
   local first
   first="$(awk 'NF { print $1; exit }' <<<"$ISOLATED_BOUNDARIES")"
   sed -i.bak '1d' "$dir/$first" && rm -f "$dir/$first.bak"
@@ -1741,6 +1798,7 @@ task_spellings_test() {
   # shellcheck disable=SC2064 # expand now: the path is local
   trap "rm -rf '$dir'" RETURN
   mkdir -p "$dir/Sources/App" "$dir/Sources/SwiftStateTurns"
+  domain_state_fixture "$dir"
   cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
 public final class TurnCore<M: TurnMachine> {
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
@@ -1803,6 +1861,7 @@ task_ratchet_test() {
   # shellcheck disable=SC2064 # expand now: the path is local
   trap "rm -rf '$dir'" RETURN
   mkdir -p "$dir/Sources/App" "$dir/Sources/SwiftStateTurns" "$dir/Tests"
+  domain_state_fixture "$dir"
   cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
 public final class TurnCore<M: TurnMachine> {
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

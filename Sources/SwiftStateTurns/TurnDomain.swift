@@ -56,15 +56,37 @@ public actor TurnDomain {
 /// Binding never mutates shared state. Access begins on the checked executor.
 @usableFromInline
 final class DomainDelivery: @unchecked Sendable {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var top: ObjectIdentifier?
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var scheduled = false
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var draining = false
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var generation: UInt64 = 0
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var queue = FIFO<() -> Void>()
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     var waiters: [CheckedContinuation<Void, Never>] = []
     #if DEBUG
     var appendCount = 0
+    #endif
+    #if DEBUG
     var hold: (@Sendable () async -> Void)?
+    #endif
+    #if DEBUG
     var held: (() -> Void)?
     #endif
     let limit: Int
@@ -133,11 +155,23 @@ final class DomainDelivery: @unchecked Sendable {
 final class DomainBinding {
     @usableFromInline let domain: TurnDomain
     @usableFromInline let delivery: DomainDelivery
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var previous: ObjectIdentifier?
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var ownsDrain = false
     /// In a callback or backlog, reserve the root's place ahead of its children.
     /// The ordinary empty-queue path stores no placeholder and allocates nothing.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var rootPosition: Int?
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var recordingInvalid = false
 
     init(_ domain: TurnDomain) {

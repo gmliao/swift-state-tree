@@ -118,13 +118,12 @@ extension LiveLandTurns {
     func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         guard !refusesDuringStep("syncTurnTicket") else { return nil }
         guard let owner = ownerKeeper else { return nil }
-        guard let answer = receiveAndQuery(
-            .syncTurnTicket(attachment: attachment, owner: owner), in: domain
-        ) else { return nil }
-        guard case let .syncTurnTicket(ticket) = answer else {
-            preconditionFailure("LiveLandTurns: .syncTurnTicket answers .syncTurnTicket")
+        // Match the optional directly so extracting the ticket needs no second KeeperAnswer.
+        switch receiveAndQuery(.syncTurnTicket(attachment: attachment, owner: owner), in: domain) {
+        case .syncTurnTicket(let ticket)?: return ticket
+        case nil: return nil
+        default: preconditionFailure("LiveLandTurns: .syncTurnTicket answers .syncTurnTicket")
         }
-        return ticket
     }
 
     /// `LandKeeper.settleTurn(attachment:fence:)`: the `.settle` query. Refused during a step, it

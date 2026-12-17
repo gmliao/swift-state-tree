@@ -4663,9 +4663,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// when refused.
     @discardableResult
     func coreSend(_ entry: String, _ input: AdapterMachine.Input) -> Bool {
-        guard !refusesNestedCoreEntry(entry, .send), acceptsEntry(in: domain) else { return false }
-        send(input)
-        return true
+        guard !refusesNestedCoreEntry(entry, .send) else { return false }
+        return checkedSend(input, in: domain)
     }
 
     /// A lag query on the adapter's core, or nil when `refusesNestedCoreEntry` refused it.

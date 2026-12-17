@@ -46,6 +46,13 @@ extension TurnActor where M.Mail == Never {
     @inlinable public nonisolated var mailbox: TurnMailbox<Never>? { nil }
 }
 
+/// Only the synchronous continuation of acceptsEntry may use a checked entry.
+/// An explicit receive also takes mail when nested under another member.
+@usableFromInline
+enum TurnEntry {
+    case ordinary, checked, explicitReceive
+}
+
 extension TurnActor {
     /// Submits `input`. Steps now when the core is idle; queued when a step or batch runs.
     /// Refused (closed, withdrawn, over the queue limit), it is dropped and counted.
@@ -119,8 +126,12 @@ extension TurnActor {
     /// step: a recorded core's queries replay in the same order. A read that must not count
     /// goes through `read`.
     @inlinable public func query(_ query: M.Query) -> M.Answer {
+        self.query(query, entry: .ordinary)
+    }
+
+    @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
         let core = self.core
-        if !core.inSegment { beginEntry() }
+        if !core.inSegment { beginEntry(entry) }
         let answer = core.stepAnswer(query)
         if !core.inSegment, core.rt.dirty { runSegment() }
         return answer
@@ -152,7 +163,13 @@ extension TurnActor {
 
     @inlinable package func checkedQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
         guard acceptsEntry(in: domain) else { return nil }
-        return query(request)
+        return query(request, entry: .checked)
+    }
+
+    @inlinable package func checkedSend(_ input: M.Input, in domain: TurnDomain) -> Bool {
+        guard acceptsEntry(in: domain) else { return false }
+        submit(input, caller: nil, entry: .checked)
+        return true
     }
 
     /// The mailbox fence is explicit. Its effects still observe domain delivery order.
@@ -167,7 +184,7 @@ extension TurnActor {
             }
             return query(request)
         }
-        beginEntry(explicit: true)
+        beginEntry(.explicitReceive)
         let answer = core.stepAnswer(request)
         if core.rt.dirty { runSegment() }
         return answer
@@ -187,12 +204,14 @@ extension TurnActor {
     /// the mailbox first (`takeMailBeforeStep`), under a fresh mailbox budget, so the entry's own checks
     /// read the state after the mail. Every entry that calls it ends through the segment
     /// epilogue (`if core.rt.dirty { runSegment() }`), its stale returns included.
-    @inlinable func beginEntry(explicit: Bool = false) {
+    @inline(__always)
+    @inlinable func beginEntry(_ entry: TurnEntry = .ordinary) {
         let core = self.core
         core.cachedNow = nil
         if let binding = core.binding {
-            binding.domain.preconditionIsolated()
-            if binding.nested && !explicit { return }
+            // Checked crossings already validated identity and isolation in acceptsEntry.
+            if entry == .ordinary { binding.domain.preconditionIsolated() }
+            if binding.nested && entry != .explicitReceive { return }
         }
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
             #if DEBUG
@@ -455,7 +474,9 @@ extension TurnActor {
 
     /// `readControl`: what `sendAndWait(.cancelsCall)` read from `inputPolicy(for:)` before it
     /// submitted; debug builds check that the policy still says the same after the mailbox.
-    @inlinable func submit(_ input: M.Input, caller: InputID?, readControl: Bool? = nil) {
+    @inlinable func submit(
+        _ input: M.Input, caller: InputID?, readControl: Bool? = nil, entry: TurnEntry = .ordinary
+    ) {
         let core = self.core
         if core.borrows < 0 || core.inSegment {
             core.queued.push((input, caller, core.scopeEndClock))
@@ -464,7 +485,7 @@ extension TurnActor {
             core.rt.dirty = true
             return
         }
-        beginEntry()
+        beginEntry(entry)
         #if DEBUG
         if TurnCore<M>.usesMailbox, let readControl {
             let isControl: Bool
