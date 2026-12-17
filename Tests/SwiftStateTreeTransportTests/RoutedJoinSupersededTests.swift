@@ -2074,11 +2074,15 @@ extension RoutedJoinSupersededAtFlipTests {
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
         let trace = BorrowTrace()
         await adapter.traceBorrows(trace, interceptsMatches: true)
+        let released = Mutex<Int?>(nil)
         if removal {
             let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
             let held = adapter.holdEntryNoticesForTesting()
             try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
-            await adapter.setBeforeAdmissionAdvanceForTesting { _ in held.release() }
+            await adapter.setBeforeAdmissionAdvanceForTesting { _ in
+                let count = held.release()
+                released.withLock { $0 = count }
+            }
         }
         await adapter.trackDetachedClosesForTesting()
         let (newer, _, newerGate) = await h.connect()
@@ -2092,6 +2096,16 @@ extension RoutedJoinSupersededAtFlipTests {
         await adapter.setJoinFlipHeldForTesting(false)
         await adapter.waitForOutboundIdleForTesting()
         #expect(trace.matches.isEmpty, "a retire found the session the supersede was ending: \(trace.matches)")
+        // The held removal was released inside the admission and received on an own take; its
+        // retire ran once and found nothing bound. (Without it, the kick's own removal of the old
+        // entry is retired once the same way.)
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        if removal {
+            #expect(released.withLock { $0 } == 1, "control: the held removal wasn't released inside the admission")
+        }
+        #expect(trace.ownReceipts >= 1, "the removal was never received: \(trace.takes)")
+        #expect(trace.delivered("retireSessionsOfEntry(p1", nested: false) == 1, "\(trace.deliveries)")
+        #expect(trace.delivered("retireSessionsOfEntry", nested: true) == 0, "\(trace.deliveries)")
         let events = await connection.events
         #expect(events == supersededAnswer, "\(events)")
         #expect(await adapter.sessionsRemovedByHost == 0)

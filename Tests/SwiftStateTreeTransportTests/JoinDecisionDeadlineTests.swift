@@ -59,6 +59,29 @@ private struct DecisionDeadlineFixture {
         return false
     }
 
+    /// What the transport sent from `index` on, in order: "joinResponse", "firstSync", "diff",
+    /// "noChange", "event" or "other" (json encoding; one session).
+    func kinds(from index: Int) async -> [String] {
+        let decoder = JSONDecoder()
+        return await transport.sent.dropFirst(index).map { data in
+            if let message = try? decoder.decode(TransportMessage.self, from: data) {
+                switch message.kind {
+                case .joinResponse: return "joinResponse"
+                case .event: return "event"
+                default: return "other"
+                }
+            }
+            if let update = try? decoder.decode(StateUpdate.self, from: data) {
+                switch update {
+                case .noChange: return "noChange"
+                case .firstSync: return "firstSync"
+                case .diff: return "diff"
+                }
+            }
+            return "other"
+        }
+    }
+
     /// The decisions of the keeper's answers the adapter delivered: on its own entries, and inside
     /// another member's borrow.
     var decisions: (own: Int, nested: Int) {
@@ -118,13 +141,16 @@ struct JoinDecisionDeadlineTests {
             f.clock.move(to: start + .seconds(21))
             await f.adapter.setJoinFlipHeldForTesting(false)
             try #require(await f.settle(), "the late flip never settled")
-            #expect(await f.transport.sends == sendsBeforeFlip, "a timed-out join flipped: JoinResponse and firstSync went out")
+            let late = await f.kinds(from: sendsBeforeFlip)
+            #expect(!late.contains("joinResponse") && !late.contains("firstSync"), "a timed-out join got its success pair: \(late)")
         } else {
             f.clock.move(to: start + .seconds(9))
             await f.adapter.setJoinFlipHeldForTesting(false)
             _ = try await join.reply
             #expect(f.trace.flipTimers == [.init(arm: arm, due: due), .init(arm: arm, due: nil)], "the flip didn't cancel the one arm: \(f.trace.flipTimers)")
-            #expect(await f.transport.sends > sendsBeforeFlip, "the flip sent nothing")
+            let pair = await f.kinds(from: sendsBeforeFlip)
+            #expect(Array(pair.prefix(2)) == ["joinResponse", "firstSync"], "the flip's success pair: \(pair)")
+            #expect(pair.filter { $0 == "joinResponse" }.count == 1, "\(pair)")
             f.clock.advance(to: due)
             try #require(await f.settle())
             #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil, "the deadline fired after the flip won")

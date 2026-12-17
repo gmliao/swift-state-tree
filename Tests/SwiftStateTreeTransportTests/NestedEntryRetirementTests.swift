@@ -48,11 +48,8 @@ final class BorrowTrace: Sendable {
     func ends(of session: String) -> [End] { state.withLock { $0.ends.filter { $0.session == session } } }
     /// The server's ends of `session` (a retirement or a supersede: `endServerClosedSession`).
     func serverEnds(of session: String) -> [End] { ends(of: session).filter { $0.cause == "serverClosed" } }
-    /// Whether every other end of `session` found nothing left: the connection's own disconnect
-    /// after the server's close ends its actions again, idempotently.
-    func laterEndsFoundNothing(_ session: String) -> Bool {
-        ends(of: session).filter { $0.cause != "serverClosed" }.allSatisfy { $0.returned == 0 && $0.index.isEmpty && $0.records.isEmpty }
-    }
+    /// The other ends of `session`: the connection's own disconnect after the server's close.
+    func laterEnds(of session: String) -> [End] { ends(of: session).filter { $0.cause != "serverClosed" } }
 
     /// Mail stepped inside another member's borrow: a check that found mail with budget left.
     var nestedReceipts: Int { takes.filter { $0.nested && $0.pending }.count }
@@ -107,7 +104,7 @@ struct NestedEntryRetirementTests {
     /// P5 (H2's kick, the guard gone): p2's removal is appended to the adapter's mailbox with its
     /// wake held, then a takeover of p1 runs the keeper's kick, whose port calls enter the adapter's
     /// core nested. The removal isn't stepped and nothing is retired inside the kick; the adapter's
-    /// next own take receives it, retires p2's session once (4018) and records one clear.
+    /// next own take receives it, retires p2's session once (4018) and records one clear of p2.
     /// Without the removal: nothing is received or retired at all.
     /// Mutants (each restores one receipt, delivery still deferred): M10 entry (`beginEntry`'s
     /// nested return), M10 dirty loop (the segment loop's `receives`).
@@ -130,7 +127,7 @@ struct NestedEntryRetirementTests {
         if removal { #expect(await appended.waitForArrivals(1), "control: the removal wasn't appended") }
         let violations = await f.keeper.reentryViolationsForTesting
         _ = await f.counts()
-        let streamBefore = await f.keeper.syncStreamCounterForTesting()
+        let clearsBefore = try await Self.recordedClears(of: "p2", f)
         // The takeover of p1: its kick's step calls the adapter in step.
         try await f.keeperJoin("p1", client: "c9", session: "s9")
         // Inside the kick: no receipt, no retirement.
@@ -150,13 +147,25 @@ struct NestedEntryRetirementTests {
             #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
             #expect(await f.adapter.sessionsRemovedByHost == 1, "p2's session wasn't retired once")
             #expect(await other.closes == [SessionClose.Code.removedByHost])
-            #expect(await f.keeper.syncStreamCounterForTesting() > streamBefore, "the retire's clear wasn't recorded")
+            let clears = try await Self.recordedClears(of: "p2", f)
+            #expect(clears == clearsBefore + 1, "not exactly one clear of p2 for the retire: \(clearsBefore) → \(clears)")
         } else {
             #expect(trace.delivered("retireSessionsOfEntry(p2", nested: false) == 0)
+            let clears = try await Self.recordedClears(of: "p2", f)
+            #expect(clears == clearsBefore, "a clear of p2 with no removal: \(clearsBefore) → \(clears)")
             #expect(await f.adapter.sessionsRemovedByHost == 0)
             #expect(await other.closes.isEmpty)
         }
     }
+    /// The clear markers recorded for `player` so far (a recording fixture).
+    private static func recordedClears(of player: String, _ f: HostRemovalFixture) async throws -> Int {
+        await f.keeper.waitForRecorderSubmissionsForTesting()
+        let recorder = try #require(await f.keeper.getReevaluationRecorder(), "control: the fixture doesn't record")
+        return ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).filter { entry in
+            if case .marker(let marker) = entry { return marker.kind == .clear && marker.playerID == player } else { return false }
+        }.count
+    }
+
     /// M10 dirty loop and M10 delivery: an output-producing nested entry inside the keeper's
     /// borrow. A join's flip commit runs in the keeper's sync phase, a port call, so its seam
     /// (`afterPlan`) runs inside the keeper's borrow. There a removal is posted (an edge, its wake
@@ -260,6 +269,20 @@ struct NestedEntryRetirementTests {
         return (held, finished)
     }
 
+    /// The request IDs of the action answers in `frames`, and of the errors that name one.
+    private static func answerIDs(_ frames: [Data]) -> (answers: [String], errors: [String]) {
+        var answers: [String] = [], errors: [String] = []
+        for frame in frames {
+            guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame) else { continue }
+            switch message.payload {
+            case .actionResponse(let payload): answers.append(payload.requestID)
+            case .error(let payload): errors.append(payload.details?["requestID"]?.base as? String ?? "?")
+            default: break
+            }
+        }
+        return (answers, errors)
+    }
+
     /// No action answer or error frame reached `connection`.
     private func noAnswer(_ connection: HostRemovalConnection) async -> Bool {
         for frame in await connection.sent {
@@ -297,7 +320,12 @@ struct NestedEntryRetirementTests {
         #expect(await noAnswer(connection), "an answer for x reached the retired session")
         #expect(await f.adapter.actionTablesEmpty())
         #expect(trace.serverEnds(of: "s1").count == 1, "a second retirement: \(trace.ends(of: "s1"))")
-        #expect(trace.laterEndsFoundNothing("s1"), "\(trace.ends(of: "s1"))")
+        // The connection's own disconnect after the close: it ends the actions again and finds
+        // nothing.
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        await f.takeNotices()
+        #expect(trace.laterEnds(of: "s1") == [.init(nested: false, session: "s1", cause: "ownState", returned: 0, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        #expect(trace.serverEnds(of: "s1").count == 1)
     }
 
     /// P12, supersede (`serverEndTakeover`): a takeover's kick ends the old session inside the
@@ -315,7 +343,9 @@ struct NestedEntryRetirementTests {
         let hold = f.adapter.holdEntryNoticesForTesting()
         try await f.keeperJoin("p1", client: "c9", session: "s9")
         #expect(!hold.parked.isEmpty, "control: the kick's removal wasn't held")
-        #expect(trace.ends(of: "s1") == [.init(nested: true, session: "s1", cause: "serverClosed", returned: 1, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        // The kick's end, inside the keeper's borrow. (The transport may already have handled
+        // the old connection's disconnect after its 4017: that later end is checked below.)
+        #expect(trace.serverEnds(of: "s1") == [.init(nested: true, session: "s1", cause: "serverClosed", returned: 1, index: [], records: [])], "\(trace.ends(of: "s1"))")
         hold.release()
         await f.takeNotices()
         held.open()
@@ -326,18 +356,25 @@ struct NestedEntryRetirementTests {
         #expect(await noAnswer(connection), "an answer for x reached the superseded session")
         #expect(await f.adapter.sessionsRemovedByHost == 0)
         #expect(trace.serverEnds(of: "s1").count == 1, "a second end by the server: \(trace.ends(of: "s1"))")
-        #expect(trace.laterEndsFoundNothing("s1"), "\(trace.ends(of: "s1"))")
+        // The old connection's own disconnect after its 4017 (the transport's, or this one if it
+        // hasn't come yet): it ends the actions again and finds nothing, once.
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        await f.takeNotices()
+        #expect(trace.laterEnds(of: "s1") == [.init(nested: false, session: "s1", cause: "ownState", returned: 0, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        #expect(trace.serverEnds(of: "s1").count == 1)
     }
 
     /// P6b (stale action): x awaiting on s1, its answer held across s1's disconnect. Right after
     /// the disconnect's `.actionsEnd`, x is in neither index. With s1's end marker evicted, the
-    /// late answer sends nothing; a fresh action on s2 is answered.
+    /// late answer sends nothing (read at the adapter's outbound input, before the marker's
+    /// filter); a fresh action y on s2 gets its answer and no error.
     @Test("P6b: a disconnect drops a held action from both indexes at once; a fresh action still succeeds")
     func disconnectDropsAHeldAction() async throws {
         let f = try await HostRemovalFixture()
-        _ = try await f.join("p1", session: "s1", client: "c1")
+        let first = try await f.join("p1", session: "s1", client: "c1")
         let other = try await f.join("p2", session: "s2", client: "c2")
         await f.adapter.setEndedSessionCapacityForTesting(1)
+        await f.adapter.recordOutboundInputForTesting()
         let trace = BorrowTrace()
         await f.adapter.traceBorrows(trace)
         let (held, finished) = try await seedHeldAction(f, on: "s1")
@@ -348,7 +385,13 @@ struct NestedEntryRetirementTests {
         #expect(await !f.adapter.endedSessionsContainForRetireTests(SessionID("s1")), "control: s1's end marker wasn't evicted")
         held.open()
         try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 1) })
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.actionTablesEmpty())
+        // The late answer sends nothing: no frame for x reached the adapter's outbound path for s1
+        // (recorded before the end marker's filter, which no longer holds s1), nor s1's connection.
+        let s1Input = Self.answerIDs((await f.adapter.outboundInputForTesting?[SessionID("s1")] ?? []).map(\.data))
+        #expect(s1Input.answers.isEmpty && s1Input.errors.isEmpty, "a frame for x was sent toward s1: \(s1Input)")
+        #expect(await noAnswer(first), "an answer reached s1's connection")
         // A fresh action on s2 is answered.
         let key = HostRemovalActionGates.freshKey()
         let resolver = HostRemovalActionGates.gate(key)
@@ -359,7 +402,8 @@ struct NestedEntryRetirementTests {
         await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "y", action: envelope)), from: SessionID("s2"))
         try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 2) })
         await f.adapter.waitForOutboundIdleForTesting()
-        #expect(await !noAnswer(other), "s2's fresh action wasn't answered")
+        let s2 = Self.answerIDs(await other.sent)
+        #expect(s2.answers == ["y"] && s2.errors.isEmpty, "s2's fresh action wasn't answered successfully: \(s2)")
         #expect(trace.ends(of: "s1").count == 1)
     }
 }
