@@ -277,3 +277,4 @@ The Swift in-process matchmaking module is archived in `Archive/`; matchmaking n
 | 2026-12-17 | [B3-1c 0b — adapter commands for two writer elements](2026-12-17-0b-adapter-commands.md) | open | Rev 0.1 covers the supersede close and mapping FIFO after 0a. |
 | 2026-12-17 | [B3-1c 0b — adapter commands for two writer elements](2026-12-17-0b-adapter-commands.md) | open | Rev 0.2 covers the supersede close, mapping FIFO and one startJoin command with a prepared answer credit. |
 | 2026-12-17 | [B3-1c 0b — adapter commands for two writer elements](2026-12-17-0b-adapter-commands.md) | open | Rev 0.3 covers supersede close, mapping FIFO, answered join entries, the record bound and command task lint. |
+| 2026-12-17 | [B3-1c 0b — adapter commands for two writer elements](2026-12-17-0b-adapter-commands.md) | open | Rev 0.4 names the ledger prepare and the joinStart commit link per spec v6.8 §2. |
