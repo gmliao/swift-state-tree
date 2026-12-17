@@ -161,7 +161,11 @@ extension TurnActor {
         // A same-core callback between steps shares the existing receive span.
         // A sibling cannot open a second span on this already active segment.
         if core.inSegment {
-            return core.binding?.nested == true ? nil : query(request)
+            guard core.binding?.nested != true else {
+                assertionFailure("A nested explicit receive cannot enter a running segment")
+                return nil
+            }
+            return query(request)
         }
         beginEntry(explicit: true)
         let answer = core.stepAnswer(request)

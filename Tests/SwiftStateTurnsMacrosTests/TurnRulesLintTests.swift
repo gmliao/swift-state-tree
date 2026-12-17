@@ -565,21 +565,51 @@ private final class FactsVisitor: SyntaxVisitor {
         expression.as(DeclReferenceExprSyntax.self)?.baseName.text == "Task"
     }
 
+    private func unwrapped(_ expression: ExprSyntax) -> ExprSyntax {
+        var result = expression
+        while let tuple = result.as(TupleExprSyntax.self), tuple.elements.count == 1,
+              let item = tuple.elements.first, item.label == nil, item.trailingComma == nil {
+            result = item.expression
+        }
+        return result
+    }
+
+    /// Match the receiver against the isolated parameter, not every method
+    /// with the same spelling called by the boundary.
+    private func crossesBoundary(_ node: FunctionCallExprSyntax) -> Bool {
+        guard let member = unwrapped(node.calledExpression).as(MemberAccessExprSyntax.self),
+              ["query", "send", "submit"].contains(member.declName.baseName.text),
+              let base = member.base,
+              let receiver = unwrapped(base).as(DeclReferenceExprSyntax.self)?.baseName.text else { return false }
+        var parent = node.parent
+        while let current = parent {
+            parent = current.parent
+            guard let closure = current.as(ClosureExprSyntax.self) else { continue }
+            let name: String
+            switch closure.signature?.parameterClause {
+            case .simpleInput(let names):
+                name = names.first?.name.text ?? "_"
+            case .parameterClause(let clause):
+                guard let first = clause.parameters.first else { continue }
+                name = (first.secondName ?? first.firstName).text
+            case nil:
+                name = "$0"
+            }
+            guard name == receiver else { continue }
+            // A trailing closure is a direct child. A parenthesized argument
+            // sits under its labeled expression and the argument list.
+            let owner = current.parent?.is(LabeledExprSyntax.self) == true
+                ? current.parent?.parent?.parent : current.parent
+            guard let call = owner?.as(FunctionCallExprSyntax.self),
+                  let method = unwrapped(call.calledExpression).as(MemberAccessExprSyntax.self) else { return false }
+            return method.declName.baseName.text == "assumeIsolated"
+        }
+        return false
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         if isTask(node.calledExpression) { facts.taskLines.append(line(node.calledExpression)) }
-        if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
-           ["query", "send", "submit"].contains(member.declName.baseName.text) {
-            var parent = node.parent
-            while let current = parent {
-                if let call = current.as(FunctionCallExprSyntax.self),
-                   let method = call.calledExpression.as(MemberAccessExprSyntax.self),
-                   method.declName.baseName.text == "assumeIsolated" {
-                    facts.rawCrossings.append(line(node))
-                    break
-                }
-                parent = current.parent
-            }
-        }
+        if crossesBoundary(node) { facts.rawCrossings.append(line(node)) }
         return .visitChildren
     }
 
@@ -1166,12 +1196,26 @@ struct TurnRulesLintTests {
     @Test("S1 direct sibling entries must use checked wrappers even in listed boundaries")
     func rawCrossing() {
         let path = "Sources/Probe.swift"
-        for method in ["query", "submit", "send", "checkedQuery", "receiveAndQuery", "coreSend"] {
-            let source = "peer.assumeIsolated { sibling in sibling.\(method)(value) }"
+        let boundary = TurnRulesLint.Listed(path: path, count: 1, reason: "test peer")
+        let cases: [(String, Bool)] = [
+            ("{ sibling in sibling.query(value) }", true),
+            ("{ sibling in (sibling.query)(value) }", true),
+            ("{ sibling in (((sibling).submit))(value) }", true),
+            ("{ ($0.send)(value) }", true),
+            ("({ (peer: isolated Peer) in (peer.send)(value) })", true),
+            ("{ sibling in logger.send(value) }", false),
+            ("{ sibling in sibling.logger.send(value) }", false),
+            ("{ sibling in sibling.checkedQuery(value, in: domain) }", false),
+            ("{ $0.receiveAndQuery(value, in: domain) }", false),
+            ("{ $0.coreSend(label, value) }", false),
+        ]
+        for (body, blocked) in cases {
+            let source = "peer.assumeIsolated \(body)"
             let messages = TurnRulesLint.report([path: TurnRulesLint.facts(in: source)],
-                                               allowMarkers: [], isolatedBoundaries: [])
+                                               allowMarkers: [], isolatedBoundaries: [boundary])
+            #expect(!messages.contains { $0.contains("[isolated]") }, "boundary not counted: \(source)")
             let rejected = messages.contains { $0.contains("[raw-crossing]") }
-            #expect(rejected == ["query", "submit", "send"].contains(method))
+            #expect(rejected == blocked, "\(source): \(messages)")
         }
     }
 

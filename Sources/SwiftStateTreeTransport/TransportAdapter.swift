@@ -2329,6 +2329,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// return drops the mark after a core entry has taken the mailbox (`leaveForJoinAnswer`),
     /// so a delivered notice has consumed it and a lost one leaves none.
     private var ownEntryLeaves: Set<EntryOfPlayer> = []
+    #if DEBUG
+    /// One-shot placement of a pending removal after the leave hop, before its explicit receive.
+    var beforeOwnLeaveReceiveForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+    #endif
 
     /// How deep the keeper's in-step port calls are nested on this adapter (#1069): above zero,
     /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
@@ -3606,6 +3610,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // The keeper's step posted the notice before this return (or posted none: a failed
         // leave, or a notice lost to a full mailbox). Keep the mark through
         // the retirement flush even if the receive delivered into a backlog.
+        #if DEBUG
+        let beforeReceive = beforeOwnLeaveReceiveForTesting
+        beforeOwnLeaveReceiveForTesting = nil
+        beforeReceive?(self)
+        #endif
         _ = receiveAndQuery(.takeMailbox, in: domain)
         afterDelivery { adapter in _ = adapter.ownEntryLeaves.remove(own) }
         guard let failure else { return }

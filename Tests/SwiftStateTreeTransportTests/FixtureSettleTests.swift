@@ -133,8 +133,12 @@ struct FixtureSettleTests {
         }
         settle.afterMarkers = {
             #expect(log.events.isEmpty)
+            // This batch appends no successor. Only completion can advance it.
+            let queued = await domain.deferredWork
+            #expect(queued.count == 1)
             gate.open()
             await domain.waitForDelivery()
+            #expect(await domain.deferredWork.generation == queued.generation &+ 1)
         }
         let result = await settle.settle()
         #expect(result == .settled(passes: 2))
