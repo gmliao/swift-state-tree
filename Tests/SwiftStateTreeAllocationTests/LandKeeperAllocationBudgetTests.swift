@@ -30,6 +30,7 @@ import CAllocationCounter
 import Foundation
 import Testing
 @testable import SwiftStateTree
+@testable import SwiftStateTurns
 
 #if canImport(Glibc) && !DEBUG
 /// Release on glibc: the budgets run here, and require the counter.
@@ -210,5 +211,46 @@ struct LandKeeperAllocationBudgetTests {
         // Logged on a pass too, so a measurement run reads the counts without a failure.
         print("allocation budget: tickless action turn: \(counted)")
         #expect(counted == [Int64](repeating: budget, count: Self.countedTurns), "\(counted)")
+    }
+}
+
+extension LandKeeperAllocationBudgetTests {
+    @Test("A domain push allocates nothing on first use, nested or repeated")
+    func domainPushAllocations() async throws {
+        try #require(allocation_counter_is_available() == 1)
+        try await Self.checkPushes(on: TurnDomain())
+    }
+
+    private static func checkPushes(on domain: isolated TurnDomain) throws {
+        // Construction allocates the links. Measure the first push before any warm-up.
+        let outer = DomainBinding(domain), sibling = DomainBinding(domain)
+        var control: AllocationCounterBox?
+        for index in 0...Self.countedTurns {
+            try measurePush(outer, parent: nil, index: index, control: &control)
+            try measurePush(sibling, parent: outer, index: index, control: &control)
+            sibling.pop()
+            #expect(domain.delivery.top == ObjectIdentifier(outer))
+            outer.pop()
+            #expect(domain.delivery.top == nil)
+        }
+        try measurePush(outer, parent: nil, index: -1, control: &control)
+        #expect(control != nil)
+        outer.pop()
+    }
+
+    // Keep the pushed identity observable by the caller. The control stores
+    // one escaping object while armed, with the assertions after disarm.
+    @inline(never)
+    private static func measurePush(
+        _ link: DomainBinding, parent: DomainBinding?, index: Int, control: inout AllocationCounterBox?
+    ) throws {
+        let armed = allocation_counter_arm()
+        link.push()
+        if index == -1 { control = AllocationCounterBox() }
+        let count = allocation_counter_disarm()
+        try #require(armed == 0)
+        #expect(count == (index == -1 ? 1 : 0), "push \(index), nested \(parent != nil)")
+        #expect(link.previous == parent.map(ObjectIdentifier.init))
+        #expect(link.delivery.top == ObjectIdentifier(link))
     }
 }

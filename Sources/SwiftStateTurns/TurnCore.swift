@@ -144,6 +144,17 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline var borrows = 0
 
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var binding: DomainBinding?
+
+    /// During member construction only, before the core is published.
+    package func bind(to domain: TurnDomain) {
+        precondition(binding == nil && borrows == 0 && !inSegment)
+        binding = DomainBinding(domain)
+    }
+
     #if KEEPER_STEP_BENCH
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -165,7 +176,7 @@ public final class TurnCore<M: TurnMachine> {
     /// steps, inside a `read`, and in `flush`. An adopter's synchronous entry reads it on the
     /// shared executor to refuse a call made from inside a step before it reaches the core,
     /// whose own stop for that call ends the process (#700 K2, plan draft 7 §4.2).
-    package var isStepping: Bool { borrows < 0 }
+    @inlinable package var isStepping: Bool { borrows < 0 }
     /// Whether the driver's segment is running now: the steps it takes after an entry's own
     /// (due follow-ups, queued sends, released inputs, abandonments) and their products, `flush`
     /// included, or an entry's mailbox take (mail). False between entries, inside a `read` made
@@ -702,6 +713,7 @@ public final class TurnCore<M: TurnMachine> {
     @inlinable func enterStep(_ input: M.Input?) {
         if borrows < 0 { fatalError("TurnCore: a step was entered from inside a step") }
         if borrows > 0 { fatalError("TurnCore: a step was entered while a read is open") }
+        binding?.push()
         borrows = -1
         #if DEBUG
         stepCase = input.map(Self.caseName)
@@ -718,9 +730,17 @@ public final class TurnCore<M: TurnMachine> {
         benchmarkAnswer = false
         #endif
         borrows = 0
+        if let binding {
+            binding.pop()
+            if !rt.dirty { binding.finish() }
+        }
         // A step that changed only the model runs no segment: its settle waiters are re-checked
         // here, and only they (#1154; no segment, no release budget).
-        if !settleWaiters.isEmpty, !rt.dirty { checkSettleWaiters() }
+        if !settleWaiters.isEmpty, !rt.dirty {
+            if let binding, binding.defersDelivery {
+                binding.delivery.append { self.checkSettleWaiters() }
+            } else { checkSettleWaiters() }
+        }
         #if DEBUG
         stepCase = nil
         if rt.flowDeciding { flowDecidingTrap("leaving the step") }
@@ -741,6 +761,10 @@ public final class TurnCore<M: TurnMachine> {
         scopeEndsWhileDeferred[key] = scopeEndClock
     }
 
+    // Domain entry and exit can be outlined, leaving a wrapper small enough to disappear
+    // into its callers. Keep one out-of-line step per specialization (#1625) so the release
+    // check can verify the same dispatch boundary as before domain binding.
+    @inline(never)
     @inlinable func step(_ input: M.Input, caller: InputID?, admission: AdmissionStamp? = nil) {
         noteDispatch()
         enterStep(input)

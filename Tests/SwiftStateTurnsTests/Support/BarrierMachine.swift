@@ -225,6 +225,7 @@ struct BarrierMachine {
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<BarrierMachine>, _ why: WaitEnd, _ turn: inout Turn<BarrierMachine>) {
         log.append("ended \(ended.payload) \(why) cancelled=\(ended.cancelled)")
+        StepHooks.duringStep?()
         if readNowOnEnd { _ = turn.now }
         if emitOnEnd {
             turn.start("out")
