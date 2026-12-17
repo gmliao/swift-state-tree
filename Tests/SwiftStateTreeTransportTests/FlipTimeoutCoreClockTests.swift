@@ -137,6 +137,7 @@ struct FlipTimeoutCoreClockTests {
         await f.keeper.forceShutdown()
     }
 
+    #if DEBUG  // the seam (`setCommitSeamForTesting`) exists in debug builds only
     /// Review on #1673: the due instant is read once, when the waiter starts, and the core arms
     /// that instant. An arm the core takes later (a deferred nested entry, #1625 PR B) must not
     /// push the deadline by the delay. The seam moves the clock between the read and the arm.
@@ -161,6 +162,7 @@ struct FlipTimeoutCoreClockTests {
         await #expect(throws: JoinFlipError.timeout) { try await join.reply }
         await f.keeper.forceShutdown()
     }
+    #endif
 
     /// Review on K2 (5): the land's end ends the adapter's core, and its timers with it.
     @Test("the land's end leaves no flip timeout to fire")
