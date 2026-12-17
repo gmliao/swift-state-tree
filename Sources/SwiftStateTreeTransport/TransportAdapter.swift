@@ -710,6 +710,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         /// The join failed (its waiter got the reason); it never flips. The session stays
         /// excluded until its disconnect removes the record.
         var failed = false
+        /// The failed join's owed leave returned. Its decided answer owns the close
+        /// until disconnect removes this joining record, even if a snapshot arrives.
+        var ownLeaveReturned = false
         /// The router attempt's mailbox, marked when the join flips (#867); nil for a join
         /// admitted without a router attempt.
         var attemptEnd: JoinAttemptEnd?
@@ -1419,15 +1422,17 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             guard let self else { return false }
             if self.entryNoticePark.parks(notice) { return true }
             switch notice {
+            case .listed(let entries, let mark): return self.post(.entriesListed(entries, mark: mark))
             case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
             }
-        }, report: { event in
+        }, report: { [weak self] event in
             switch event {
             case .overflowed:
                 noticeLogger?.warning("The full adapter mailbox refused a keeper entry notice", metadata: [
                     "landID": .string(landID),
                 ])
             case .recovered:
+                self?.keeper.requestEntryRelist()
                 noticeLogger?.warning("Entry notices recovered after an overflow", metadata: [
                     "landID": .string(landID),
                 ])
@@ -2327,7 +2332,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// its return: the retire leaves those to the answer, whose own path ends the session (the
     /// router's final frame and close, the land's teardown, or whatever ended its ticket). The
     /// return drops the mark after a core entry has taken the mailbox (`leaveForJoinAnswer`),
-    /// so a delivered notice has consumed it and a lost one leaves none.
+    /// so both a removal and a snapshot can see the mark before the return.
     private var ownEntryLeaves: Set<EntryOfPlayer> = []
     #if DEBUG
     /// One-shot placement of a pending removal after the leave hop, before its explicit receive.
@@ -2364,6 +2369,18 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
     package private(set) var sessionsRemovedByHost = 0
 
+    /// Expand a snapshot in membership order. A join can bind after the keeper issued
+    /// the snapshot, so only generations covered by its watermark are candidates.
+    func reconcileEntries(_ entries: [PlayerID: Epoch], mark: Epoch) {
+        var seen: Set<EntryOfPlayer> = []
+        for (session, player) in membershipCoordinator.allJoinedEntries() {
+            guard case .entry(let generation) = membershipCoordinator.admittedTicket(for: session),
+                generation <= mark, entries[player] != generation,
+                seen.insert(EntryOfPlayer(player: player, generation: generation)).inserted else { continue }
+            retireSessions(of: player, entry: generation)
+        }
+    }
+
     /// The keeper removed `playerID`'s entry of `generation` (#1069; the flush of the machine's
     /// `.retireSessionsOfEntry`). Every session the coordinator holds bound to exactly that
     /// entry is ended as a supersede ends its old session, with `removedByHost` and the 4018
@@ -2380,7 +2397,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
     func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
         // A join answer's own leave of the entry: its decision answered the join already.
-        if ownEntryLeaves.remove(EntryOfPlayer(player: playerID, generation: generation)) != nil { return }
+        if ownEntryLeaves.contains(EntryOfPlayer(player: playerID, generation: generation)) { return }
         // The land's end owns every session's end from its latch on (the teardown's close).
         if landClosingLatch { return }
         // Inside the keeper's step (a port call whose core query took the mailbox): the retire's
@@ -2396,6 +2413,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // mailbox-taking query. The kick's .removed(p, g) then finds no matching binding.
         let retired = membershipCoordinator.sessionIDs(for: playerID).filter {
             membershipCoordinator.admittedTicket(for: $0) == .entry(generation)
+                && joiningSessions[$0]?.inTurn.ownLeaveReturned != true
         }
         guard !retired.isEmpty else { return }
         for session in retired {
@@ -3616,7 +3634,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         beforeReceive?(self)
         #endif
         _ = receiveAndQuery(.takeMailbox, in: domain)
-        afterDelivery { adapter in _ = adapter.ownEntryLeaves.remove(own) }
+        // Hand protection to the failed session in the same segment that drops the mark.
+        afterDelivery { [sessionID = plan.sessionID] adapter in
+            adapter.ownEntryLeaves.remove(own)
+            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
+                adapter.joiningSessions[sessionID]?.inTurn.failed == true {
+                adapter.joiningSessions[sessionID]?.inTurn.ownLeaveReturned = true
+            }
+        }
         guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)
     }

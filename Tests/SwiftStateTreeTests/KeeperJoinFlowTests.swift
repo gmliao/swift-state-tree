@@ -8,7 +8,7 @@
 import Foundation
 import Testing
 import SwiftStateTreeTestSupport
-import SwiftStateTurns
+@testable import SwiftStateTurns
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTesting
 
@@ -1047,6 +1047,103 @@ extension KeeperJoinFlowTests {
     }
 }
 
+@Suite("Keeper entry relists (#1622)", .timeLimit(.minutes(2)))
+struct KeeperEntryRelistTests {
+    private func capture(_ keeper: LandKeeper<JoinFlowState>) throws -> VoidRowLog<KeeperEntryNotice> {
+        let notices = VoidRowLog<KeeperEntryNotice>()
+        let sink = KeeperEntryNoticeSink()
+        sink.setDeliver({ notice in notices.append(notice); return true }, report: { _ in })
+        try #require(keeper.installEntryNoticeSink(sink))
+        return notices
+    }
+
+    @Test("A started keeper reserves a relist credit and retires it on shutdown")
+    func relistCreditLifetime() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
+        try #require(await join(keeper, "p1", client: "a") == .allowed("p1"))
+        #expect(keeper.mailCreditCounts?.reservedUnspent == 4)
+        await keeper.forceShutdown()
+        await keeper.waitUntilDrained()
+        await keeper.waitForDrainTaskForTesting()
+        keeper.requestEntryRelist()
+        #expect(keeper.mailCreditCounts?.reservedUnspent == 0)
+        #expect(keeper.mailCreditCounts?.creditedQueued == 0)
+        #expect(keeper.mailCreditCounts?.ordinaryQueued == 0)
+    }
+
+    @Test("Recoveries coalesce until receipt, then re-arm before the first snapshot steps")
+    func relistRearmsBeforeListing() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
+        try #require(await join(keeper, "p1", client: "c1") == .allowed("p1"))
+        let generation = try #require(await keeper.entrySession(for: PlayerID("p1"))?.generation)
+        let notices = try capture(keeper)
+        let core = try #require(keeper.liveTurns)
+        let credits = try #require(keeper.credits)
+        // The void follows the first relist in one mailbox take, before any queued input.
+        credits.holdsForTesting.voidTaken = { [weak keeper] _ in
+            #expect(notices.count == 0)
+            keeper?.requestEntryRelist()
+        }
+        await core.postRelistThenVoid(keeper)
+        let snapshot = KeeperEntryNotice.listed([PlayerID("p1"): generation], mark: generation)
+        #expect(notices.values == [snapshot, snapshot])
+        #expect(keeper.mailCreditCounts?.reservedUnspent == 4)
+        await keeper.forceShutdown()
+    }
+
+    @Test("A queued relist survives intake close but endAll withdraws it", arguments: [false, true])
+    func relistAtIntakeClose(end: Bool) async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
+        try #require(await join(keeper, "p1", client: "c1") == .allowed("p1"))
+        let core = try #require(keeper.liveTurns)
+        let notices = try capture(keeper)
+        await core.closeIntakeForTesting()
+        await core.requestRelistAtClose(keeper, ending: end)
+        #expect(notices.count == (end ? 0 : 1))
+        if !end { await keeper.forceShutdown() }
+    }
+
+    @Test("Relisting adds no recorder submissions")
+    func relistDoesNotRecord() async throws {
+        let land = try await KeeperTestHarness(makeJoinFlowDefinition(JoinFlowLandShape()),
+            initialState: JoinFlowState(), landID: "entry-relist", recording: true)
+        let keeper = land.keeper
+        try await land.join("p1", client: "c1")
+        let notices = try capture(keeper)
+        let core = try #require(keeper.liveTurns)
+        let tracker = await keeper.recorderSubmissionsForTesting
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let before = tracker.submittedCountForTesting
+        await core.sendNoted(.awaitInitialized)
+        let control = tracker.submittedCountForTesting - before
+        let baseline = tracker.submittedCountForTesting
+        keeper.requestEntryRelist()
+        await core.sendNoted(.awaitInitialized)
+        #expect(notices.count == 1)
+        #expect(tracker.submittedCountForTesting - baseline == control)
+        await keeper.forceShutdown()
+    }
+}
+
+private extension LiveLandTurns {
+    func postRelistThenVoid(_ keeper: LandKeeper<JoinFlowState>) {
+        keeper.requestEntryRelist()
+        keeper.requestEntryRelist()
+        #expect(keeper.mailCreditCounts?.creditedQueued == 1)
+        keeper.wakeVoidedJoins()
+        sendNoted(.awaitInitialized)
+    }
+
+    func requestRelistAtClose(_ keeper: LandKeeper<JoinFlowState>, ending: Bool) {
+        // Stage the same deferred input that a self-send would leave. The mailbox
+        // take queues the list, then the segment admits deferred sends before
+        // releasing inputs pinned to .land. Only the end withdraws the list.
+        if ending { core.queued.push((.endCoreForTesting, nil, core.scopeEndClock)) }
+        keeper.requestEntryRelist()
+        sendNoted(.awaitInitialized)
+    }
+}
+
 /// Rows of the B3-3d plan's keeper credits (#546, PR 1a; plan
 /// `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R5.3, §R6.1, §R6.9): a cancelled caller's
 /// void wakes the join parked on its player's leave, and a destroyed keeper is released.
@@ -1530,12 +1627,12 @@ private struct VoidRig {
     func expectAllCancelled() async { await expectCancelled(Array(tasks.indices)) }
 
     /// After the last answer: no join parked on a leave, the void credit armed, the bit clear,
-    /// and only the three standing reservations charged.
+    /// and only the four standing reservations charged.
     func expectAtRest() {
         let state = credits.stateForTesting
         #expect(state.voidArmed && !state.voidPending && state.noteArmed && state.submitArmed, "\(state)")
         let counts = keeper.mailCreditCounts
-        #expect(counts?.reservedUnspent == 3 && counts?.creditedQueued == 0, "\(String(describing: counts))")
+        #expect(counts?.reservedUnspent == 4 && counts?.creditedQueued == 0, "\(String(describing: counts))")
     }
 }
 

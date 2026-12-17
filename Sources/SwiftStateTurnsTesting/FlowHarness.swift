@@ -159,11 +159,14 @@ package enum FlowHarness {
             return done(.after(delay))
         case .step(_, _, let resolves, _, _, let body):
             if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
-            let wake: FlowStepWake<any FlowValue, any FlowValue> = switch ctx {
-            case .first: .first(payload: .empty)
-            case .released: .released
-            case .result(let value): .result(value, payload: .empty)
-            case .timer: .timer
+            // A switch statement, not a switch expression: an asserts compiler crashes in the
+            // MoveOnlyChecker on the expression form of this noncopyable enum (#1660).
+            let wake: FlowStepWake<any FlowValue, any FlowValue>
+            switch ctx {
+            case .first: wake = .first(payload: .empty)
+            case .released: wake = .released
+            case .result(let value): wake = .result(value, payload: .empty)
+            case .timer: wake = .timer
             }
             return done(.stepped(body(&model, &frame, FlowStep(harnessCall: carried), wake, .harness()).summary()))
         }
