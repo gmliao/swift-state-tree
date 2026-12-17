@@ -263,6 +263,8 @@ extension LandKeeperAllocationBudgetTests {
         let a = HostWorkCategory(), b = HostWorkCategory()
         var control: AllocationCounterBox?
         for index in 0...Self.countedTurns {
+            // Also cover transferring with an installed observer, without a waiter wake.
+            if index == 1 { registry.observeTransfers({}) }
             try Self.measureHostWork(registry, a, b, index: index, control: &control)
         }
         try Self.measureHostWork(registry, a, b, index: -1, control: &control)

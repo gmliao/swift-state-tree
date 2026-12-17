@@ -92,6 +92,12 @@ fileprivate final class HostWorkTransfers: Sendable {
         var phase = Phase.launched
         var parked = false
     }
+    // Return a concrete value through withLock so it need not reabstract
+    // an optional callback into a new closure on each successful transfer.
+    struct Advance {
+        let changed: Bool
+        let notify: (@Sendable () -> Void)?
+    }
     struct State {
         var progress: UInt64 = 0
         var records = Dictionary<UInt64, Record>(minimumCapacity: 8)
@@ -100,15 +106,20 @@ fileprivate final class HostWorkTransfers: Sendable {
     let state = Mutex(State())
 
     func advance(_ id: UInt64, to phase: Phase) -> Bool {
-        let result: (Bool, (@Sendable () -> Void)?) = state.withLock { state in
-            guard let old = state.records[id]?.phase,
-                  old == .launched || (old == .accepted && phase == .replied) else { return (false, nil) }
-            state.records[id]?.phase = phase
+        let result: Advance = state.withLock { state in
+            guard var record = state.records[id],
+                  record.phase == .launched || (record.phase == .accepted && phase == .replied) else {
+                return Advance(changed: false, notify: nil)
+            }
+            // Write back whole records here and on park changes. Mutating a
+            // field through Dictionary's optional subscript allocates coroutine frames.
+            record.phase = phase
+            state.records[id] = record
             state.progress += 1
-            return (true, state.notify)
+            return Advance(changed: true, notify: state.notify)
         }
-        result.1?()
-        return result.0
+        result.notify?()
+        return result.changed
     }
 }
 
@@ -135,7 +146,7 @@ final class HostWorkRegistry {
 
     func end(_ work: HostWork) -> Bool {
         guard work.transfers === transfers else { return false }
-        parks.removeValue(forKey: work.id)
+        if let index = parks.index(forKey: work.id) { parks.remove(at: index) }
         return transfers.state.withLock { state in
             guard state.records.removeValue(forKey: work.id) != nil else { return false }
             state.progress += 1
@@ -150,8 +161,9 @@ final class HostWorkRegistry {
             _ = release(old.token)
         }
         let serial: UInt64? = transfers.state.withLock { state in
-            guard state.records[work.id] != nil else { return nil }
-            state.records[work.id]?.parked = true
+            guard var record = state.records[work.id] else { return nil }
+            record.parked = true
+            state.records[work.id] = record
             state.progress += 1
             return state.progress
         }
@@ -163,10 +175,13 @@ final class HostWorkRegistry {
 
     func release(_ token: HostWorkPark) -> Bool {
         let id = token.work.id
-        guard token.work.transfers === transfers, parks[id]?.token.serial == token.serial else { return false }
-        parks.removeValue(forKey: id)
+        guard token.work.transfers === transfers, let index = parks.index(forKey: id),
+              parks[index].value.token.serial == token.serial else { return false }
+        parks.remove(at: index)
         transfers.state.withLock { state in
-            state.records[id]?.parked = false
+            guard var record = state.records[id] else { return }
+            record.parked = false
+            state.records[id] = record
             state.progress += 1
         }
         return true
