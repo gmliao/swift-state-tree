@@ -2047,7 +2047,13 @@ package actor TransportAdapter: TransportDelegate {
     /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
     /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
     /// adapter's end) does nothing, as an unrun queue item did.
-    func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
+    /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
+    /// the timeout ran before it moved onto the core's clock, through the membership queue.
+    func startFlipTimeout(sessionID: SessionID, ticket: SessionTicket) {
+        Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
+    }
+
+    private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
         nextFlipTimeoutKey += 1
         let key = nextFlipTimeoutKey
         pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)
