@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -15,42 +16,38 @@ struct FlipTimeoutClockState: StateNodeProtocol {
     init() {}
 }
 
-/// A tickless land on a keeper whose loops are off, served by an adapter on `clock`, with the
-/// flip held, so a join stays joining until the test lifts the hold or its timeout fires.
+/// A tickless land served by an adapter on `clock` (the harness's adapter), with the flip held,
+/// so a join stays joining until the test lifts the hold or its timeout fires.
 private struct FlipClockFixture {
-    let keeper: LandKeeper<FlipTimeoutClockState>
-    let adapter: TransportAdapter
-    let clock: HeldTurnClock
+    static let flipTimeout: Duration = .seconds(3600)
 
-    init() async {
+    let harness: AdapterTestHarness<FlipTimeoutClockState>
+    let clock: HeldTurnClock
+    var keeper: LandKeeper<FlipTimeoutClockState> { harness.land.keeper }
+    var adapter: TransportAdapter { harness.adapter }
+    var flipTimeout: Duration { Self.flipTimeout }
+
+    init() async throws {
         let definition = Land("flip-timeout-clock", using: FlipTimeoutClockState.self) {
             AccessControl { UnverifiedTakeover() }  // the supersede row takes over by name, without a token (#1097 step 6)
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        clock = HeldTurnClock()
-        keeper = LandKeeper(definition: definition, initialState: FlipTimeoutClockState(), autoStartLoops: false)
-        let transport = UntypedPayloadTransport()
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "flip-timeout-clock",
-                                   joinsThroughRouter: false, clock: clock)
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.setJoinFlipLimitsForTesting(timeout: flipTimeout, budget: nil)
+        let clock = HeldTurnClock()
+        self.clock = clock
+        // The harness turns the join budget off; these rows are about the flip timeout, so they
+        // set their own after it.
+        harness = try await AdapterTestHarness(
+            definition, initialState: FlipTimeoutClockState(), transport: UntypedPayloadTransport(),
+            adapterOptions: AdapterTestOptions(clock: clock)
+        ) { adapter in
+            await adapter.setJoinFlipHeldForTesting(true)
+            await adapter.setJoinFlipLimitsForTesting(timeout: Self.flipTimeout, budget: nil)
+        }
     }
 
-    let flipTimeout: Duration = .seconds(3600)
-
     /// Connects `session` and begins its join as `player`.
-    func join(_ session: SessionID, as player: PlayerID) async -> Task<Void, any Error> {
-        let client = ClientID("c-\(session.rawValue)")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        let adapter = self.adapter
-        return Task {
-            _ = try await adapter.performJoin(
-                playerSession: PlayerSession(playerID: player.rawValue),
-                clientID: client, sessionID: session, authInfo: nil,
-                joinResponse: testJoinResponseBuilder(landID: "flip-timeout-clock"))
-        }
+    func join(_ session: SessionID, as player: PlayerID) -> HarnessCall<TransportAdapter.JoinResult?> {
+        harness.begin(join: player.rawValue, session: session.rawValue)
     }
 
     /// Waits until the adapter armed a flip timeout due `flipTimeout` after `start` on its clock.
@@ -65,37 +62,37 @@ struct FlipTimeoutCoreClockTests {
     /// it, and advancing that clock fires nothing.
     @Test("the core's clock alone fires a held join's flip timeout")
     func theCoreClockFiresTheTimeout() async throws {
-        let f = await FlipClockFixture()
+        let f = try await FlipClockFixture()
         let start = f.clock.now
-        let join = await f.join(SessionID("s1"), as: PlayerID("p1"))
+        let join = f.join(SessionID("s1"), as: PlayerID("p1"))
         guard await f.armed(from: start) else {
             Issue.record("no flip timeout was armed on the adapter's clock")
             await f.keeper.forceShutdown()
             return
         }
         f.clock.advance(to: start + f.flipTimeout)
-        guard await withinHangBound({ _ = try? await join.value }) else {
+        guard await withinHangBound({ _ = try? await join.reply }) else {
             Issue.record("the join never ended")
             await f.keeper.forceShutdown()
             return
         }
-        await #expect(throws: JoinFlipError.timeout) { try await join.value }
+        await #expect(throws: JoinFlipError.timeout) { try await join.reply }
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1)
         await f.keeper.forceShutdown()
     }
 
     @Test("a waiter resolved by its flip drops its timer: the clock then fires nothing")
     func aResolvedWaiterDropsItsTimer() async throws {
-        let f = await FlipClockFixture()
+        let f = try await FlipClockFixture()
         let start = f.clock.now
-        let join = await f.join(SessionID("s1"), as: PlayerID("p1"))
+        let join = f.join(SessionID("s1"), as: PlayerID("p1"))
         guard await f.armed(from: start) else {
             Issue.record("no flip timeout was armed on the adapter's clock")
             await f.keeper.forceShutdown()
             return
         }
         await f.adapter.setJoinFlipHeldForTesting(false)
-        try await join.value
+        _ = try await join.reply
         #expect(await f.adapter.pendingWork(.timers) == 0, "the flipped join's timer is still armed")
         f.clock.advance(to: start + f.flipTimeout)
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil)
@@ -108,34 +105,34 @@ struct FlipTimeoutCoreClockTests {
     /// restart it), finds nothing due, and sleeps on to the newer join's.
     @Test("a superseding join keeps only its own timer; the superseded one's due instant fires nothing")
     func aSupersedingJoinKeepsOnlyItsOwnTimer() async throws {
-        let f = await FlipClockFixture()
+        let f = try await FlipClockFixture()
         let start = f.clock.now
-        let first = await f.join(SessionID("s1"), as: PlayerID("p1"))
+        let first = f.join(SessionID("s1"), as: PlayerID("p1"))
         guard await f.armed(from: start) else {
             Issue.record("no flip timeout was armed for the first join")
             await f.keeper.forceShutdown()
             return
         }
         f.clock.move(to: start + .seconds(10))
-        let second = await f.join(SessionID("s2"), as: PlayerID("p1"))
-        guard await withinHangBound({ _ = try? await first.value }) else {
+        let second = f.join(SessionID("s2"), as: PlayerID("p1"))
+        guard await withinHangBound({ _ = try? await first.reply }) else {
             Issue.record("the superseded join never ended")
             await f.keeper.forceShutdown()
             return
         }
-        await #expect(throws: JoinFlipError.superseded) { try await first.value }
+        await #expect(throws: JoinFlipError.superseded) { try await first.reply }
         #expect(await f.adapter.pendingWork(.timers) == 1, "the superseded join's timer outlived its waiter")
         // The superseded join's due instant: a stale wake.
         f.clock.advance(to: start + f.flipTimeout)
         #expect(await f.clock.waitForSleep(until: start + .seconds(10) + f.flipTimeout), "the core's sleeper didn't move on to the newer join's timer")
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil, "the superseded join's due instant fired a timeout")
         f.clock.advance(to: start + .seconds(10) + f.flipTimeout)
-        guard await withinHangBound({ _ = try? await second.value }) else {
+        guard await withinHangBound({ _ = try? await second.reply }) else {
             Issue.record("the newer join never ended")
             await f.keeper.forceShutdown()
             return
         }
-        await #expect(throws: JoinFlipError.timeout) { try await second.value }
+        await #expect(throws: JoinFlipError.timeout) { try await second.reply }
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1, "one timeout, the newer join's")
         await f.keeper.forceShutdown()
     }
@@ -143,16 +140,16 @@ struct FlipTimeoutCoreClockTests {
     /// Review on K2 (5): the land's end ends the adapter's core, and its timers with it.
     @Test("the land's end leaves no flip timeout to fire")
     func theLandsEndLeavesNoTimeout() async throws {
-        let f = await FlipClockFixture()
+        let f = try await FlipClockFixture()
         let start = f.clock.now
-        let join = await f.join(SessionID("s1"), as: PlayerID("p1"))
+        let join = f.join(SessionID("s1"), as: PlayerID("p1"))
         guard await f.armed(from: start) else {
             Issue.record("no flip timeout was armed on the adapter's clock")
             await f.keeper.forceShutdown()
             return
         }
         await f.keeper.forceShutdown()
-        _ = try? await join.value
+        _ = try? await join.reply
         f.clock.advance(to: start + f.flipTimeout)
         #expect(await f.adapter.pendingWork(.timers) == 0, "a flip timer outlived the land")
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil)
