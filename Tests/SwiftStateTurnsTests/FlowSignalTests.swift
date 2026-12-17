@@ -601,6 +601,9 @@ struct FlowSignalTests {
             #expect(await actor.read { $0.log } == Array(["sig 1 token true", "sig 2 token true"].prefix(bumpAt)),
                     "a run after the generation moved ran")
         }
+        // The blocked own wake is no consumed wake; what was still queued is dropped.
+        #expect(await actor.read { $0.flows.wakesConsumed } == 0)
+        #expect(await actor.read { $0.flows.signalsDropped } == (bumpAt == 1 ? 1 : 0))
     }
 
     @Test("Codex M1: every run of a sequence is charged against the step's maxRuns", arguments: [1, 2, 3])
@@ -616,6 +619,8 @@ struct FlowSignalTests {
         if maxRuns < 3 {
             #expect(await answer(task) == "\(FlowError.gateBound(link: 1))")
             #expect(await actor.read { $0.log } == Array(["sig 1 token true", "sig 2 token true"].prefix(maxRuns)))
+            #expect(await actor.read { $0.flows.signalsDropped } == (maxRuns == 1 ? 1 : 0))
+            #expect(await actor.read { $0.flows.wakesConsumed } == 0)
         } else {
             #expect(await answer(task) == "success 5")
             #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
@@ -694,7 +699,11 @@ struct FlowSignalTests {
         let task = call(actor, 1)
         guard await fixture.reach("at own") else { return }
         let ids = await actor.read { $0.flows.records.keys.sorted() }
-        guard let id = ids.first else { return }
+        guard let id = ids.first else {
+            Issue.record("no instance to signal")
+            fixture.open("own")
+            return
+        }
         let box = Signalled()
         await actor.send(.hostStep { model, turn in
             box.add(model.flowSignal(signals, instance: id, 3, &turn).signalled)
@@ -774,5 +783,20 @@ struct FlowSignalTests {
         await actor.send(.end)
         _ = await answer(task)
         #expect(await actor.read { $0.flows.signalsDropped } == 1)
+    }
+
+    @Test("An opening signal run with nothing queued behind it hands off as any opening run does: the next link runs in the segment, its generation checked (links in one segment read no other seam)")
+    func openWithEmptyTailRunsTheNextLink() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.signals[1] = .drainOpen
+        let actor = FlowProbeActor([parked(script)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1])
+        await actor.send(.release("k"))
+        #expect(await answer(task) == "success 77")
+        #expect(await actor.read { $0.log } == ["sig 1 token true", "next first"])
+        #expect(await actor.read { $0.flows.signalsDropped } == 0)
     }
 }
