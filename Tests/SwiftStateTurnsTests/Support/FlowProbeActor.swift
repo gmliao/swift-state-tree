@@ -200,7 +200,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
          mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
-         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil, replaysResults: Bool = false) {
+         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil, replaysResults: Bool = false,
+         maxReleasesPerBatch: Int = 16) {
         self.replaysResults = replaysResults
         let clock = TestClock(fixture: fixture)
         var returnHolds = HoldPoints<ReturnPoint>()
@@ -211,7 +212,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
         let behavior = ProbeBehavior(definitions: definitions, board: board, fixture: fixture, returnHolds: returnHolds)
         self.behavior = behavior
         let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: behavior,
-                            queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
+                            queueLimit: 64, maxReleasesPerBatch: maxReleasesPerBatch, clock: clock)
         core.onDiagnostic = { event in
             fixture.observe(event)
             if case .idleCompletion = event { fixture.open("nil returned") }

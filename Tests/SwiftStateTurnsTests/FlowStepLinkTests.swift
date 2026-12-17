@@ -231,6 +231,42 @@ struct FlowStepLinkTests {
         #expect(await actor.owedRun == ["committed owe"])
     }
 
+    /// 0a R3 (#546 B3-1c): one release frees N parked instances. Each resume is its own step,
+    /// in caller order. Within the release budget they all run in the release entry's segment,
+    /// so that entry's ONE hand-off carries all N owes, in commit order. With budget 1 the rest
+    /// run in continuation jobs, and each job is its own entry with its own hand-off (mutant M9
+    /// merges them into the release entry's).
+    @Test("R3: one release resumes N parked instances; their owes reach runOwed in commit order", arguments: [16, 1])
+    func oneReleaseResumesInOrder(budget: Int) async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("WaitOwes", call: Int.self)
+            .step("wait", yields: Int.self) { model, _, step, wake, _ in
+                let start = step.call as! Int
+                let kind = wake.kind
+                _ = consume wake
+                if kind == .first { return .wait("k") }
+                model.committed.append(start)
+                return .exit(.done(start), owes: ["owe \(start)"])
+            })], fixture: fixture, maxReleasesPerBatch: budget)
+        var calls: [Task<Int, any Error>] = []
+        for (n, value) in [3, 1, 2].enumerated() {
+            calls.append(call(actor, value))
+            guard await fixture.reach("barrier wait #\(n + 1)") else { Issue.record("no wait \(n + 1)"); return }
+        }
+        let before = await actor.owedHandOffs.count
+        await actor.send(.release("k"))
+        for task in calls { _ = await answer(task) }
+        let committed = await actor.read { $0.committed }
+        #expect(committed == [3, 1, 2], "resumes out of caller order: \(committed)")
+        #expect(await actor.owedRun == committed.map { "owe \($0)" }, "owes out of commit order")
+        let handOffs = Array(await actor.owedHandOffs.dropFirst(before)).filter { !$0.isEmpty }
+        if budget >= 3 {
+            #expect(handOffs == [["owe 3", "owe 1", "owe 2"]], "the release entry didn't hand all N off at once: \(handOffs)")
+        } else {
+            #expect(handOffs.count == 3 && handOffs.allSatisfy { $0.count == 1 }, "a continuation's owes merged into another entry: \(handOffs)")
+        }
+    }
+
     @Test("`.keep` on the request's own result is refused (`.idle` is the spelling)")
     func keepAfterResultRefused() async {
         let fixture = Fixture()
