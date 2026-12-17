@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.12 (Code-1's PR 4 and PR 5 prep, including a lost-sync fix in the lag claim; Review's precision points on v6.9–6.11; see Rev 6.12 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.13 (Review's four conditions on membership as the model's one copy, for PR 1; see Rev 6.13 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -106,6 +106,34 @@ Line references, at `a63677697`:
       - O3: the census is complete. A lint, or a row per site, lists each caller with its class. Mutant: call the helper from a command → 0a's C5 trap.
 - **"Both readers"** (the exit criterion): while the six interim acts still run (PR 1 to PR 5), every decision point has two kinds of reader, the acts (host code inside a worker act) and the model's own readers (validates, applies, steps). Both read ONE copy, the model's: an act reads it through its access in the act's segment. The host keeps no writable mirror of a moved field. PR 1's row reads one field per moved table from both sides at the same decision point and compares; its mutant keeps a host mirror and writes only one side.
 - PR 1 comes after 0b (and so after 0a), keeps ActFreezeLint at `== 6`, and gets its own release A/B against its pre-move parent (#621).
+- **Membership as the model's one copy: four conditions on PR 1** (Review on v6.12; K1 is the architecture call).
+  1. **Each reader by its context.** `core.read` traps inside a step (TurnCore's borrow rule), so PR 1's census classes every reader of moved state:
+     - **inside an adapter step:** a machine function on `self`;
+     - **between the adapter's steps, or in its `flush`:** `core.read`;
+     - **off the adapter's actor:** not allowed.
+     
+     `EventSendingPipeline` (11 coordinator uses) and the outbound expansion run under the keeper's sync phase (`runSyncPhaseInTurn` → `runSyncPhaseInTurnIsolated`). For each call the census says whether the adapter is then inside one of its own steps or in host code between steps. The expected answer is host code between steps:
+     - the keeper's turn is entered from the keeper's tick, from `runLagSync` after its claim returned (PR 5), or from an interim act (fenced host code, not a step);
+     - no adapter step calls into the keeper, and 0a's C5 forbids a command from doing so.
+     
+     Any call found inside an adapter step uses the machine function instead. Row M1′ drives a sync phase with a targeted event through the outbound expansion under DEBUG: no trap, and the frames reach the expected sessions.
+  2. **Interim acts that write moved state.** Until PRs 2–5 delete them, an act that writes moved fields makes an answered entry on its own core from the act's segment; never a host write. Example: `endSessionOwnState`'s unbind inside `disconnectDetach`'s act (TA:1568–1586). PR 1 lists, for each of the six acts, its writes to moved fields and the entry that makes them:
+     - `disconnectDetach`: the unbind, `connectionGenerations`, `endedSessions`, `memberJoinAttempts`, `routerAnswerOwed`, `joiningSessions`;
+     - `disconnectClear`: membership's last-session state;
+     - `joinStartAct`: `pendingJoinStarts`, `joinAttempts`, `memberJoinAttempts`;
+     - `flipTimeoutAct` (via `timeOutJoin`): `joiningSessions`;
+     - the two lagSync acts: reads only.
+     
+     Row M2′: an act's unbind is visible to a validate in the next step.
+  3. **Hash order.** The coordinator keeps everything in `Dictionary`s (MembershipCoordinator.swift:39–56: `sessionToPlayer`, `sessionToClient`, `sessionToAuthInfo`, `admittedTickets`, `membershipVersionByPlayer`, `membershipVersionBySession`, `slotToPlayer`, `playerToSlot`), and `reconcileEntries` iterates `allJoinedEntries()` "in membership order" (TA:2429–2433).
+     - Every model field that a step or a reader iterates becomes order-stable: `SortedMap` (#1580, SwiftStateTurns/SortedMap.swift) or a sorted set. PR 1 names each iterated field.
+     - The model's membership comes under #1580's hash-order lint scope (`scripts/check-unordered-iteration.py`, `check-order-proxies.py`).
+     - A field only looked up by key may stay a `Dictionary`, and the census says so.
+  4. **`AuthenticatedInfo` isn't `PlainData`** (`sessionToAuthInfo`; public, Transport.swift:7–17).
+     - Main's call: auth stays on the host, keyed by session, unless a decision (a validate or an apply) reads it. PR 1's census checks for such a reader.
+     - If none exists, auth stays host-side, with its own cleanup in the commands that end a session.
+     - If one does, `AuthenticatedInfo` gains a `PlainData` conformance. That is an additive public conformance, which Main approves under the public-API rule, and PR 1's description says which case held.
+- **Performance:** PR 1's release A/B against its pre-move parent names the outbound expansion through `core.read` (one read per targeted frame on the sync path) as a measured point, beside the overall numbers.
 
 ## 2. The four flows
 
@@ -333,7 +361,7 @@ A rejoin from another session during a held leave (the earlier spec's (b')) is D
 |---|---|---|
 | 0a | SwiftStateTurns owed commands (its own plan) | Its rows and mutants; the KeeperStepBench A/B on the measurement host |
 | 0b | The adapter's `Owed`/`runOwed`: the mapping writer element and o1's close | K1–K3; the mapping element's FIFO row |
-| 1 | The model move (after 0b; ActFreezeLint stays 6) | Both readers read one copy (§1); the epochs stay distinct; `connectionGenerations`, `sessionTickets` and `endedSessions` move together; the outbound stamping reads the model; a release A/B against its pre-move parent (#621) |
+| 1 | The model move (after 0b; ActFreezeLint stays 6) | Both readers read one copy (§1); the reader census by context, M1′ and M2′; order-stable iterated fields under #1580's lint; auth's census and its case named; the expansion's `core.read` measured; the epochs stay distinct; `connectionGenerations`, `sessionTickets` and `endedSessions` move together; the outbound stamping reads the model; a release A/B against its pre-move parent (#621) |
 | 2 | flipTimeout (after the engine's apply owes, (b)) | Pin 5; the timer row with #1673; the apply-owes row and its mutant |
 | 3 | joinStart | Pin 4; the mapping element's row; J1–J12, K4 |
 | 4 | disconnect | Pin 2; D1–D13 |
@@ -347,7 +375,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.12 takes Code-1's PR 4/5 inventories and Review's reading of the engine's refusal path (Flow.swift:3114–3119, 3182 at main) and of 0a's nested-send refusal (#1694). Rev 6.11 takes Code-1's PR 3 inventory and reads `FlowVerdict` (Flow.swift:169–171 at `9b0e2ca92`); J11 checks that the refusal reaches the caller. Rev 6.10 takes Code-1's PR 2 inventory and reads `runFlipTimeout` and the table's users at `9b0e2ca92` (TA:2070–2094, 5001), and `Ticket`'s `@PlainData` (Generations.swift:56–58). Rev 6.9 answers Code-1's PR 1 prep from the helpers' source at `9b0e2ca92` (TA+Outbound:56–166; the caller list by `git grep` at that commit, in the table); the per-caller classification is PR 1's census. Rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.13 writes Review's conditions into PR 1; the coordinator's fields are read at main (MembershipCoordinator.swift:39–56), and the reader census is PR 1's. Rev 6.12 takes Code-1's PR 4/5 inventories and Review's reading of the engine's refusal path (Flow.swift:3114–3119, 3182 at main) and of 0a's nested-send refusal (#1694). Rev 6.11 takes Code-1's PR 3 inventory and reads `FlowVerdict` (Flow.swift:169–171 at `9b0e2ca92`); J11 checks that the refusal reaches the caller. Rev 6.10 takes Code-1's PR 2 inventory and reads `runFlipTimeout` and the table's users at `9b0e2ca92` (TA:2070–2094, 5001), and `Ticket`'s `@PlainData` (Generations.swift:56–58). Rev 6.9 answers Code-1's PR 1 prep from the helpers' source at `9b0e2ca92` (TA+Outbound:56–166; the caller list by `git grep` at that commit, in the table); the per-caller classification is PR 1's census. Rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -458,3 +486,13 @@ Probes: none — rev 6.12 takes Code-1's PR 4/5 inventories and Review's reading
 | K2–K8 | The version in `LeavePlan`; counters in the plan; `inboundClosedSessions` moves; seams for `.disconnectBeforeDetach`; the `queued` census spans suites; the leave task's #1692 identity (D13); a late completion after a teardown (D12) |
 | Review (1) | Class (2) callers use a nested query form, never `checkedSend`; O2 uses the query, with a send mutant |
 | Review (2) | J11 pins that joinStart's `onFailure` forwards the `JoinStartRefusal` unchanged; no engine change |
+
+## Rev 6.13 (Review's conditions on K1)
+
+| Point | Change |
+|---|---|
+| Readers | PR 1's census classes each reader of moved state by context (in a step: machine function; between steps: `core.read`; off the actor: none); the sync phase's calls are classed per call; row M1′ |
+| Acts | An interim act writes moved fields through an answered entry on its own core; each act's writes are listed; row M2′ |
+| Order | Iterated model fields become order-stable (`SortedMap`); membership joins #1580's lint scope; the coordinator's maps named |
+| Auth | `AuthenticatedInfo` stays host-side unless a decision reads it; otherwise an additive `PlainData` conformance, Main's approval |
+| Perf | The expansion's `core.read` per targeted frame is a named point in PR 1's release A/B |
