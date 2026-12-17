@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.8 (Review's GO on v6.7; joinStart's ledger read moves into a pre-decision `.prepare` whose value `run`'s validate reads; see Rev 6.8 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.9 (Code-1's PR 1 prep: the outbound path's writes to moved fields, the joining-session split, the start key; see Rev 6.9 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -61,7 +61,13 @@ Line references, at `a63677697`:
 ## 1. The model move (PR 1)
 
 - Decision state moves into the model: the membership set (a plain projection of `MembershipCoordinator`), `joinAttempts`, `joiningSessions`, `pendingFlipTimeouts`, `pendingJoinStarts` (a projection), `routerAnswerOwed` (a projection), `endedSessions`, `connectionGenerations` and `sessionTickets`.
-- Non-plain values stay in host tables keyed by the unique local start key: callbacks, tasks, the `KeeperJoinHandle`, the `JoinAttemptEnd` object. No mail credit is held for a join or a disconnect (§2).
+- Non-plain values stay in host tables keyed by the start key: callbacks, tasks, the `KeeperJoinHandle`, the `JoinAttemptEnd` object.
+- **The start key (Code-1's Q3).** PR 1 does not merge two keys into one. They name different things:
+  - `pendingJoinStarts`' `UInt64` key names one start, one per `performJoin` call; a session can have several over time. It keys the host tables above, the start's record, and `startedUnanswered` (J10).
+  - `joinAttempts`' `SessionID` key names a session's current attempt; its record carries the attempt's identity.
+  
+  A start's record carries both the start key and the session. "The start key" in this spec always means the `UInt64`.
+- **`JoiningSession` splits (Code-1's Q2).** The model keeps the decision fields: `playerID`, the slot, the ticket and `inTurn`. The held events and the deferred inbound stay on the host, keyed by session and ticket. They are per-player sync data (see the next item), and only commands clear them (PR 2's `timeOutJoin` clears, PR 4's last-session clears), each command checking the ticket it carries. No mail credit is held for a join or a disconnect (§2).
 - **Per-player sync state does not move in B3-1c:** slots' host side, caches, `perPlayerTables`, `initialSyncing`, the sync stream, the pending events. Its writers are of two kinds.
   - The sync phase's own writes, in the keeper's turn through `runSyncPhaseInTurn`, and the adapter's flushes: untouched by B3-1c.
   - The flows' post-commit writes, which move flow by flow, each in its own PR, into that flow's owed commands:
@@ -76,6 +82,28 @@ Line references, at `a63677697`:
   - **A direct join may have no join attempt:** `joinAttempts` keeps an optional entry, as today.
   - `connectionGenerations`, `sessionTickets` and `endedSessions` move in one step: a session's end and a join's checks read them together.
   - **The outbound stamping** (TA+Outbound:56–169) reads `endedSessions` to filter frames. After the move it reads the model through `core.read`, which is a read, not an entry, and so is legal in a command too.
+  - **The outbound path also WRITES moved fields (Code-1's Q1).** Two helpers do:
+    - the writer-drop handler in `writeElement` (TA+Outbound:68–113): `routerAnswerOwed` removal, the `joinAttempts` closed mark, the `endedSessions` insert;
+    - `sendFinalFrameAndClose` (TA+Outbound:132–166): the generation checks against `connectionGenerations` and `joinAttempts`, the router-answer take, the closed mark, the `endedSessions` insert.
+    
+    After the move those writes are model writes. Each helper splits as §0's helper rule says:
+    - **Its model part becomes AdapterMachine functions:** `finalClose(session, generation, close, attempt) -> FinalCloseDecision` (checks, takes, marks; returns the element to enqueue, the close behind queued frames, or nothing) and `writersDropped(sessions)` (the three writes).
+    - **Its host part stays on the host:** building the stamped frame, the writer enqueue, the detached close on a refused enqueue, and the logs.
+    
+    How a caller reaches the model part depends on where it runs (the per-caller census is a PR 1 deliverable):
+
+| Caller's context | How it reaches the model part | Sites at `9b0e2ca92` (to classify in PR 1) |
+|---|---|---|
+| (1) Outside any adapter entry: another actor calling an adapter method | One answered entry on the adapter core (`.finalClose(...)`, or `.writersDropped(sessions)` after its own enqueue): the step checks and writes, and owes the writer element; the command enqueues it, and on a refused enqueue launches the detached close | LandRouter:1540, 1585, 1700 (`sendFinalFrameAndClose`); LandRouter:1969, 1973 (`enqueueOutbound`, whose drop reaches `writeElement`) |
+| (2) Between the adapter's steps (its `flush`), or nested under another member's step (the keeper's sync phase, `runSyncPhaseInTurn`) | The same answer cases through an in-segment query (from `flush`) or a nested checked entry (from the keeper's step); the owes join that entry's hand-off | TA:2179, 3912 (`sendFinalFrameAndClose`); TA:4014, 4221, 4517, 4558, 7110, 7206 (`enqueueOutbound`); TA+Outbound:58 |
+| (3) Inside `runOwed` (a command) | Never through these helpers: a command enqueues through the outbound writer directly (0b's writer policy) and carries a decided fallback. A drop that needs model writes launches a task making the `.writersDropped` answered entry. None exists at PR 1; 0a's C5 trap catches one | none |
+| (4) Inside an adapter step | Calls the machine functions directly | none expected |
+
+    - **A delayed write in class 3** would leave the fields unmarked between the drop and the entry. The close is already issued, so the end state is the same (the session is closed, and a late answer or frame meets a closing connection). Class 3 has no site, so this is noted, not designed.
+    - **Rows (PR 1):**
+      - O1: a router-side `sendFinalFrameAndClose` after the move: one answered entry; the generation checks refuse an older connection's close; the router answer is taken once; then the element is enqueued.
+      - O2: a writer drop from the sync phase (nested) marks all three fields before the keeper's step returns.
+      - O3: the census is complete. A lint, or a row per site, lists each caller with its class. Mutant: call the helper from a command → 0a's C5 trap.
 - **"Both readers"** (the exit criterion): while the six interim acts still run (PR 1 to PR 5), every decision point has two kinds of reader, the acts (host code inside a worker act) and the model's own readers (validates, applies, steps). Both read ONE copy, the model's: an act reads it through its access in the act's segment. The host keeps no writable mirror of a moved field. PR 1's row reads one field per moved table from both sides at the same decision point and compares; its mutant keeps a host mirror and writes only one side.
 - PR 1 comes after 0b (and so after 0a), keeps ActFreezeLint at `== 6`, and gets its own release A/B against its pre-move parent (#621).
 
@@ -267,7 +295,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.9 answers Code-1's PR 1 prep from the helpers' source at `9b0e2ca92` (TA+Outbound:56–166; the caller list by `git grep` at that commit, in the table); the per-caller classification is PR 1's census. Rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -338,3 +366,12 @@ Probes: none — rev 6.8 moves the ledger read into a prepare's run from Review'
 |---|---|
 | Ledger read | joinStart reads the connection ledger in a new `.prepare("ledger")` before `run`, whose worker makes no await and no act; `run`'s validate reads the plain `LiveConnection` from its resolved value, so a replay sees it; J3 covers a change after the read |
 | Pins | Unchanged (6 → 5 → 4 → 2 → 0; 15 → 14 → 8 → 3 → 0): the prepare makes no act and no await; a PR 3 row pins that |
+
+## Rev 6.9 (Code-1's PR 1 prep)
+
+| Point | Change |
+|---|---|
+| Q1 | The outbound helpers' writes to moved fields split into machine functions plus a host part; a caller reaches the model part by its context (answered entry, in-segment query or nested entry, never from a command); the caller list at `9b0e2ca92`; rows O1–O3; the census is a PR 1 deliverable |
+| Q2 | `JoiningSession` splits: the model keeps `playerID`, the slot, the ticket and `inTurn`; the held events and the deferred inbound stay host-side, keyed by session and ticket, and are cleared by commands |
+| Q3 | No merged key: the `UInt64` start key names a start; `joinAttempts`' `SessionID` key names a session's current attempt |
+| Nits | Review's v6.8 nits (the ledger prepare's worker; `isLiveConnection`'s `Bool?` mapped) |
