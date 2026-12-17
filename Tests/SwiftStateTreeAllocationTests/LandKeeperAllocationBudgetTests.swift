@@ -274,22 +274,33 @@ extension LandKeeperAllocationBudgetTests {
         _ registry: HostWorkRegistry, _ a: HostWorkCategory, _ b: HostWorkCategory,
         index: Int, control: inout AllocationCounterBox?
     ) throws {
-        let armed = allocation_counter_arm()
-        let first = registry.begin(a)
-        let second = registry.begin(b)
-        let accepted = first.accepted()
-        let park = registry.park(second, owner: 1, while: { true })
-        let held = registry.observe()
-        let released = park.map { registry.release($0) }
-        let replied = first.replied()
-        let busy = registry.observe()
-        let ended = registry.end(first) && registry.end(second)
-        if index == -1 { control = AllocationCounterBox() }
-        let count = allocation_counter_disarm()
-        try #require(armed == 0)
-        #expect(count == (index == -1 ? 1 : 0), "host work sample \(index)")
-        #expect(accepted && released == true && replied && ended)
+        // Keep the same registrations and snapshots alive across measurements.
+        // Assertions and failure messages run only after the counter stops.
+        func measure<T>(_ operation: String, expected: Int64 = 0, _ body: () -> T) throws -> T {
+            let armed = allocation_counter_arm()
+            let value = body()
+            let count = allocation_counter_disarm()
+            try #require(armed == 0)
+            #expect(count == expected, "host work sample \(index), \(operation)")
+            return value
+        }
+
+        let first = try measure("begin first") { registry.begin(a) }
+        let second = try measure("begin second") { registry.begin(b) }
+        let accepted = try measure("accepted") { first.accepted() }
+        let park = try measure("park") { registry.park(second, owner: 1, while: { true }) }
+        let held = try measure("observe held") { registry.observe() }
+        let released = try measure("release") { park.map { registry.release($0) } }
+        let replied = try measure("replied") { first.replied() }
+        let busy = try measure("observe busy") { registry.observe() }
+        let counts = try measure("category reads") { (busy[a].busy, busy[b].busy) }
+        let endedFirst = try measure("end first") { registry.end(first) }
+        let endedSecond = try measure("end second") { registry.end(second) }
+        if index == -1 {
+            try measure("positive control", expected: 1) { control = AllocationCounterBox() }
+        }
+        #expect(accepted && released == true && replied && endedFirst && endedSecond)
         #expect(held.outstanding == 2 && held.isAtRest)
-        #expect(busy[a].busy == 1 && busy[b].busy == 1)
+        #expect(counts.0 == 1 && counts.1 == 1)
     }
 }
