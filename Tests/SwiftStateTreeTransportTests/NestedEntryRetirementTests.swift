@@ -23,9 +23,11 @@ final class BorrowTrace: Sendable {
     struct Delivery: Equatable, Sendable { let nested: Bool; let output: String }
     struct Match: Equatable, Sendable { let nested: Bool; let player: String; let sessions: [String] }
     struct Mark: Equatable, Sendable { let player: String; let byRetire: Bool; let removed: Bool }
+    /// A flip timeout sent to the adapter's core: armed due `due`, or cancelled (`due` nil).
+    struct FlipTimer: Equatable, Sendable { let arm: UInt64; let due: TurnInstant? }
     struct End: Equatable, Sendable { let nested: Bool; let session: String; let cause: String; let returned: Int?; let index: [UInt64]; let records: [UInt64] }
 
-    private let state = Mutex<(takes: [Take], deliveries: [Delivery], matches: [Match], ends: [End], marks: [Mark])>(([], [], [], [], []))
+    private let state = Mutex<(takes: [Take], deliveries: [Delivery], matches: [Match], ends: [End], marks: [Mark], flipTimers: [FlipTimer])>(([], [], [], [], [], []))
 
     var takes: [Take] { state.withLock { $0.takes } }
     var deliveries: [Delivery] { state.withLock { $0.deliveries } }
@@ -37,6 +39,9 @@ final class BorrowTrace: Sendable {
     func match(_ match: Match) { state.withLock { $0.matches.append(match) } }
     func end(_ end: End) { state.withLock { $0.ends.append(end) } }
     func mark(_ mark: Mark) { state.withLock { $0.marks.append(mark) } }
+    func flipTimer(_ timer: FlipTimer) { state.withLock { $0.flipTimers.append(timer) } }
+    /// Each flip timeout arm and cancel, in order.
+    var flipTimers: [FlipTimer] { state.withLock { $0.flipTimers } }
     /// Each removal of a join answer's own-leave mark, in order.
     var marks: [Mark] { state.withLock { $0.marks } }
     /// Each `.actionsEnd` of `session`, with both indexes read right after.
@@ -82,6 +87,9 @@ extension TransportAdapter {
                     return false
                 case let .ownLeaveMark(player, _, byRetire, removed):
                     trace.mark(.init(player: player.rawValue, byRetire: byRetire, removed: removed))
+                    return false
+                case let .flipTimer(arm, due):
+                    trace.flipTimer(.init(arm: arm, due: due))
                     return false
                 }
             }

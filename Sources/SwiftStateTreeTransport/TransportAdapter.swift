@@ -332,6 +332,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         /// skipped (`byRetire`, `removed` false), or the leave's fallback after delivery removed
         /// it (`removed`: whether it was still there).
         case ownLeaveMark(PlayerID, Epoch, byRetire: Bool, removed: Bool)
+        /// A flip timeout sent to the core (the P11 rows): armed due `due`, or cancelled (nil).
+        case flipTimer(arm: UInt64, due: TurnInstant?)
     }
 
     /// Tests only (#1625 PR C): sees the adapter's deliveries and retire matches, on its actor.
@@ -790,6 +792,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             if let arm = timeoutArm {
                 timeoutArm = nil
                 adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
+                #if DEBUG
+                _ = adapter.adapterTraceForTesting?(.flipTimer(arm: arm, due: nil))
+                #endif
             }
             attemptEnd?.endFlip(outcome)
             if let continuation {
@@ -2104,6 +2109,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         #endif
         coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, due: due))
         waiter.timeoutArm = arm
+        #if DEBUG
+        _ = adapterTraceForTesting?(.flipTimer(arm: arm, due: due))
+        #endif
     }
 
     /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
