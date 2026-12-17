@@ -351,8 +351,11 @@ extension JoinFlipBeforeCommitTests {
         // The joiner's first action, in the window.
         let envelope = ActionEnvelope(typeIdentifier: String(describing: AnsweredBeforeCommitAction.self), payload: AnyCodable(AnsweredBeforeCommitAction()))
         await adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "first", action: envelope)), from: session)
+        // The fixture's settle: the action goes through the adapter's core (#1312 M2) before
+        // its turn, so a keeper-only settle could step before it arrived (#1626 b).
         for _ in 0 ..< 8 where (await keeper.currentState().actionsBy[player.rawValue] ?? 0) == 0 {
-            _ = await keeper.testPort.settle(within: testHangBound)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
             await keeper.stepTickOnce() // keeper-entry: allow steps the action's turn by hand
         }
         #expect(await keeper.currentState().actionsBy == [player.rawValue: 1], "the first action wasn't handled as the bound player's")
