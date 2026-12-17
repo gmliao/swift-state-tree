@@ -1,0 +1,26 @@
+# commit a63677697127c844678376ccc3fc470ea158d385 · source census (git grep / git show), no toolchain
+$ every .player sent to the transport from Sources, Examples, Tools (non-test): none besides the adapter-side expansions
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:61:                pendingEventManager.queueTargeted(target: .player(playerID), body: eventBody, stamp: stamp, digest: digest)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:116:            transportTarget = .player(playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4508:                    enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: .player(playerID), holding: frame)))
+$ every direct transport send or sendBatch outside tests
+Sources/SwiftStateTreeTransport/Transport.swift:160:        await sendBatch(frames.map { ($0.data, .session($0.sessionID)) })
+Tools/AutobahnEcho/Sources/AutobahnEcho/main.swift:35:        await transport.send(message, to: .session(sessionID))
+$ the adapter expands .player through its own membership
+185:    func sessionIDs(for target: EventTarget, holding frame: EncodedFrame? = nil) -> [SessionID] {
+193:        case .player(let playerID):
+195:            for sessionID in membershipSessionIDs(for: playerID) {
+$ the transport-level .player route and where it starts
+512:        case let .player(playerID):
+513:            guard let sessionIDs = playerSessions[playerID] else {
+549:            case let .player(playerID):
+704:    package func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
+705:        guard let mapping = mapSession(sessionID, for: playerID, connectionGeneration: connectionGeneration) else { return nil }
+706:        _ = commitMapping(sessionID, for: playerID, owner: mapping.owner)
+2898:    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
+$ the writer: one consumer task, frames then closes, in order
+67:struct OutboundElement: Sendable {
+210:        self.consumer = Task {
+211:            for await element in stream {
+215:                    await transport.sendSessionFrames(element.frames)
+218:                    await transport.closeSessionAfterQueuedFrames(closing.sessionID, generation: closing.generation, with: closing.close)

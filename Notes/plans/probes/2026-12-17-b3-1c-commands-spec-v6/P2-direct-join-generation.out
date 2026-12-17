@@ -1,0 +1,15 @@
+# commit a63677697127c844678376ccc3fc470ea158d385 · source census (git show), no toolchain
+$ the connection ledger: a lock-protected map read without awaiting the transport
+255:    private let liveConnections = Mutex<[SessionID: UInt64]>([:])
+408:        liveConnections.withLock { $0.removeAll() }
+615:        liveConnections.withLock { $0[sessionID] = generation }
+655:        liveConnections.withLock { _ = $0.removeValue(forKey: sessionID) }
+774:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? {
+775:        liveConnections.withLock { $0[sessionID] == generation }
+$ mapSession with a nil generation maps whatever connection is live at the call
+717:    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64, owner: UInt64)? {
+718-        guard let queue = sessionQueues[sessionID] else { return nil }
+719-        if let connectionGeneration, queue.generation != connectionGeneration { return nil }
+720-        lastMappingOwner += 1
+$ the ended direct start (a start with no generation and a completed disconnect)
+3139:        let endedDirectStart = joinAttempt == nil && connectionGeneration == nil
