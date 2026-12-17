@@ -735,19 +735,24 @@ package actor TransportAdapter: TransportDelegate {
         let attemptEnd: JoinAttemptEnd?
         var result: Result<Void, JoinFlipError>?
         var continuation: CheckedContinuation<Void, any Error>?
-        /// Drops the waiter's flip timeout on the adapter's core (#1625 C3).
-        var cancelTimeout: (() -> Void)?
+        /// The waiter's flip timeout on the adapter's core (#1625 C3): its arm, dropped when the
+        /// waiter resolves. Stored, not a closure: an asserts compiler crashes in SIL
+        /// verification on an actor-isolated closure capturing `unowned self` here (#1673).
+        var timeoutArm: UInt64?
 
         init(ticket: SessionTicket, attemptEnd: JoinAttemptEnd?) {
             self.ticket = ticket
             self.attemptEnd = attemptEnd
         }
 
-        func resolve(_ outcome: Result<Void, JoinFlipError>) {
+        /// Resolves the waiter, on its adapter (`adapter` drops the flip timeout on its core).
+        func resolve(_ outcome: Result<Void, JoinFlipError>, on adapter: isolated TransportAdapter) {
             guard result == nil else { return }
             result = outcome
-            cancelTimeout?()
-            cancelTimeout = nil
+            if let arm = timeoutArm {
+                timeoutArm = nil
+                adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
+            }
             attemptEnd?.endFlip(outcome)
             if let continuation {
                 self.continuation = nil
@@ -2030,7 +2035,7 @@ package actor TransportAdapter: TransportDelegate {
     private var nextFlipTimerArm: UInt64 = 0
 
     private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
-        joinWaiters[sessionID]?.resolve(.failure(.superseded))
+        joinWaiters[sessionID]?.resolve(.failure(.superseded), on: self)
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
@@ -2047,7 +2052,7 @@ package actor TransportAdapter: TransportDelegate {
         commitSeamsForTesting.removeValue(forKey: .beforeFlipTimerArm)?(self)
         #endif
         coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, due: due))
-        waiter.cancelTimeout = { [unowned self] in self.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm)) }
+        waiter.timeoutArm = arm
     }
 
     /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
@@ -2212,7 +2217,7 @@ package actor TransportAdapter: TransportDelegate {
                 "reason": .string("\(reason)"),
             ])
         }
-        waiter.resolve(.failure(reason))
+        waiter.resolve(.failure(reason), on: self)
     }
 
     /// The router answered the flip of `attemptEnd`'s join (#546 B3-3c): its resolved waiter is
@@ -2698,7 +2703,7 @@ package actor TransportAdapter: TransportDelegate {
             _ = took
         }
         // The join's caller gets the join's error; nobody awaits this waiter.
-        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected))
+        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected), on: self)
         sessionTickets.end(joining.ticket)
         membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
         releasePlayerSlotIfUnused(joining.playerID, endingAttemptOf: sessionID)
@@ -5908,7 +5913,7 @@ package actor TransportAdapter: TransportDelegate {
             // Before the JoinResponse is enqueued below: once the client holds it, the router
             // must already answer a second join as joined (#867).
             joining.inTurn.attemptEnd?.markFlipped()
-            joinWaiters[flip.sessionID]?.resolve(.success(()))
+            joinWaiters[flip.sessionID]?.resolve(.success(()), on: self)
         }
         #if DEBUG
         if capturesJoinCommits, inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
