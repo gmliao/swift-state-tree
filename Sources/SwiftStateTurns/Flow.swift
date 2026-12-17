@@ -669,10 +669,12 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     package let signal: FlowTypeCheck?
     /// The group an instance joins, from the begin's value (`signalFlow(…, group:)`), or nil.
     package let signalGroup: (@Sendable (any FlowValue) -> String)?
-    /// How many signals an instance may queue: at least 1 (`buildRefusal`).
+    /// How many signals an instance may queue: at least 1 (`end()` traps, `buildRefusal` names it
+    /// for a hand-built definition).
     package let signalBound: Int
     /// Every signal must arrive: the first link is a step link and every other link comes after
-    /// the last step link (`buildRefusal`), so a signal is never queued, only dropped after the end.
+    /// the last step link (`end()` traps, `buildRefusal` names it for a hand-built definition), so a
+    /// signal is never queued, only dropped after the end.
     package let signalsMustArrive: Bool
     /// `signalFlow`'s default bound (plan §3.2).
     package static var defaultSignalBound: Int { 8 }

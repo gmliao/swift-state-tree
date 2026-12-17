@@ -268,11 +268,10 @@ extension FlowHost {
     /// is declared:
     /// - `group`: the group an instance joins, from the begin's value, evaluated once at the
     ///   begin; the engine's index is keyed by the definition and the group.
-    /// - `bound`: how many signals an instance may queue (at least 1, checked by
-    ///   `FlowSet.add`); one more ends it with `FlowError.signalBound`.
+    /// - `bound`: how many signals an instance may queue (at least 1, checked by `end()`); one
+    ///   more ends it with `FlowError.signalBound`.
     /// - `mustArrive`: the first link is a step link and every other link comes after the last
-    ///   step link, so a signal is never queued, only dropped after the end (checked by
-    ///   `FlowSet.add`).
+    ///   step link, so a signal is never queued, only dropped after the end (checked by `end()`).
     package static func signalFlow<Call: FlowValue, S: FlowValue>(
         _ name: String, call: Call.Type, signal: S.Type, group: (@Sendable (Call) -> String)? = nil,
         bound: Int = FlowDefinition<Self>.defaultSignalBound, mustArrive: Bool = false
@@ -864,8 +863,9 @@ extension FlowEnding where Failure == NoFailureExit {
 
 extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Cancelled == CancelledExit, Failure == FailureExit {
     /// The finished flow's definition, for both kinds of `end()`. Traps unless each label names
-    /// one link, the acquires match the links', `.unsuperseded()` fits and at most one link
-    /// claims a scope: a flow is checked once, when it is built.
+    /// one link, the acquires match the links', `.unsuperseded()` fits, at most one link claims a
+    /// scope, and a signal flow's bound and `mustArrive` layout hold: a flow is checked once,
+    /// when it is built.
     func assembled() -> FlowDefinition<M> {
         // `fatalError`, so the message names the flow in a release build too.
         if parts.links.isEmpty { fatalError("flow \(parts.name): it has no link: a flow begins with its first link") }
@@ -881,7 +881,7 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
             fatalError("flow \(parts.name): an exit is missing")
         }
-        return FlowDefinition(
+        let definition = FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
             refusesDuringDrain: parts.refusesDuringDrain, passesDrainSeams: parts.passesDrainSeams,
             isTeardown: parts.isTeardown,
@@ -891,6 +891,11 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             generation: parts.generation,
             signal: parts.signal, signalGroup: parts.signalGroup, signalBound: parts.signalBound,
             signalsMustArrive: parts.signalsMustArrive)
+        // #1637 PR 1b: the signal bound and `mustArrive`'s layout, refused here as the other
+        // build checks are, so no refused signal definition exists (`buildRefusal` names the same
+        // for a hand-built one).
+        if let refusal = definition.signalRefusal { fatalError("flow \(refusal)") }
+        return definition
     }
 }
 

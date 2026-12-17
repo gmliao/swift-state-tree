@@ -4,8 +4,9 @@ import Testing
 
 // #1637 PR 1b-1 (plan `Notes/plans/2026-12-16-flow-engine-loops-and-signals.md` §3.2.1, §3.2):
 // the typed spelling of a signal flow. `signalFlow(...)` writes the definition's signal settings,
-// `buildRefusal` names a bound below 1 and a `mustArrive` layout that would queue a signal (the
-// predicate: `FlowSet.add(TypedSignalFlow)`, PR 1b-2, enforces it, with its own test), and
+// `end()` traps on a bound below 1 and on a `mustArrive` layout that would queue a signal, as on
+// its other build checks; `buildRefusal` names the same for a hand-built definition (these rows,
+// since a trap has no row on the development Mac), and
 // a signal step routes a signal to `onSignal` and every other wake to its body. The engine
 // delivers no signal before PR 1b-2, so the routing rows call the erased link directly.
 
@@ -71,6 +72,21 @@ private func notingResolving<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller,
     }
 }
 
+/// A valid signal flow's links.
+private func validLinks() -> [FlowLink<FlowProbeMachine>] {
+    ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self))).links
+}
+
+/// A hand-built definition over `links`: `end()` would trap on the refused settings.
+private func handBuilt(_ links: [FlowLink<FlowProbeMachine>], signal: Bool = true, bound: Int = 8,
+                       mustArrive: Bool = false) -> FlowDefinition<FlowProbeMachine> {
+    FlowDefinition<FlowProbeMachine>(
+        name: "Hand", links: links, onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+        onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) }, onCancelled: { _, _ in .failed(CancellationError()) },
+        onFailure: { _, _, error in .failed(error) },
+        signal: signal ? FlowTypeCheck(MatchSignal.self) : nil, signalBound: bound, signalsMustArrive: mustArrive)
+}
+
 @Suite("#1637 PR 1b-1: a signal flow's typed spelling", .timeLimit(.minutes(2)))
 struct FlowSignalBuilderTests {
     @Test("signalFlow writes the signal type, the group, the bound and mustArrive; a plain flow takes no signals")
@@ -100,34 +116,33 @@ struct FlowSignalBuilderTests {
         #expect(plain.buildRefusal == nil)
     }
 
-    @Test("T1, the predicate: buildRefusal names a signal bound below 1", arguments: [0, -1])
+    @Test("T1, the predicate: buildRefusal names a signal bound below 1 (end() traps on it)", arguments: [0, -1])
     func boundBelowOne(_ bound: Int) {
-        let definition = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, bound: bound)))
-        #expect(definition.buildRefusal == "Match: its signal bound is \(bound): an instance may queue at least 1 signal")
+        let definition = handBuilt(validLinks(), bound: bound)
+        #expect(definition.buildRefusal == "Hand: its signal bound is \(bound): an instance may queue at least 1 signal")
+        #expect(handBuilt(validLinks(), bound: 1).buildRefusal == nil)
     }
 
     @Test("T2, the predicate: buildRefusal names a mustArrive layout without a first step link, or with a link before the last step link")
     func mustArriveLayout() {
-        let gateFirst = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true)
-            .wait("park", key: { _, _ in "k" })))
-        #expect(gateFirst.buildRefusal == "Match: every signal must arrive, so its first link is a step link (a signal is never queued)")
+        // The links of valid typed flows (no `mustArrive`), hand-built with it.
+        let gateFirst = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self)
+            .wait("park", key: { _, _ in "k" }))).links
+        #expect(handBuilt(gateFirst, mustArrive: true).buildRefusal == "Hand: every signal must arrive, so its first link is a step link (a signal is never queued)")
 
-        let gateBetween = ended(noting(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true), "first")
-            .apply("between", yields: Int.self) { _, _, value in value }, "last"))
-        #expect(gateBetween.buildRefusal == "Match: every signal must arrive, but its link between comes before its last step link last (a signal there would be queued)")
+        let gateBetween = ended(noting(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self), "first")
+            .apply("between", yields: Int.self) { _, _, value in value }, "last")).links
+        #expect(handBuilt(gateBetween, mustArrive: true).buildRefusal == "Hand: every signal must arrive, but its link between comes before its last step link last (a signal there would be queued)")
 
         let stepsThenApply = ended(noting(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true), "first"), "second")
             .apply("after", yields: Int.self) { _, _, value in value })
+        #expect(stepsThenApply.signalsMustArrive)
         #expect(stepsThenApply.buildRefusal == nil)
     }
 
     @Test("the predicate: buildRefusal names a hand-built definition that must have every signal arrive but takes none")
     func mustArriveWithoutSignals() {
-        let definition = FlowDefinition<FlowProbeMachine>(
-            name: "Hand", links: [], onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
-            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) }, onCancelled: { _, _ in .failed(CancellationError()) },
-            onFailure: { _, _, error in .failed(error) }, signalsMustArrive: true)
-        #expect(definition.buildRefusal == "Hand: every signal must arrive, but it takes no signals")
+        #expect(handBuilt(validLinks(), signal: false, mustArrive: true).buildRefusal == "Hand: every signal must arrive, but it takes no signals")
     }
 
     @Test("a signal step routes a signal to onSignal, with the token, and every other wake to its body")
