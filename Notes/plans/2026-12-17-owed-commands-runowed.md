@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.6 (C5: a command reserves its own credits; a deciding step reserves none; see Rev 0.6 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.7 (C5 names a command's nil reservation, and when a credit is worth reserving; see Rev 0.7 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -124,6 +124,12 @@ The order class is what `binding.defersDelivery` reads at the hand-off, not `nes
 ### C5. A command decides nothing
 - The hook runs host code only.
 - **It may `post` mail to its own core.** `post` is nonisolated and appends to the mailbox without an entry (TA:233). The mail steps at that core's next entry, before that entry's own work (`takeMailBeforeStep`). An outcome a command produces later comes back this way, or as an answered entry made by a task the command launched (B3-1c's pattern, spec v6.5), as an independent input that its own turn decides. **A command may reserve and spend a credit within its own body (`reserveMail`, TA:249); a deciding step reserves none.** A step can't hold a credit: the model holds plain values only, and an unspent credit is a class that retains its actor. A credit stashed by a step in a host table would leak on a refused or settled step, which owes nothing to release it.
+  - **The nil arm.** `reserveMail()` returns nil inside a command body too, once `mailCreditLimit` credits are outstanding. A command whose outcome must reach its core then does one of two things:
+    - launches a task that makes an answered entry instead (never refused; the preferred path);
+    - or, when the outcome can't wait for a task, fail-stops through the same path as `refusedOwed`: it closes and notes the lost decision as a land failure.
+    
+    It never drops the outcome silently. A command whose post may be lost (a wake whose absence the core tolerates) may post plainly and ignore a refusal, and its C8 declaration says so.
+  - **What a credit buys here.** A credit reserved and spent within one synchronous body buys only the slot past the mailbox's ordinary capacity; nothing waits in between. So a command reaches for one only when its mail must reach the core and a task's answered entry doesn't fit: an outcome needed at the core's next entry, before any task could run. Where an answered entry fits, that is the path.
 - **It may not enter any core of its domain:** no `send`, `query`, `checkedQuery` or `receiveAndQuery`, and no keeper port call that runs a keeper turn synchronously (`assumeIsolated` into `syncTurnNow`, for example).
   - The hand-off sets a domain-level `runningOwed` (a field of `DomainDelivery`, set and cleared around `runOwed`). For a core with no binding, the core's own `runningOwed` is used. Every member's `beginEntry` and `submit` check it in DEBUG.
   - The check doesn't read `top`. During O1's hand-off `top` is nil (P5), so a `top`-based check would miss a command entering the core that drains.
@@ -234,7 +240,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 - Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
 Probes: none — rev 0.4 adds no probe: C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 Probes: none — rev 0.5 is a wording fix to C5 and one more R9 case; nothing new to establish.
-Probes: none — rev 0.6 is text: where a credit may be reserved follows from Review's probed must-fix on spec v6.4 (`FlowValue` is `PlainData & Sendable`, `MailCredit` is a final class that retains its actor).
+Probes: none — rev 0.7 is text: the nil arm is `reserveMail`'s documented return (TurnActor:180–190). Rev 0.6 is text: where a credit may be reserved follows from Review's probed must-fix on spec v6.4 (`FlowValue` is `PlainData & Sendable`, `MailCredit` is a final class that retains its actor).
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
 
@@ -273,3 +279,7 @@ C5's "why another member's turn is excluded" said such work "sends or posts" a r
 ## Rev 0.6 (credits)
 
 C5 said a credited post is reserved in the deciding step. A step can't hold a credit (the model holds plain values, and a credit retains its actor), and a credit a step stashed in a host table would leak on a refused or settled step. C5 now says a command may reserve and spend a credit within its own body, and a deciding step reserves none; R17 reads "a credited post reserved by the command". B3-1c itself uses no credit (spec v6.5).
+
+## Rev 0.7 (Review's GO on rev 0.6, a nit)
+
+C5 names the nil arm of a command's own `reserveMail()`: launch a task making an answered entry, or fail-stop through `refusedOwed`'s path; never a silent drop, unless the post is one the core tolerates losing and the C8 declaration says so. It also notes that a credit reserved and spent in one synchronous body buys only the past-capacity slot, so a command reaches for one only where a task's answered entry doesn't fit.
