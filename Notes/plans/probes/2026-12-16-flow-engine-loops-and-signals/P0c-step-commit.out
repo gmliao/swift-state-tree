@@ -1,0 +1,11 @@
+# commit 6b3061fbdc069496cbd3ac5def55564f219e2fe7 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS debug
+test rc=0
+P0c-2 answer=success 1 kept=[] live=false exits=["f1 drain"]
+P0c-4 answer=success 1 live=false exits=["f1 framework(generationEnded(began: 0, current: Optional(1)))"]
+P0c-1 kept=[] live=false answer=landShuttingDown
+P0c-3 kept=[] live=false answer=landShuttingDown waiters=0
+✔ Test "P0c-2: .first answers the caller and idles; flowEnd(skippingCommitted: true)" passed after 0.003 seconds.
+✔ Test "P0c-4: .first answers and idles, fenced by epoch; epoch moves, flowEndStale" passed after 0.003 seconds.
+✔ Test "P0c-1: .first idles with no answer; flowEnd(skippingCommitted: true)" passed after 0.004 seconds.
+✔ Test "P0c-3: .first waits on a key (no answer: .wait refuses one); flowEnd(skippingCommitted: true)" passed after 0.004 seconds.
+✔ Test run with 4 tests in 1 suite passed after 0.004 seconds.
