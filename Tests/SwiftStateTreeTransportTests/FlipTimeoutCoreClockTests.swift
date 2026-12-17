@@ -24,6 +24,7 @@ private struct FlipClockFixture {
 
     init() async {
         let definition = Land("flip-timeout-clock", using: FlipTimeoutClockState.self) {
+            AccessControl { UnverifiedTakeover() }  // the supersede row takes over by name, without a token (#1097 step 6)
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
         clock = HeldTurnClock()
@@ -73,7 +74,11 @@ struct FlipTimeoutCoreClockTests {
             return
         }
         f.clock.advance(to: start + f.flipTimeout)
-        #expect(await withinHangBound { _ = try? await join.value }, "the join never ended")
+        guard await withinHangBound({ _ = try? await join.value }) else {
+            Issue.record("the join never ended")
+            await f.keeper.forceShutdown()
+            return
+        }
         await #expect(throws: JoinFlipError.timeout) { try await join.value }
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1)
         await f.keeper.forceShutdown()
@@ -97,10 +102,12 @@ struct FlipTimeoutCoreClockTests {
         await f.keeper.forceShutdown()
     }
 
-    /// Review on K2 (2): the rejoin resolves the first waiter (its timer dropped) and arms its own,
-    /// in one segment, so one timer remains; the first's ticket fences any fire of its own.
-    @Test("a rejoin of the session keeps only its own timer")
-    func aRejoinKeepsOnlyItsOwnTimer() async throws {
+    /// Review on K2 (2): a newer session of the player supersedes the joining one (one session per
+    /// player, #92), which resolves its waiter (its timer dropped), and arms its own, so one timer
+    /// remains. The core's sleeper still wakes at the first's due instant (a later deadline doesn't
+    /// restart it), finds nothing due, and sleeps on to the newer join's.
+    @Test("a superseding join keeps only its own timer; the superseded one's due instant fires nothing")
+    func aSupersedingJoinKeepsOnlyItsOwnTimer() async throws {
         let f = await FlipClockFixture()
         let start = f.clock.now
         let first = await f.join(SessionID("s1"), as: PlayerID("p1"))
@@ -110,14 +117,26 @@ struct FlipTimeoutCoreClockTests {
             return
         }
         f.clock.move(to: start + .seconds(10))
-        let second = await f.join(SessionID("s1"), as: PlayerID("p1"))
-        #expect(await f.clock.waitForSleep(until: start + .seconds(10) + f.flipTimeout), "no flip timeout was armed for the rejoin")
-        _ = try? await first.value
-        #expect(await f.adapter.pendingWork(.timers) == 1, "the first join's timer outlived its waiter")
+        let second = await f.join(SessionID("s2"), as: PlayerID("p1"))
+        guard await withinHangBound({ _ = try? await first.value }) else {
+            Issue.record("the superseded join never ended")
+            await f.keeper.forceShutdown()
+            return
+        }
+        await #expect(throws: JoinFlipError.superseded) { try await first.value }
+        #expect(await f.adapter.pendingWork(.timers) == 1, "the superseded join's timer outlived its waiter")
+        // The superseded join's due instant: a stale wake.
+        f.clock.advance(to: start + f.flipTimeout)
+        #expect(await f.clock.waitForSleep(until: start + .seconds(10) + f.flipTimeout), "the core's sleeper didn't move on to the newer join's timer")
+        #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil, "the superseded join's due instant fired a timeout")
         f.clock.advance(to: start + .seconds(10) + f.flipTimeout)
-        #expect(await withinHangBound { _ = try? await second.value }, "the rejoin never ended")
+        guard await withinHangBound({ _ = try? await second.value }) else {
+            Issue.record("the newer join never ended")
+            await f.keeper.forceShutdown()
+            return
+        }
         await #expect(throws: JoinFlipError.timeout) { try await second.value }
-        #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1, "one timeout, the rejoin's")
+        #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1, "one timeout, the newer join's")
         await f.keeper.forceShutdown()
     }
 

@@ -28,6 +28,15 @@ package struct AdapterMachine: FlowHost {
         case lagTimerStop
         /// The lag timer's wake: `flush` runs the pass (`.lagViewNeeded`).
         case lagWake
+        /// Arms an in-turn join's flip timeout (#1625 C3): a timer of `.flipTimer(arm)` on the
+        /// core's clock, `after` from this step. `after` is what is left of the join's budget,
+        /// read once when its waiter starts.
+        case armFlipTimeout(arm: UInt64, SessionID, ticket: SessionTicket, after: Duration)
+        /// Drops an armed flip timeout: its waiter resolved (flipped, failed or superseded).
+        case cancelFlipTimeout(arm: UInt64)
+        /// The flip timeout's timer: `flush` runs the timeout's chain (`.flipTimeoutDue`), which
+        /// acts only while `ticket` is the session's admission and the session still joins.
+        case flipTimeoutDue(arm: UInt64, SessionID, ticket: SessionTicket)
         /// Sets the optional detail on recorded sync outputs; the next plan reads it (B2-D8).
         case setSyncStreamDetail(SyncStreamRecordingDetail)
         case result(FlowSeam, Result<any FlowValue, any Error>)
@@ -136,6 +145,8 @@ package struct AdapterMachine: FlowHost {
         case lagViewNeeded(epoch: UInt64)
         /// Flush the overflow report after the mail step releases its write borrow.
         case recoverEntryNotices
+        /// An in-turn join's flip timeout fired: `flush` runs its chain (`runFlipTimeout`).
+        case flipTimeoutDue(SessionID, ticket: SessionTicket)
         /// A join attempt's answer was taken: `flush` decides it from the actor's state and
         /// applies the decision (plan §R5.4, §R6.11).
         case decideJoinAnswer(JoinAttemptIdentity)
@@ -228,6 +239,9 @@ package struct AdapterMachine: FlowHost {
         case flow(FlowInstanceID)
         /// The lag timer's wake: live while the timer runs.
         case lagTimer
+        /// An in-turn join's flip timeout (#1625 C3), by its arm: live while it is armed. A rejoin
+        /// of the session arms a new one; the old waiter's resolve drops the old.
+        case flipTimer(UInt64)
         /// The debug freeze: live while a span is held. Its request is the settle; its timer is
         /// the auto-resume (plan §2.1).
         case freeze
@@ -417,6 +431,14 @@ package struct AdapterMachine: FlowHost {
             lagTimerInterval = nil
         case .lagWake:
             if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
+        case let .armFlipTimeout(arm, session, ticket, after):
+            _ = turn.start(.flipTimer(arm))
+            turn.timer(at: turn.now + after, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
+        case .cancelFlipTimeout(let arm):
+            if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+        case let .flipTimeoutDue(arm, session, ticket):
+            turn.emit(.flipTimeoutDue(session, ticket: ticket), for: .flipTimer(arm))
+            turn.end(.flipTimer(arm))
         case .result, .resume, .timer:
             flowRoute(input, &turn)
         case .membership(let item), .disconnect(let item):

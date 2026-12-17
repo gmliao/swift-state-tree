@@ -720,6 +720,10 @@ struct JoinStartEndTests {
     private func scene() async throws -> Scene {
         let clock = HeldTurnClock()
         let f = await RegisterSessionFixture(clock: clock)
+        // No flip timeout: it would sleep on this clock too (#1625 C3) and stay parked after its
+        // flip until its due instant, which the parked-sleep counts here would take for a start's
+        // deadline. FlipTimeoutCoreClockTests pins the flip timer.
+        await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         try await f.libraryJoin(SessionID("s1"), ClientID("c1"), as: PlayerID("p1"))
         await f.adapter.onConnect(sessionID: s3, clientID: c3)
         let holds = HoldRegistry<TransportAdapterHoldPoint>()

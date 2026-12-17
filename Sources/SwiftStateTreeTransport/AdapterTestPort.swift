@@ -26,13 +26,13 @@ extension AdapterMachine {
     /// step starts and no step ends must be here.
     package static func isLiveAtRest(_ key: Key) -> Bool {
         switch key {
-        case .joinAnswers, .land, .lagTimer, .entryRetires, .actionCompletions: return true
+        case .joinAnswers, .land, .lagTimer, .entryRetires, .actionCompletions, .flipTimer: return true
         case .flow, .freeze, .freezeResume, .inboundDrain, .action: return false
         }
     }
 
     /// The names of `isLiveAtRest`'s keys, for the row that checks them against the source.
-    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions"]
+    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions", "flipTimer"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
     /// no untracked effect is in flight unless parked on a test gate, and no key is live but the

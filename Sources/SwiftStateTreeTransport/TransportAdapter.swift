@@ -733,7 +733,8 @@ package actor TransportAdapter: TransportDelegate {
         let attemptEnd: JoinAttemptEnd?
         var result: Result<Void, JoinFlipError>?
         var continuation: CheckedContinuation<Void, any Error>?
-        var timeout: Task<Void, Never>?
+        /// Drops the waiter's flip timeout on the adapter's core (#1625 C3).
+        var cancelTimeout: (() -> Void)?
 
         init(ticket: SessionTicket, attemptEnd: JoinAttemptEnd?) {
             self.ticket = ticket
@@ -743,8 +744,8 @@ package actor TransportAdapter: TransportDelegate {
         func resolve(_ outcome: Result<Void, JoinFlipError>) {
             guard result == nil else { return }
             result = outcome
-            timeout?.cancel()
-            timeout = nil
+            cancelTimeout?()
+            cancelTimeout = nil
             attemptEnd?.endFlip(outcome)
             if let continuation {
                 self.continuation = nil
@@ -2023,6 +2024,9 @@ package actor TransportAdapter: TransportDelegate {
         joinDeadline ?? JoinTimeoutConfig.currentBudget.map { now + $0 }
     }
 
+    /// The last flip timeout arm's ID (`.flipTimer`, #1625 C3).
+    private var nextFlipTimerArm: UInt64 = 0
+
     private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
         joinWaiters[sessionID]?.resolve(.failure(.superseded))
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
@@ -2030,17 +2034,20 @@ package actor TransportAdapter: TransportDelegate {
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
         let deadline = Self.flipDeadline(joinDeadline: joinDeadline)
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
-        waiter.timeout = Task { [weak self] in
-            guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
-            await adapter.runFlipTimeout(sessionID: sessionID, ticket: ticket)
-        }
+        // A timer of the adapter's core, on its clock (#1625 C3), armed with what is left of the
+        // budget now. A send, not `turn.timer`: this runs in the keeper's in-step admission, outside
+        // any step of the adapter's core.
+        nextFlipTimerArm += 1
+        let arm = nextFlipTimerArm
+        coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, after: timeout))
+        waiter.cancelTimeout = { [unowned self] in self.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm)) }
     }
 
     /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
     /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
     /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
     /// adapter's end) does nothing, as an unrun queue item did.
-    private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
+    func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
         nextFlipTimeoutKey += 1
         let key = nextFlipTimeoutKey
         pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)

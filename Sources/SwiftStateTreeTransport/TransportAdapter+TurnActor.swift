@@ -42,6 +42,7 @@ extension TransportAdapter: TurnActor {
             case let .actionAnswer(context, outcome): flushActionAnswer(context, outcome)
             case .actionFinished: noteActionResponseFinished()
             case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
+            case let .flipTimeoutDue(session, ticket): Task { await self.runFlipTimeout(sessionID: session, ticket: ticket) }
             case .freezeReleased(let generation):
                 // In the release's segment, as today's release reads it (TA's `runSyncNow`).
                 coreSend("debugFreezeReleased", .freezeResumeStart(generation: generation, keepsEvents: debugFreezeKeepsEventsUnsent))
