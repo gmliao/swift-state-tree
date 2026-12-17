@@ -1184,9 +1184,6 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// start naming another definition), before anything was delivered or queued.
     package var signalsRefused = 0
 
-    /// #1637: the host effects committed step rounds owe, in commit order, until the host takes
-    /// them (`flowTakeOwed`).
-    package var owed: [M.FlowOwed] = []
     /// Wrong pairings the engine detected: a value of another type than its seam's
     /// (`FlowError.mismatch`), or a caller's flow begun with no caller (`FlowError.noCaller`). A
     /// trigger's flow has nobody to answer, so this count is what says it happened. It counts
@@ -1366,10 +1363,6 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// (`borrowing` before the decision, `inout` to `apply`). `FlowNoFrame` for a host with
     /// nothing to lend; such a host keeps the frameless spelling of every entry and link.
     associatedtype Frame = FlowNoFrame
-    /// #1637: a host effect a step round owes (`FlowStepNext.owes`): committed with its step and
-    /// taken by the host after the entry (`flowTakeOwed`), in the same step, after the final
-    /// check; a settled step drops it. `Never` for a host whose steps owe nothing.
-    associatedtype FlowOwed: PlainData & Sendable = Never
     var flows: FlowTable<Self> { get set }
     /// The host's flows. The engine calls this several times in a step, so it returns
     /// definitions built once and kept in the behavior; a host that builds its chains here
@@ -1494,7 +1487,7 @@ package struct FlowStaging<M: FlowHost> {
     /// #1637: instances whose timer a step round disarmed.
     var timerClears: [FlowInstanceID] = []
     /// #1637: the host effects this step's rounds owe, committed with it.
-    var owes: [M.FlowOwed] = []
+    var owes: [M.Owed] = []
     /// #1637 D2: each touched instance's caller as it stood when the step first touched it (the
     /// begin's caller for a begun one). A settled step answers these, whatever a dropped round
     /// staged.
@@ -1696,14 +1689,6 @@ extension FlowHost {
     /// Whether `instance` is still in the table: a begin that ended its instance at once leaves
     /// none (#1266).
     package func flowIsLive(_ instance: FlowInstanceID) -> Bool { flows.records[instance] != nil }
-
-    /// #1637: the host effects committed step rounds owe, in commit order; the host runs them in
-    /// the same step, after the entry returned.
-    package mutating func flowTakeOwed() -> [FlowOwed] {
-        let owed = flows.owed
-        flows.owed.removeAll()
-        return owed
-    }
 
     /// The failed land's framework answer; `exit` stamps the record's link into it.
     var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "", at: nil)) }
@@ -3605,7 +3590,10 @@ extension FlowHost {
         for id in staging.timerClears where flows.records[id]?.timerAt == nil {
             turn.core.rt.dropTimer(of: Self.flowKey(id))
         }
-        flows.owed.append(contentsOf: staging.owes)
+        // #1637, #546 B3-1c 0a: what the committed rounds owe joins the core's owed list, in
+        // commit order; the entry's end hands it to the host's `runOwed`. A settled or
+        // fail-stopped step never reaches here, so its rounds' commands are dropped.
+        for command in staging.owes { turn.owe(command) }
         for (id, link, request, deadline) in staging.requests {
             guard var record = flows.records[id] else { continue }
             if fileRequest(&record, id, link, request, deadline, &turn) {
@@ -3883,7 +3871,6 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.wakesConsumed)
             PlainDataCheck.field(table.signalsDropped)
             PlainDataCheck.field(table.signalsRefused)
-            PlainDataCheck.field(table.owed)
         }
     }
 }
@@ -4032,7 +4019,7 @@ package enum FlowEvent: Sendable {
 extension FlowHost where Frame == FlowNoFrame {
     /// `flowRoute(_:_:_:)` for a frameless host: the entry's result (its handoffs), or nil when
     /// `input` wasn't the engine's (#1637: a frameless host reads what the entry returns, as a
-    /// framed one does; the owed effects come from `flowTakeOwed()`).
+    /// framed one does; the owed commands reach the host's `runOwed`, #546 B3-1c 0a).
     @discardableResult
     package mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> FlowEntryResult? {
         var frame = FlowNoFrame()

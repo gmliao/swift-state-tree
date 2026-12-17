@@ -45,6 +45,11 @@ public protocol TurnMachine: Sendable {
     associatedtype BarrierKey: TurnKey = Never
     /// What a waiting caller holds; handed back to the machine however its wait ends.
     associatedtype BarrierPayload: Sendable = Never
+    /// A command a committed step owes its host (#546 B3-1c step 0a): staged with `Turn.owe`,
+    /// handed to the host's `TurnActor.runOwed` once at the end of the entry that committed it,
+    /// in commit order. A command performs what its step decided; it decides nothing. Default:
+    /// none, and the hand-off folds away.
+    associatedtype Owed: PlainData & Sendable = Never
 
     /// How `input` is admitted. Default: normal, with no hold and no scope.
     ///

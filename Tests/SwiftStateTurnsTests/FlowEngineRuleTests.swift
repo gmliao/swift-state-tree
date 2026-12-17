@@ -2846,6 +2846,8 @@ private final class ProbeMailPoster: @unchecked Sendable {
 // the real current incarnation in the synchronous gap before deferred cancel.
 private actor DeliveryFlowHost: TurnActor, DomainMember {
     let core: TurnCore<FlowProbeMachine>
+    /// The probe machine owes strings (#546 B3-1c 0a); this host's flows owe none.
+    func runOwed(_ owed: [String]) {}
     nonisolated let domain: TurnDomain
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let events: Fixture

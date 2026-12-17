@@ -64,6 +64,13 @@ final class DomainDelivery: @unchecked Sendable {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var scheduled = false
+    /// A member's `runOwed` is running (#546 B3-1c 0a C5): an entry into any member of the
+    /// domain from a command stops. Read in debug builds only; it doesn't use `top`, which is
+    /// nil while a drain's batch hands off.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var runningOwed = false
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif

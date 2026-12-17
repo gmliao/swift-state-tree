@@ -105,6 +105,12 @@ extension ProbeAccess: CustomReflectable {
 actor FlowProbeActor: TurnActor, FlowFenceHost {
     typealias ReturnPoint = ProbeReturnPoint
 
+    /// Every `runOwed` hand-off, one element per entry that ended with an owing core (#546
+    /// B3-1c 0a); `owedRun` flattens them in commit order.
+    private(set) var owedHandOffs: [[String]] = []
+    var owedRun: [String] { owedHandOffs.flatMap { $0 } }
+    func runOwed(_ owed: [String]) { owedHandOffs.append(owed) }
+
     let core: TurnCore<FlowProbeMachine>
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let fixture: Fixture

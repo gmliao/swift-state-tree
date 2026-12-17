@@ -188,37 +188,37 @@ package struct FlowStepNext<M: FlowHost>: ~Copyable {
         case .none: false
         }
     }
-    package var owes: [M.FlowOwed]
+    package var owes: [M.Owed]
 
-    package init(_ then: consuming FlowStepThen<M>, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) {
+    package init(_ then: consuming FlowStepThen<M>, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) {
         self.then = then
         self.answer = answer
         self.owes = owes
     }
 
     package static func request(_ ask: any FlowValue, payload: consuming FlowOpaquePayload = .empty, deadline: Duration? = nil,
-                                timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+                                timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.request(ask, payload: payload, deadline: deadline, timer: timer), answer: answer, owes: owes)
     }
-    package static func keep(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func keep(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.keep(timer: timer), answer: answer, owes: owes)
     }
-    package static func idle(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func idle(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.idle(timer: timer), answer: answer, owes: owes)
     }
     /// Parks the caller, so it takes no answer: a round that answers and parks can't be written.
-    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil, owes: [M.Owed] = []) -> Self {
         Self(.wait(key, timeout: timeout), owes: owes)
     }
-    package static func open(_ value: any FlowValue, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func open(_ value: any FlowValue, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.open(value), answer: answer, owes: owes)
     }
-    package static func exit(_ end: FlowStepEnd, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func exit(_ end: FlowStepEnd, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.exit(end), answer: answer, owes: owes)
     }
     /// No answer token here: the engine answers a still-unanswered caller with the exit's value.
     package static func exit(_ end: FlowStepEnd, abandoning ask: any FlowValue, payload: consuming FlowOpaquePayload = .empty,
-                             deadline: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
+                             deadline: Duration? = nil, owes: [M.Owed] = []) -> Self {
         Self(.exitAbandoning(end, ask: ask, payload: payload, deadline: deadline), owes: owes)
     }
 }
@@ -238,7 +238,7 @@ package struct FlowStepSummary<M: FlowHost> {
     package let then: Then
     /// The value the round answered its caller with, if it answered.
     package let answer: (any FlowValue)?
-    package let owes: [M.FlowOwed]
+    package let owes: [M.Owed]
 }
 
 extension FlowStepNext {

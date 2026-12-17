@@ -43,6 +43,8 @@ public struct TurnStats: Sendable, Equatable {
     public var emptyMailboxWakes = 0
     /// Posts refused because the mailbox was full (the first pending mail wins).
     public var refusedMail = 0
+    /// Commands a nested send owed, dropped and given to `refusedOwed` (#546 B3-1c 0a H3).
+    public var owedRefused = 0
 
     @inlinable public init() {}
 }
@@ -102,6 +104,10 @@ public final class TurnCore<M: TurnMachine> {
     /// The machine takes mail. A constant once specialized, as `usesFollowUps`: every
     /// mailbox path folds away for a machine that keeps the default (`Never`).
     @inlinable static var usesMailbox: Bool { M.Mail.self != Never.self }
+    /// The machine owes its host commands (#546 B3-1c 0a). A constant once specialized: a
+    /// machine that keeps the default (`Never`) never stages one, and every entry's hand-off
+    /// folds away.
+    @inlinable static var owes: Bool { M.Owed.self != Never.self }
 
     // Release builds skip the runtime exclusivity checks on the core's own state (#621): with
     // the core inlined into its adopter, each use of a stored var otherwise pays a
@@ -193,6 +199,26 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var inSegment = false
+    /// The commands committed steps owe the host (`Turn.owe`), in commit order (#546 B3-1c 0a).
+    /// Empty at every entry's begin; the entry's end hands the whole list to `runOwed`.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var owed: [M.Owed] = []
+    /// Tests: the owed list now (0a R2: a command reading it in its hook sees it empty).
+    package var owedForTesting: [M.Owed] { owed }
+    /// The host's `runOwed` is running for this core (a core with no domain binding; a bound
+    /// core uses its domain's flag): an entry into the core from a command stops (0a C5).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var runningOwed = false
+    /// An entry is open: `beginEntry` ran and its `endEntry` hasn't (0a H1/H2). An entry
+    /// function's `defer { endEntryIfOpen() }` closes it on every exit.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var entryOpen = false
     /// This core's step path reported itself unspecialized (`TurnDiagnostics`): once per core.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)

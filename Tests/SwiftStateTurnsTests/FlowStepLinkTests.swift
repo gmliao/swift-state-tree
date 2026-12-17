@@ -236,7 +236,7 @@ struct FlowStepLinkTests {
         fixture.open("k")
         #expect(await answer(task) == "\(FlowError.stepKeepAfterResult(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [9])
     }
 
@@ -324,7 +324,7 @@ struct FlowStepLinkTests {
         // No rollback: the refused round's model writes stay.
         #expect(await actor.read { $0.committed } == [3])
         #expect(await actor.read { $0.log } == ["round first", "round timer", "round timer"])
-        #expect(await actor.read { $0.flows.owed } == ["round 2 owe"], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == ["round 2 owe"], "the refused round's owed effect landed")
     }
 
     @Test("`failures: true`: a deadline still takes `onFailure`; the body isn't woken")
@@ -371,7 +371,7 @@ struct FlowStepLinkTests {
         actor.clock.advance(to: 1)
         #expect(await actor.waitForQuiescence(.timers))
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [7])
         #if DEBUG
         let exits = await actor.read { $0.flows.exitLog }
@@ -401,7 +401,7 @@ struct FlowStepLinkTests {
         let actor = FlowProbeActor([definition], fixture: fixture)
         #expect(await answer(call(actor, 1)) == "\(FlowError.stepWaitWithAnswer(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [8])
     }
 
@@ -465,7 +465,7 @@ struct FlowStepLinkTests {
             var run = Run()
             run.log = await actor.read { $0.log }
             run.committed = await actor.read { $0.committed }
-            run.owed = await actor.read { $0.flows.owed }
+            run.owed = await actor.owedRun
             run.asks = actor.calls.all.compactMap { ($0.1.ask as? ProbeRequest)?.value }
             #if DEBUG
             run.exits = await actor.read { $0.flows.exitLog }

@@ -492,7 +492,7 @@ struct FlowSignalTests {
         }
         #expect(await answer(task) == "\(FlowError.waitInSignalFlow(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == (onSignal ? [1, 2] : [1]))
     }
 
