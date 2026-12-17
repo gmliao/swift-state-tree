@@ -8,7 +8,9 @@
 
 import Foundation
 import Logging
+import Synchronization
 import Testing
+import SwiftStateTurns
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
@@ -81,14 +83,25 @@ struct HostRemovalFixture {
     var keeper: LandKeeper<HostRemovalState> { harness.land.keeper }
     var adapter: TransportAdapter { harness.adapter }
 
+    final class JoinHook: Sendable {
+        let callback = Mutex<(@Sendable () -> Void)?>(nil)
+    }
+    let joinHook: JoinHook
+
     init(recording: Bool = false, logger: Logger? = nil) async throws {
+        let hook = JoinHook()
+        joinHook = hook
         let definition = Land("keeper-only-leave", using: HostRemovalState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
                 HandleAction(HostRemovalPendingAction.self).prepare { _, action, _ in
                     HostRemovalPendingResolver(key: action.key)
                 } apply: { _, _, _, _ in HostRemovalPendingReply(ok: true) }
-                OnJoin { state, _ in state.joins += 1 }
+                OnJoin { state, _ in
+                    state.joins += 1
+                    let callback = hook.callback.withLock { $0 }
+                    callback?()
+                }
                 OnLeave { state, _ in state.leaves += 1 }
             }
         }
@@ -321,7 +334,7 @@ extension LandKeeper where State == HostRemovalState {
     /// until it refuses, then releases `hold`, in one segment of the executor the adapter's core
     /// shares with this keeper, so the core can't take its mailbox in between: the parked
     /// notices meet a full mailbox.
-    fileprivate func fillThenRelease(_ adapter: TransportAdapter, _ hold: EntryNoticeHold) -> (refusedBefore: Int, refusedAfter: Int, phase: KeeperEntryNoticeSink.Phase) {
+    fileprivate func fillThenRelease(_ adapter: TransportAdapter, _ hold: EntryNoticeHold, parkNext: Bool = false) -> (refusedBefore: Int, refusedAfter: Int, phase: KeeperEntryNoticeSink.Phase) {
         let sink = adapter.entryNoticeSink
         var posted = 0
         while adapter.post(.entryRemoved(PlayerID("junk-\(posted)"), Epoch(rawValue: 1))), posted < 1 << 16 {
@@ -329,6 +342,7 @@ extension LandKeeper where State == HostRemovalState {
         }
         let before = sink.refusedDeliveries
         hold.release()
+        if parkNext { hold.park.hold() }
         return (before, sink.refusedDeliveries, sink.phase)
     }
 }
@@ -394,6 +408,129 @@ struct KeeperOnlyLeaveLostNoticeTests {
         #expect(await f.isJoined("s2"))
         #expect(await live.closes.isEmpty)
         #expect(await live.sent == frames)
+    }
+
+    @Test("T1b: a join takes the relist through its in-step failure check")
+    func relistDuringJoin() async throws {
+        let f = try await HostRemovalFixture()
+        let old = try await f.join("p1", session: "s1", client: "c1")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        try #require(hold.park.takeAll().count == 1)
+        let live = try #require(f.keeper.liveTurns)
+        let credits = try #require(live.keeperBehavior.flowReads?.credits)
+        let takes = RecoveryCount()
+        credits.holdsForTesting.voidTaken = { consumer in
+            if consumer == .inStepTake { takes.record() }
+        }
+        // The adjacent void is an independent witness of which take ran.
+        f.joinHook.callback.withLock { callback in
+            callback = { [weak keeper = f.keeper] in
+                keeper?.requestEntryRelist()
+                keeper?.wakeVoidedJoins()
+            }
+        }
+        try await f.keeperJoin("q", client: "c2", session: "s2")
+        try await expectRetired(f, old)
+        #expect(takes.arrivalCount == 1)
+    }
+
+    @Test("T4b: recovery posts through its credit even with no ordinary keeper slots")
+    func fullKeeperMailbox() async throws {
+        let f = try await HostRemovalFixture()
+        let old = try await f.join("p1", session: "s1", client: "c1")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        let live = try #require(f.keeper.liveTurns)
+        try await f.adapter.recoverWithFullKeeperMailbox(live, hold)
+        try await expectRetired(f, old)
+    }
+
+    /// Refuse a real removal, then park the recovery snapshot before the shared
+    /// executor can take another job. The returned hold owns that snapshot alone.
+    private func lostRemoval(_ f: HostRemovalFixture) async throws -> (HostRemovalConnection, EntryNoticeHold, Epoch) {
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let generation = try #require(await f.generation("p1"))
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        try #require(hold.parked == [.removed(PlayerID("p1"), generation)])
+        let loss = await f.keeper.fillThenRelease(f.adapter, hold, parkNext: true)
+        try #require(loss.phase == .overflowed)
+        await f.takeNotices()
+        try await settle(f)
+        try #require(hold.parked == [.listed([:], mark: generation)])
+        try #require(await f.isJoined("s1"))
+        return (connection, hold, generation)
+    }
+
+    @Test("T3/T3b: a delayed result cannot retire a join newer than the snapshot", arguments: [false, true])
+    func newerJoinSurvivesDelayedList(delayedPull: Bool) async throws {
+        let f = try await HostRemovalFixture()
+        let (old, hold, mark) = try await lostRemoval(f)
+        let newer = try await f.join("q", session: "s2", client: "c2")
+        let generation = try #require(await f.generation("q"))
+        try #require(generation > mark)
+        try #require(await f.isJoined("s2"))
+        if delayedPull {
+            // Deliver the old result directly as mail after admission, bypassing the sink.
+            let notices = hold.park.takeAll()
+            guard case let .listed(entries, watermark) = notices.first else {
+                Issue.record("missing snapshot")
+                return
+            }
+            try #require(f.adapter.post(.entriesListed(entries, mark: watermark)))
+        } else {
+            #expect(hold.release() == 1)
+        }
+        try await expectRetired(f, old)
+        #expect(await f.isJoined("s2"))
+        #expect(await newer.closes.isEmpty)
+    }
+
+    @Test("T4: refusal of the snapshot triggers another recovery")
+    func refusedListRecoversAgain() async throws {
+        let recoveries = RecoveryCount()
+        let logger = Logger(label: "notice") { _ in RecoveryHandler(count: recoveries) }
+        let f = try await HostRemovalFixture(logger: logger)
+        let (old, hold, _) = try await lostRemoval(f)
+        let loss = await f.keeper.fillThenRelease(f.adapter, hold)
+        try #require(loss.phase == .overflowed)
+        #expect(loss.refusedAfter == loss.refusedBefore + 1)
+        await f.takeNotices()
+        try await expectRetired(f, old)
+        #expect(recoveries.arrivalCount == 2)
+    }
+
+    @Test("T7: a snapshot delivered after the closing latch leaves teardown in charge")
+    func listedAfterClosingLatch() async throws {
+        let f = try await HostRemovalFixture()
+        let (old, hold, _) = try await lostRemoval(f)
+        await f.adapter.endSessionTicketsForTeardown()
+        #expect(hold.release() == 1)
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await !old.closes.contains(SessionClose.Code.removedByHost))
+    }
+
+    @Test("T9: a takeover with a relist in flight closes the old connection once with 4017")
+    func takeoverWithRelist() async throws {
+        let f = try await HostRemovalFixture()
+        let old = try await f.join("p1", session: "s1", client: "c1")
+        let g = try #require(await f.generation("p1"))
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        f.joinHook.callback.withLock { callback in
+            callback = { [weak keeper = f.keeper] in keeper?.requestEntryRelist() }
+        }
+        try await f.keeperJoin("p1", client: "c9", session: "s9")
+        try await settle(f)
+        let replacement = try #require(await f.generation("p1"))
+        try #require(replacement > g)
+        #expect(hold.parked == [.removed(PlayerID("p1"), g), .listed([PlayerID("p1"): replacement], mark: replacement)])
+        hold.release()
+        try await settle(f)
+        #expect(await old.closes == [SessionClose.Code.superseded])
+        #expect(await !f.isJoined("s1"))
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
     }
 
     private func settle(_ f: HostRemovalFixture) async throws {
@@ -505,8 +642,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
     /// H2: a removal notice in the adapter's mailbox, not yet stepped, when a keeper step calls
     /// into the adapter (a takeover's kick: `retireSessionInStep` → `endSupersededSession`, whose
     /// core queries take the mailbox first). The retire must not run inside the keeper's step.
-    @Test("A removal pending in the adapter's mailbox during a keeper step's port call: the retire runs outside the step")
-    func pendingRemovalDuringAnInStepPortCall() async throws {
+    @Test("T6: a removal or list taken by an in-step port call retires outside the step", arguments: [false, true])
+    func pendingRemovalDuringAnInStepPortCall(listed: Bool) async throws {
         let f = try await HostRemovalFixture(recording: true)
         _ = try await f.join("p1", session: "s1", client: "c1")
         let other = try await f.join("p2", session: "s2", client: "c2")
@@ -516,7 +653,11 @@ struct KeeperOnlyLeaveRetireInStepTests {
         try await f.keeperLeave("p2", client: "c2", session: "s2")
         _ = hold.park.takeAll()
         let appended = TestGate()
-        let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p2"), g2), afterAppend: { await appended.arrive() }) }
+        let g1 = try #require(await f.generation("p1"))
+        let mail: AdapterMachine.Mail = listed
+            ? .entriesListed([PlayerID("p1"): g1], mark: g2)
+            : .entryRemoved(PlayerID("p2"), g2)
+        let posting = Task { await f.adapter.postForTesting(mail, afterAppend: { await appended.arrive() }) }
         #expect(await appended.waitForArrivals(1), "control: the removal wasn't appended")
         let violations = await f.keeper.reentryViolationsForTesting
         _ = await f.counts()
@@ -533,5 +674,23 @@ struct KeeperOnlyLeaveRetireInStepTests {
         #expect(await f.keeper.syncStreamCounterForTesting() > streamBefore, "the retire's clear wasn't recorded")
         #expect(await f.adapter.sessionsRemovedByHost == 1, "p2's session wasn't retired")
         #expect(await other.closes == [SessionClose.Code.removedByHost])
+    }
+}
+
+private extension TransportAdapter {
+    /// Fill both mailboxes on the shared executor. Uncredited voids queue harmless
+    /// cancellation scans. No keeper job can run until the adapter has recovered.
+    func recoverWithFullKeeperMailbox(_ live: LiveLandTurns, _ hold: EntryNoticeHold) throws {
+        let inbox = try #require(live.mailbox)
+        for _ in 0..<inbox.capacity { _ = live.post(.joinVoided) }
+        try #require(!live.post(.joinVoided))
+        for _ in 0..<(mailbox?.capacity ?? 0) {
+            _ = post(.entryRemoved(PlayerID("filler"), Epoch(rawValue: 1)))
+        }
+        hold.release()
+        try #require(entryNoticeSink.phase == .overflowed)
+        _ = waiterCountForTesting(.backgroundIdle)
+        #expect(entryNoticeSink.phase == .live)
+        #expect(inbox.creditCountsForTesting.creditedQueued == 1)
     }
 }
