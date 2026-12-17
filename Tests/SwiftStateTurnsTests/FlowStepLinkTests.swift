@@ -197,6 +197,40 @@ struct FlowStepLinkTests {
         #expect(await actor.read { $0.flows.settlements } == 1)
     }
 
+    /// 0a R4 (#546 B3-1c, Review on #1694): the round OWES, and then the step's final check fails
+    /// (the land failed during the step), so the step settles. Its owes must not reach `runOwed`:
+    /// the engine stages them only after the final check. Mutant M1 (stage before the check)
+    /// turns it red.
+    @Test("R4: a round that owes, in a step whose final check then fails: nothing reaches runOwed")
+    func owesDroppedWhenFinalCheckFailsAfterRound() async {
+        let fixture = Fixture()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("SettleOwes", call: Int.self)
+            .step("answer", yields: Int.self) { model, _, _, _, answer in
+                model.committed.append(1)
+                guard let token = consume answer else { return .exit(.done(0), owes: ["exit owe"]) }
+                return .idle(answer: token.reply(9), owes: ["settled owe"])
+            })], fixture: fixture, board: board)
+        board.fail("checked")
+        let result = await answer(call(actor, 1))
+        #expect(result.contains("landFailed"), "\(result)")
+        #expect(await actor.read { $0.flows.settlements } == 1)
+        #expect(await actor.owedRun == [], "a settled step's owed commands reached runOwed")
+    }
+
+    /// 0a R4's control: the same round with no failure hands its owes to `runOwed`, once.
+    @Test("R4 control: the same owing round, with no failure, hands its owes off once")
+    func owesHandedOffWhenRoundCommits() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("CommitOwes", call: Int.self)
+            .step("answer", yields: Int.self) { _, _, _, _, answer in
+                guard let token = consume answer else { return .exit(.done(0)) }
+                return .idle(answer: token.reply(9), owes: ["committed owe"])
+            })], fixture: fixture)
+        #expect(await answer(call(actor, 1)) == "success 9")
+        #expect(await actor.owedRun == ["committed owe"])
+    }
+
     @Test("`.keep` on the request's own result is refused (`.idle` is the spelling)")
     func keepAfterResultRefused() async {
         let fixture = Fixture()
