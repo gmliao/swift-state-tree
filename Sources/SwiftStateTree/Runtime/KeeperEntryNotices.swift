@@ -7,6 +7,9 @@ import SwiftStateTurns
 package enum KeeperEntryNotice: Sendable, Equatable {
     /// `player`'s entry of this generation was removed (a leave, a rolled-back join).
     case removed(PlayerID, Epoch)
+    /// A snapshot covers only entries issued through the mark, even if a newer join
+    /// binds its session before the adapter takes this notice.
+    case listed([PlayerID: Epoch], mark: Epoch)
 }
 
 /// The package protocol an adapter that owns an entry notice sink conforms to: the keeper

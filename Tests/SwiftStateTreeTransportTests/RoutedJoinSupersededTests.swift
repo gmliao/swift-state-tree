@@ -1912,6 +1912,60 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(await adapter.sessionsRemovedByHost == 0)
     }
 
+    enum ListTiming: Sendable, CaseIterable { case listOnly, removalAndList, afterReturn }
+
+    @Test("T5/T5b/T5c: an owed leave keeps its decided answer across a relist", arguments: ListTiming.allCases)
+    func relistDuringOwedLeave(timing: ListTiming) async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        let keeper = h.container.keeper
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let leaving = TestGate()
+        let returned = TestGate()
+        let ended = TestGate()
+        defer { leaving.open(); returned.open(); ended.open() }
+        if timing == .afterReturn {
+            await h.router.installHolds(HoldRegistry.at(.afterAdmit) { await returned.arrive() })
+        }
+        await keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound))
+        let player = PlayerID("p1")
+        let generation = try #require(await keeper.entryGenerationForRetireTests(player))
+        try #require(await adapter.isJoined(sessionID: session))
+        // Remove the same generation while the owed call is held. Its eventual
+        // return finds no entry left. Control exactly which notices reach the mark.
+        await keeper.installHolds(nil)
+        let hold = adapter.holdEntryNoticesForTesting()
+        try await keeper.leaveEntry(playerID: player, generation: generation)
+        try #require(hold.park.takeAll() == [.removed(player, generation)])
+        if timing == .removalAndList {
+            adapter.entryNoticeSink.post(.removed(player, generation))
+            _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        }
+        if timing == .afterReturn {
+            leaving.open()
+            try #require(await returned.waitForArrivals(1, within: testHangBound))
+            try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() })
+            #expect(await adapter.isJoined(sessionID: session), "the failed session stays bound until disconnect")
+        }
+        adapter.entryNoticeSink.post(.listed([:], mark: generation))
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        leaving.open()
+        returned.open()
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        try #require(closed)
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        #expect(await connection.events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"])
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
     /// P2 (S1): a host's removal pending when the teardown latches, before the join answer's
     /// decision: the teardown owns the session's end, so the decision answers landClosed and
     /// nothing closes it with 4018.

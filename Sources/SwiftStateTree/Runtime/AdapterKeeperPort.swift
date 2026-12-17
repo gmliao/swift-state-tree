@@ -46,6 +46,8 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     /// A join's `attemptEnded` was set with no cancel of its task (the budget's expiry, #546
     /// B3-3d 1c): wakes the keeper, so a parked join re-reads its void flag.
     nonisolated func wakeVoidedJoins()
+    /// Request a snapshot after the entry notice sink recovers from overflow.
+    nonisolated func requestEntryRelist()
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
     func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
     /// `leaveEntry`, falling to the identity leave of `clientID` and `sessionID` when the entry
