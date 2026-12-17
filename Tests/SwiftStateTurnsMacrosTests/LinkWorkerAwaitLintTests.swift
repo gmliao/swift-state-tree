@@ -6,7 +6,7 @@
 // worker (the `run:` closure of `.prepare`, `.gate` and `.step`) may await only:
 // - a SANCTIONED callee: a framework port or resolver whose result returns to the flow as the
 //   worker's result, its input (keyed by callee, permanent; #1616 later describes them as
-//   requests), or
+//   requests), or a test hold point (no state, no effect; a no-op outside tests), or
 // - an INTERIM site, frozen by (file, link label, callee) with its issue and the PR that removes
 //   it (B3-1c's PRs for the adapter's flows), with `==` semantics as `ActFreezeLint`: a new await
 //   and a stale entry both fail. The list ends empty.
@@ -175,7 +175,8 @@ enum LinkWorkerAwaitLint {
 
 extension LinkWorkerAwaitLint {
     /// A callee a worker is supposed to await, by its name as written, in any file: a framework
-    /// port or resolver whose result returns to the flow as the worker's result (its input).
+    /// port or resolver whose result returns to the flow as the worker's result (its input), or a
+    /// test hold point.
     /// Permanent; #1616 later describes each as a request. `why` says which.
     static let sanctioned: [String: String] = [
         "KeeperModel.joinRunResolvers": "the keeper join's resolvers: their results are the worker's result, the commit's input",
@@ -184,6 +185,7 @@ extension LinkWorkerAwaitLint {
         "port?.landDidFail": "the teardown port's failure notice (the drain flow carries the land's end; its requests are its effects)",
         "payload.step.handler": "the drain's AfterFinalize handler, a framework port the teardown runs",
         "ports.captured?.onLandDestroyed": "the teardown's destroyed notice, a framework port the teardown runs",
+        "holds.at": "a test hold point (no state, no effect; a no-op outside tests)",
     ]
 
     /// An interim site, frozen with `==` semantics: its issue and the change that removes it.
@@ -198,21 +200,15 @@ extension LinkWorkerAwaitLint {
     /// One entry per call site (a site awaited twice in one worker is listed twice). Lower the
     /// list when a site goes; never add one without its issue and its removing change.
     static let interim: [Interim] = [
-        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the lag sync into the model"),
-        Interim(site: Site(path: adapterFlows, link: "sync", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the lag sync into the model"),
-        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the lag sync into the model"),
-        Interim(site: Site(path: adapterFlows, link: "timeout", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the flip timeout into the model"),
-        Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the disconnect into the model"),
-        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the disconnect into the model"),
-        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c: the disconnect into the model (the keeper leave as an owed command)"),
-        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the disconnect into the model"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the join start into the model"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the join start into the model"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.mapSession"), issue: "#546", removedBy: "B3-1c: the join start into the model (the mapping as an owed command)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the join start into the model"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c: the join start into the model"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.unregisterSession"), issue: "#546", removedBy: "B3-1c: the join start into the model (the undo as an owed command)"),
-        Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c: the lane links into the model (the queued test hold)"),
+        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+        Interim(site: Site(path: adapterFlows, link: "timeout", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 2 (flipTimeout)"),
+        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.mapSession"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
+        Interim(site: Site(path: adapterFlows, link: "start", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
+        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.unregisterSession"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
     ]
 
     static let reason = "rule 6, the phase split (handler-principles.md; #1616; #546 issuecomment-7802691241): what a resolver or a request settles reaches the decision through its context or its input, never through an arbitrary await inside a link"
