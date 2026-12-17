@@ -1,0 +1,6 @@
+# commit c60927c62cacde907e459f498af95aebb018e0a1 · Python 3.13.18
+two idle reads: [('held for tick', 'held for tick'), ('held for tick', 'done'), ('done', 'done')]
+stable reads: [('held for tick', 'held for tick'), ('done', 'done')]
+uncovered with late mark: ['reply fixed', 'resumed']
+opened: False outstanding: 1 busy: 0
+opened: True outstanding: 1 busy: 1
