@@ -7,8 +7,8 @@
 #   Benchmarks/KeeperStepBench/run.sh [actions] [outdir]
 #   Benchmarks/KeeperStepBench/run.sh --self-test    (the parsing helpers, on fixtures; no perf)
 # CPUS (default 10,11) pins every run with taskset. The build is
-# `swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked`, as the
-# gate builds it; extra `swift build` arguments go in BUILD_ARGS (for example
+# `swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked -Xswiftc -DKEEPER_STEP_BENCH`,
+# including the step counters (#1625), unlike gate.sh. Extra arguments go in BUILD_ARGS (for example
 # `--disable-automatic-resolution`).
 # perf writes its files to a local temporary directory, and they are copied into the output
 # directory: on a Docker Desktop/WSL2 bind mount, perf can't write them ("Bad address"). Every perf
@@ -81,7 +81,7 @@ mkdir -p "$OUT"
 { swift --version; perf --version; } > "$OUT/env.txt" 2>&1
 META='_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable'
 read -r -a extra <<<"${BUILD_ARGS:-}"
-build=(swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked ${extra[@]+"${extra[@]}"})
+build=(swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked -Xswiftc -DKEEPER_STEP_BENCH ${extra[@]+"${extra[@]}"})
 echo "${build[*]}" > "$OUT/build-command.txt"
 "${build[@]}" 2>&1 | grep_ok -E "error:|Build complete" | tail -5
 bin="$("${build[@]}" --show-bin-path)/KeeperStepBench"
@@ -118,6 +118,14 @@ measure() {
   app=$(cat "$OUT/measure.out")
   bench_line_ok "$1" "$2" "$app" || die "unexpected bench output '$app': $1 $2"
 }
+
+# Exercise the opt-in modes on the measurement host. These are only smoke
+# checks. The paired gate compares equal completed step counts across two builds.
+for mode in clean-answer dirty-output join-churn; do
+  logged "smoke-$mode" taskset -c "$CPUS" "$bin" "$mode" 4
+  grep -Eq "^kind=$mode operations=4 steps=[1-9][0-9]* clean=[0-9]+ dirty=[0-9]+ checksum=4$" "$OUT/smoke-$mode.out" \
+    || die "missing step summary for $mode"
+done
 
 for kind in plain resolved; do
   values=()

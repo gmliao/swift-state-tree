@@ -49,6 +49,21 @@ if args.count > 1, args[1] == "adapter" {
     print("kind=adapter steps=\(done.steps) segments=\(done.segments)")
     exit(0)
 }
+#if KEEPER_STEP_BENCH
+if args.count > 1, let mode = StepWorkload(rawValue: args[1]) {
+    guard args.count == 3, let count = Int(args[2]), count >= 0 else {
+        FileHandle.standardError.write(Data("usage: KeeperStepBench <clean-answer|dirty-output|join-churn> <count>\n".utf8))
+        exit(2)
+    }
+    do {
+        try await runStepWorkload(mode, count: count)
+    } catch {
+        FileHandle.standardError.write(Data("KeeperStepBench: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+#endif
 guard args.count > 1, let kind = BenchKind(rawValue: args[1]) else {
     FileHandle.standardError.write(Data("usage: KeeperStepBench <plain|resolved> [actions] | adapter [steps] | canary | layout\n".utf8))
     exit(2)
