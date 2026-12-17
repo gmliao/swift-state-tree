@@ -129,6 +129,14 @@ package enum FlowError: Error, Equatable, Sendable {
     /// staged: the answer, the owed effects and `then` are dropped, the model writes stay, and
     /// the caller gets this failure. The framework's answer.
     case stepWaitWithAnswer(link: Int)
+    /// #1637 PR 1b: an instance of a signal flow got one more signal than its definition's
+    /// `signalBound` while they were queued. The framework's answer to its caller.
+    case signalBound(link: Int)
+    /// #1637 PR 1b (rev 0.4, S2'): a step of a signal flow returned `.wait` (only the erased
+    /// initializer can write it). Refused before anything is staged, in debug and release: the
+    /// answer, the owed effects and `then` are dropped, the model writes stay, and the caller
+    /// gets this failure. The framework's answer.
+    case waitInSignalFlow(link: Int)
 }
 
 /// What a value the host fills must be at its seam (the value a flow begins with, a request's
@@ -801,6 +809,19 @@ extension FlowDefinition {
     }
 }
 
+/// #1637 PR 1b: what a step round left for the sequence it runs in (`runStepSequence`).
+enum FlowRoundOutcome: Equatable {
+    /// The round opened the step: the next link runs.
+    case opened
+    /// The round returned `.keep` or `.idle`: the sequence's next wake may run.
+    case continues
+    /// The round requested, parked or exited.
+    case ended
+    /// The round was refused (the framework's exit), or a seam or the step's bound ended the
+    /// instance before it ran: nothing of it is the sequence's result.
+    case refused
+}
+
 /// A reply the commit hands to its host instead of sending it (`repliesThroughHost`, plan §7.5,
 /// rev 0.5.17). Step-local: the entry returns it, and nothing stores it.
 package struct FlowHandoff: Sendable {
@@ -821,9 +842,16 @@ package struct FlowEntryResult: Sendable {
     /// A begin's instance (#1266), also when the begin ended it at once (`flowIsLive` tells);
     /// nil from the other entries.
     package var begun: FlowInstanceID?
-    package init(handoffs: [FlowHandoff] = [], begun: FlowInstanceID? = nil) {
+    /// #1637 PR 1b: the instances a signal reached, in instance order: queued, or run (its
+    /// seams and the step's bound passed, its round not refused). Not an instance the bound, a
+    /// seam or a refused round ended instead, nor one the entry refused; empty from the other
+    /// entries. A step that settles keeps what it queued (the
+    /// land's end drops it, counted).
+    package var signalled: [FlowInstanceID] = []
+    package init(handoffs: [FlowHandoff] = [], begun: FlowInstanceID? = nil, signalled: [FlowInstanceID] = []) {
         self.handoffs = handoffs
         self.begun = begun
+        self.signalled = signalled
     }
 }
 
@@ -1008,6 +1036,27 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let waitAnswerStagedFirst = FlowMutations(rawValue: 1 << 46)
     /// #1637: a `.keep` round's answer on a result wake is staged before the `.keep` is checked.
     package static let keepAnswerStagedFirst = FlowMutations(rawValue: 1 << 47)
+    /// #1637 PR 1b M1: a step's own wake runs before its queued signals.
+    package static let ownWakeBeforeQueue = FlowMutations(rawValue: 1 << 48)
+    /// #1637 PR 1b M2: a signal that arrives behind a backlog at a step link runs now.
+    package static let signalRunsAsOwnWake = FlowMutations(rawValue: 1 << 49)
+    /// #1637 PR 1b M3: an own wake a signal run consumed isn't counted.
+    package static let consumedWakeUncounted = FlowMutations(rawValue: 1 << 50)
+    /// #1637 PR 1b M4: a signal flow's `.wait` round has its answer staged before the refusal.
+    package static let waitInSignalFlowStagedFirst = FlowMutations(rawValue: 1 << 51)
+    /// #1637 PR 1b M5: the bound ends an instance one signal late.
+    package static let signalBoundOffByOne = FlowMutations(rawValue: 1 << 52)
+    /// #1637 PR 1b M6: signals dropped with their instance aren't counted.
+    package static let droppedSignalsUncounted = FlowMutations(rawValue: 1 << 53)
+    /// #1637 PR 1b M7: a group is matched by its definition's name, not its index.
+    package static let groupKeyedByName = FlowMutations(rawValue: 1 << 54)
+    /// #1637 PR 1b M8: an entry's refusal is checked after the signal is queued.
+    package static let refusalAfterEnqueue = FlowMutations(rawValue: 1 << 55)
+    /// #1637 PR 1b M9: a run after the answering run of a sequence gets a token.
+    package static let tokenAfterAnswer = FlowMutations(rawValue: 1 << 56)
+    /// #1637 PR 1b M10: a later run of a sequence reads the supersede seam (an instance that
+    /// claimed earlier in the step supersedes itself).
+    package static let sequenceReadsSupersede = FlowMutations(rawValue: 1 << 57)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1067,6 +1116,11 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     package var acquired: [String] = []
     /// A failed final check consumed this instance's only event: the land's end ends it.
     package var awaitingEnd = false
+    /// #1637 PR 1b: the signals postponed for the next step link, oldest first (plain, so they
+    /// are model state and replay rebuilds them from their senders' inputs).
+    package var signals: [any FlowValue] = []
+    /// #1637 PR 1b: the instance's signal group, from its definition's `signalGroup` at the begin.
+    package var signalGroup: String?
     /// Where the instance is (`FlowPlace`), read from what it waits for (#1278 F-b).
     package var place: FlowPlace {
         let phase: FlowPlace.Phase =
@@ -1121,6 +1175,15 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var abandonedUnfiled = 0
     /// #1637: step answers refused because the caller was already answered or absent.
     package var staleAnswers = 0
+    /// #1637 PR 1b: own wakes a signal run consumed (its `.request`, `.open` or `.exit` ended the
+    /// sequence before the own wake ran).
+    package var wakesConsumed = 0
+    /// #1637 PR 1b: queued signals dropped because their instance ended before a step link ran them.
+    package var signalsDropped = 0
+    /// #1637 PR 1b: signals an entry refused (a wrong type, a definition that takes none, a typed
+    /// start naming another definition), before anything was delivered or queued.
+    package var signalsRefused = 0
+
     /// #1637: the host effects committed step rounds owe, in commit order, until the host takes
     /// them (`flowTakeOwed`).
     package var owed: [M.FlowOwed] = []
@@ -1491,6 +1554,10 @@ package struct FlowSeamPassage: Sendable, Hashable {
         /// A gate's wait that timed out, in its hook's step or at the resume that found it. The
         /// checks are handed the timeout at both, so a timeout nothing overrides is `.failure`.
         case waitExpired
+        /// #1637 PR 1b: a signal run now at a step link, or a later queued signal of a step's sequence.
+        case signal
+        /// #1637 PR 1b: a step's own wake after the queued signals of its sequence ran.
+        case ownWakeAfterSignals
     }
 
     /// What the seam checks answered. A failure carries no error: the witness holds no value.
@@ -1727,6 +1794,11 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs, begun: id)
         }
+        // #1637 PR 1b: the instance's signal group, evaluated once, from the checked value.
+        if let group = declared.signalGroup {
+            FlowTripwire.userCode("a flow's signal group")
+            record.signalGroup = group(value)
+        }
         // The stamp (#1266): the host's generation now, in the begin's step, from the call. An
         // input the core stamped at its admission for this definition compares that stamp first:
         // admitted under another generation, it ends here, before link 0.
@@ -1860,6 +1932,118 @@ extension FlowHost {
             // The gate the instance is parked in runs again, told why.
             advance(&record, id, wake: byTimer ? .timer : .released, &frame, &staging, &turn)
         }
+    }
+
+    /// #1637 PR 1b: a signal to `id`, in the host's step (plan §3.2). The erased entry: a typed
+    /// signal flow is signalled through its `FlowSignalStart`. Refused and counted
+    /// (`signalsRefused`), before anything is delivered or queued, when the instance's
+    /// definition takes no signals or `signal` isn't its type. At a step link with nothing
+    /// queued the step's `onSignal` runs now; anywhere else the signal is queued behind the
+    /// others (never a run's own wake), and one more than the definition's `signalBound` ends the
+    /// instance with `FlowError.signalBound`. An instance that is gone reaches nobody.
+    @discardableResult
+    package mutating func flowSignal(_ id: FlowInstanceID, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        flowSignal([id], signal, definition: nil, &frame, &turn)
+    }
+
+    /// #1637 PR 1b: a signal to every live instance of `definition` in `group`, in instance
+    /// order, in one step. The definition is named by its index, never its name: two definitions
+    /// that group by the same string don't share a namespace.
+    /// An empty group reaches nobody and counts nothing. An index outside the host's
+    /// definitions is refused and counted.
+    @discardableResult
+    package mutating func flowSignal(definition: Int, group: String, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        flows.stepSettled = false
+        // Fail-stop and an ended core first: they read no definition (D48).
+        if rule(.failStop), flows.landFailure != nil { return FlowEntryResult() }
+        if turn.core.rt.ended { return FlowEntryResult() }
+        guard Self.flowDefinitions(turn.behavior).indices.contains(definition) else {
+            flows.signalsRefused += 1
+            return FlowEntryResult()
+        }
+        return flowSignal(flowInstances(definition: definition, group: group, turn.behavior), signal, definition: definition, &frame, &turn)
+    }
+
+    /// #1637 PR 1b: the live instances of `definition` in `group`, in instance order. The host
+    /// reads each one's facts from its model.
+    package func flowInstances(definition: Int, group: String, _ behavior: Behavior) -> [FlowInstanceID] {
+        let definitions = Self.flowDefinitions(behavior)
+        guard definitions.indices.contains(definition) else { return [] }
+        let name = definitions[definition].name
+        return flows.records.filter { id, record in
+            guard record.signalGroup == group else { return false }
+            if mutant(.groupKeyedByName) { return Self.flowDefinitions(behavior)[record.definition].name == name }
+            return record.definition == definition
+        }.keys.sorted()
+    }
+
+    /// The signal entries' one body: `ids` in instance order, each refused, run now or queued,
+    /// all in one step. `definition`: the definition every instance must be of (a typed start's
+    /// or a group's), checked with the others before anything is delivered.
+    mutating func flowSignal(_ ids: [FlowInstanceID], _ signal: any FlowValue, definition expected: Int?,
+                             _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        flows.stepSettled = false
+        #if DEBUG
+        // A link body signalling another instance would re-enter the engine inside a step.
+        if turn.core.rt.flowDeciding { flowDecidingTrap("signalling a flow") }
+        #endif
+        // Fail-stop and an ended core: the end's walk owns every instance; nothing is delivered.
+        if rule(.failStop), flows.landFailure != nil { return FlowEntryResult() }
+        if turn.core.rt.ended { return FlowEntryResult() }
+        let definitions = Self.flowDefinitions(turn.behavior)
+        var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
+        var signalled: [FlowInstanceID] = []
+        for id in ids.sorted() {
+            guard var record = flows.records[id], !waitsForEnd(record) else { continue }
+            let definition = definitions[record.definition]
+            let refused = (expected.map { $0 != record.definition } ?? false)
+                || definition.signal == nil || definition.signal?.mismatch(signal, link: record.link) != nil
+            if refused, !mutant(.refusalAfterEnqueue) {
+                flows.signalsRefused += 1
+                continue
+            }
+            let atStep = if case .step = definition.links[record.link] { true } else { false }
+            let runsNow = atStep && record.waitKey == nil && !record.resumeQueued && record.inputTurn == nil
+                && (record.signals.isEmpty || mutant(.signalRunsAsOwnWake))
+            if !runsNow {
+                let bound = definition.signalBound + (mutant(.signalBoundOffByOne) ? 1 : 0)
+                if record.signals.count >= bound {
+                    // An instance parked at a gate's wait: its own wait is taken with its end, as
+                    // every exit outside the wait's own wake takes it.
+                    if let own = ownWait(record, &turn) { staging.takes.append(own) }
+                    exit(record, id, .framework(FlowError.signalBound(link: record.link)), &staging, &turn)
+                    continue
+                }
+                record.signals.append(signal)
+                staging.writes[id] = record
+                signalled.append(id)
+                if refused { flows.signalsRefused += 1 }
+                continue
+            }
+            if refused {
+                flows.signalsRefused += 1
+                continue
+            }
+            // A signal run is a wake: its seams, as a resume's or a timer's.
+            if let kind = seamExit(record, id, .signal, failure: nil, &turn) {
+                exit(record, id, kind, &staging, &turn)
+                continue
+            }
+            guard case .step(_, let maxRuns, _, _, _, let body) = definition.links[record.link] else { continue }
+            record.runs += 1
+            if let maxRuns, record.runs > maxRuns {
+                exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
+                continue
+            }
+            let outcome = runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn)
+            if outcome != .refused { signalled.append(id) }
+            if outcome == .opened {
+                advance(&record, id, wake: .first, &frame, &staging, &turn)
+            }
+        }
+        finishStep(&staging, &turn)
+        return FlowEntryResult(handoffs: staging.handoffs, signalled: signalled)
     }
 
     /// An `.ignoresCancel` caller's wake, sent after its flag was set (§4.5).
@@ -2550,7 +2734,7 @@ extension FlowHost {
                 }
                 let woke = wake
                 wake = .first
-                if !runStepRound(&record, id, woke, body, &frame, &staging, &turn) { return }
+                if !runStepSequence(&record, id, woke, body, &frame, &staging, &turn) { return }
             case .prepare(_, let deadline, let runsIn, let files, _, let decision):
                 FlowTripwire.userCode("a link's prepare")
                 switch files(self, frame, record.value) {
@@ -2653,15 +2837,109 @@ extension FlowHost {
         staging.writes[id] = record
     }
 
+    /// #1637 PR 1b: a step link's sequence of runs in one step (plan §3.2): the queued signals,
+    /// oldest first, then the own wake. A run that returns `.keep` or `.idle` lets the next one
+    /// run; one that returns `.request`, `.open` or `.exit` ends the sequence and consumes the
+    /// own wake (counted), and the signals still queued stay for `.request` and `.open` (an exit
+    /// drops them, counted at the record's removal). True when the step opened.
+    mutating func runStepSequence(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ woke: FlowWakeEvent,
+                                  _ body: FlowStepBody<Self>, _ frame: inout Frame,
+                                  _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
+        // The sequence's first run is charged by the loop (`advance`) and passed its seams in the
+        // entry; every later run is charged and passes them here, as a wake of its own would.
+        var ran = 0
+        if mutant(.ownWakeBeforeQueue) {
+            let outcome = runStepRound(&record, id, woke, body, &frame, &staging, &turn)
+            ran = 1
+            guard outcome == .continues else { return outcome == .opened }
+            return runQueuedSignals(&record, id, body, &ran, &frame, &staging, &turn) == .opened
+        }
+        let queued = runQueuedSignals(&record, id, body, &ran, &frame, &staging, &turn)
+        guard queued == .continues else {
+            // A run that requested, opened or exited consumed the own wake; a refusal ended the instance.
+            if queued != .refused, !mutant(.consumedWakeUncounted) { flows.wakesConsumed += 1 }
+            return queued == .opened
+        }
+        // The own wake's body runs with an empty queue (a signal is never the own wake).
+        assert(record.signals.isEmpty, "#1637 flow engine: a step's own wake ran with \(record.signals.count) signal(s) queued")
+        if ran > 0, !nextRunPasses(&record, id, .ownWakeAfterSignals, charges: true, &staging, &turn) { return false }
+        return runStepRound(&record, id, woke, body, &frame, &staging, &turn) == .opened
+    }
+
+    /// The queued signals' runs, oldest first, until one doesn't continue or the queue is empty.
+    mutating func runQueuedSignals(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID,
+                                   _ body: FlowStepBody<Self>, _ ran: inout Int, _ frame: inout Frame,
+                                   _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> FlowRoundOutcome {
+        while !record.signals.isEmpty {
+            // Every queued run passes its seams: the first one too, since a run on the link
+            // before (an `.open` that carried the queue) may have moved them in this segment.
+            if !nextRunPasses(&record, id, .signal, charges: ran > 0, &staging, &turn) { return .refused }
+            let signal = record.signals.removeFirst()
+            ran += 1
+            let outcome = runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn)
+            if outcome != .continues { return outcome }
+        }
+        return .continues
+    }
+
+    /// A run of a sequence after the step's entry: the seams an earlier run in this segment can
+    /// move read again (a moved generation and the drain, which the model it wrote holds; the
+    /// caller's cancel, set from another thread), and, with `charges`, one more run against the
+    /// step's `maxRuns` (the sequence's first run is charged by the loop). No supersede: only
+    /// another instance's claim moves it, at that instance's commit, never within this step's
+    /// sequence (and a claim this instance staged earlier in the step isn't on the table yet).
+    /// False: the instance ended here.
+    mutating func nextRunPasses(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ entry: FlowSeamPassage.Entry,
+                                charges: Bool, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
+        let kind: FlowExitKind?
+        if let stale = staleGeneration(record, turn.behavior) {
+            kind = .framework(stale)
+        } else if !record.passesDrainSeams, flowIsDraining(turn.behavior) {
+            kind = .drain
+        } else if mutant(.sequenceReadsSupersede), let scope = record.scope, flows.latest[scope] != id {
+            kind = .superseded
+        } else if callerCancelled(record, &turn) {
+            kind = .cancelled
+        } else {
+            kind = nil
+        }
+        #if DEBUG
+        let verdict: FlowSeamPassage.Verdict = switch kind {
+        case nil: .pass
+        case .drain: .drain
+        case .superseded: .superseded
+        case .cancelled: .cancelled
+        case .failure, .done, .framework: .failure
+        }
+        flows.noteSeam(FlowSeamPassage(instance: id, link: record.link, entry: entry, verdict: verdict))
+        #endif
+        if let kind {
+            exit(record, id, kind, &staging, &turn)
+            return false
+        }
+        guard charges else { return true }
+        guard case .step(_, let maxRuns, _, _, _, _) = Self.flowDefinitions(turn.behavior)[record.definition].links[record.link] else { return true }
+        record.runs += 1
+        if let maxRuns, record.runs > maxRuns {
+            exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
+            return false
+        }
+        return true
+    }
+
     /// #1637: one round of a step link: the body, then its answer, its owed effects and its
-    /// `then`. True when the step opened (the loop runs the next link).
+    /// `then`. `.opened`: the step opened (the loop runs the next link); `.continues`: the round
+    /// returned `.keep` or `.idle`, so the next wake of a sequence may run; `.ended`: the round
+    /// requested, parked, exited or was refused.
     mutating func runStepRound(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ woke: FlowWakeEvent,
                                _ body: FlowStepBody<Self>, _ frame: inout Frame,
-                               _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
+                               _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> FlowRoundOutcome {
         let link = record.link
         // Presence from the staged record (Review's pin 1): a run after an answering run in this
         // step finds the caller cleared.
-        let unanswered = mutant(.tokenFromCallersAtStart) ? staging.callersAtStart[id] != nil || record.caller != nil : record.caller != nil
+        let unanswered = mutant(.tokenFromCallersAtStart) ? staging.callersAtStart[id] != nil || record.caller != nil
+            // M9: a run after this step's answering run gets a token.
+            : record.caller != nil || (mutant(.tokenAfterAnswer) && !staging.replies.isEmpty)
         let token: FlowAnswerToken? = unanswered ? FlowAnswerToken(instance: id) : nil
         // A switch statement, not a switch expression: an asserts compiler crashes in the
         // MoveOnlyChecker on the expression form of this noncopyable enum (#1660).
@@ -2672,6 +2950,7 @@ extension FlowHost {
         case .failure(let error): stepWake = .failure(error)
         case .timer: stepWake = .timer
         case .released: stepWake = .released
+        case .signal(let value): stepWake = .signal(value)
         }
         // `now` is read lazily: a body that never reads it samples no clock (D27).
         let step = mutant(.stepNowReadsWallClock)
@@ -2690,8 +2969,10 @@ extension FlowHost {
         // (Review's G1 and fold 3 on #1650). The switch keeps its own checks, which only the
         // mutants below reach.
         let shape = next.then.shape
+        let signalFlow = Self.flowDefinitions(turn.behavior)[record.definition].signal != nil
         let refusal: FlowError? =
-            if shape == .wait, next.hasAnswer, !mutant(.waitAnswerStagedFirst) { .stepWaitWithAnswer(link: link) }
+            if shape == .wait, signalFlow, !mutant(.waitInSignalFlowStagedFirst) { .waitInSignalFlow(link: link) }
+            else if shape == .wait, next.hasAnswer, !mutant(.waitAnswerStagedFirst) { .stepWaitWithAnswer(link: link) }
             else if shape == .keep, woke.endsRequest, !mutant(.keepAnswerStagedFirst) { .stepKeepAfterResult(link: link) }
             else if shape == .wait, record.caller == nil, !mutant(.stepWaitWithoutCallerParks) { .stepWaitWithoutCaller(link: link) }
             else { nil }
@@ -2699,7 +2980,7 @@ extension FlowHost {
             // The answer, the owed effects and `then` are dropped; the model writes stay.
             _ = next.answer.take()
             exit(record, id, .framework(refusal), &staging, &turn)
-            return false
+            return .refused
         }
         // The answer: staged with the caller's clear, as one write of the round (X4).
         if let reply = next.answer.take() {
@@ -2708,7 +2989,7 @@ extension FlowHost {
                 // stay (no rollback, as for a stale answer).
                 assertionFailure("#1637 flow engine: a step's answer names instance \(reply.instance), not \(id)")
                 exit(record, id, .framework(FlowError.stepAnswerForAnotherInstance(link: link)), &staging, &turn)
-                return false
+                return .refused
             }
             if let caller = record.caller {
                 staging.replies.append((caller, .success(Self.flowReply(reply.value))))
@@ -2721,7 +3002,7 @@ extension FlowHost {
                 if mutant(.staleAnswerRunsOwes) { staging.owes.append(contentsOf: next.owes) }
                 flows.staleAnswers += 1
                 exit(record, id, .framework(FlowError.stepAnswerWithoutCaller(link: link)), &staging, &turn)
-                return false
+                return .refused
             }
         }
         // Committed only by a round that isn't refused.
@@ -2734,6 +3015,9 @@ extension FlowHost {
             }
         }
         func applyTimer(_ change: FlowTimerChange, _ record: inout FlowRecord<Self>, _ staging: inout FlowStaging<Self>) {
+            // A later run of the same step replaces what an earlier one staged (#1637 PR 1b: a
+            // sequence's runs share one step).
+            if change != .keep { staging.timers.removeAll { $0.0 == id } }
             switch change {
             case .keep: break
             case .rearm(let at):
@@ -2752,36 +3036,42 @@ extension FlowHost {
             retireInFlight(&record, &staging)
             applyTimer(timer, &record, &staging)
             stageRequest(&record, id, ask, payload.value, deadline, &staging, &turn)
-            return false
+            return .ended
         case .keep(let timer):
             // Refused before the answer is staged, above; reached here only by the mutants.
             if woke.endsRequest {
                 exit(record, id, .framework(FlowError.stepKeepAfterResult(link: link)), &staging, &turn)
-                return false
+                return .ended
             }
             staging.owes.append(contentsOf: owes)
             applyTimer(timer, &record, &staging)
             staging.writes[id] = record
-            return false
+            return .continues
         case .idle(let timer):
             staging.owes.append(contentsOf: owes)
             retireInFlight(&record, &staging)
             applyTimer(timer, &record, &staging)
             staging.writes[id] = record
-            return false
+            return .continues
         case .wait(let key, let timeout):
             // `.wait` parks the caller: with none (answered mid-flow, or a trigger's flow) it is
             // refused, as a stale answer is, not left to the gate's generic refusal. Refused before
             // the answer is staged, above; reached here only by the mutants.
             if record.caller == nil, !mutant(.stepWaitWithoutCallerParks) {
                 exit(record, id, .framework(FlowError.stepWaitWithoutCaller(link: link)), &staging, &turn)
-                return false
+                return .ended
             }
             staging.owes.append(contentsOf: owes)
+            // A signal flow's `.wait`: refused before the answer and the owed effects are staged,
+            // above; reached here only by `waitInSignalFlowStagedFirst`, after them.
+            if signalFlow {
+                exit(record, id, .framework(FlowError.waitInSignalFlow(link: link)), &staging, &turn)
+                return .refused
+            }
             retireInFlight(&record, &staging)
             applyTimer(.clear, &record, &staging)
             parkAtGate(&record, id, key, .budget(timeout), &staging, &turn)
-            return false
+            return .ended
         case .open(let value):
             staging.owes.append(contentsOf: owes)
             retireInFlight(&record, &staging)
@@ -2789,12 +3079,12 @@ extension FlowHost {
             record.value = (value as? any FlowInstanceStamped)?.stamped(id) ?? value
             record.runs = 0
             record.link += 1
-            return true
+            return .opened
         case .exit(let end):
             // The removal retires the request in flight with the key (the commit's removed loop).
             staging.owes.append(contentsOf: owes)
             endStep(&record, id, end, &staging, &turn)
-            return false
+            return .ended
         case .exitAbandoning(let end, let ask, let payload, let deadline):
             staging.owes.append(contentsOf: owes)
             let declared = Self.flowDefinitions(turn.behavior)[record.definition]
@@ -2802,7 +3092,7 @@ extension FlowHost {
             staging.abandoned.append((id, link, FlowCall(definition: record.definition, link: link, ask: ask, payload: payload.value,
                                                          owner: declared.owner, name: declared.name), deadline))
             endStep(&record, id, end, &staging, &turn)
-            return false
+            return .ended
         }
     }
 
@@ -3175,6 +3465,12 @@ extension FlowHost {
         }
     }
 
+    /// #1637 PR 1b: an instance leaves the table with its queued signals unrun: dropped and
+    /// counted, once, where its record is removed.
+    mutating func noteDroppedSignals(_ record: FlowRecord<Self>) {
+        if !mutant(.droppedSignalsUncounted) { flows.signalsDropped += record.signals.count }
+    }
+
     mutating func closeUnfiled(_ record: FlowRecord<Self>, _ id: FlowInstanceID,
                                _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         flows.unfiledClosed += 1
@@ -3183,6 +3479,7 @@ extension FlowHost {
             witness(.acquiresReleased, "\(id) \(hold)")
         }
         if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
+        noteDroppedSignals(record)
         flows.records.removeValue(forKey: id)
         witness(.exitLog, "\(id) framework(landClosed)")
         if let caller = record.caller { staging.replies.append((caller, .failure(FlowError.landClosed(at: record.place)))) }
@@ -3291,6 +3588,7 @@ extension FlowHost {
             // #1637 E1: file, retire, end the key, drop the record. An abandoned request needs
             // the live key to file; the key's end then launches its worker cancelled (P20).
             if !mutant(.abandonedAfterKeyEnd) { fileAbandoned(id, record, &staging, &turn) }
+            noteDroppedSignals(record)
             flows.records.removeValue(forKey: id)
             turn.end(Self.flowKey(id))
             if mutant(.abandonedAfterKeyEnd) { fileAbandoned(id, record, &staging, &turn) }
@@ -3409,6 +3707,11 @@ extension FlowHost {
             flows.records[id]?.timerAt = nil
             flows.records[id]?.awaitingEnd = true
         }
+        // #1637 PR 1b: the signals the step ran are consumed and the ones it queued stay queued,
+        // as the step's other events are consumed: the land's end then drops (and counts) only
+        // what never ran. Its other writes drop.
+        for (id, staged) in staging.writes where flows.records[id] != nil { flows.records[id]?.signals = staged.signals }
+        for (id, staged) in staging.removed where flows.records[id] != nil { flows.records[id]?.signals = staged.signals }
         for id in staging.consumedWaits {
             if clears {
                 flows.records[id]?.waitKey = nil
@@ -3426,6 +3729,7 @@ extension FlowHost {
         if rule(.dropStepOwnsInputTurn) { endsHere += staging.droppedInputTurns }
         for id in endsHere {
             let record = flows.records.removeValue(forKey: id)
+            if let record { noteDroppedSignals(record) }
             // D2 (#1637): the caller as it stood at the step's start, so a round that answered
             // and was settled still has it answered here.
             let caller = staging.callersAtStart[id] ?? record?.caller ?? staging.writes[id]?.caller
@@ -3452,6 +3756,7 @@ extension FlowHost {
         _ = turn.take(staging.takes)
         for id in flows.records.keys.sorted() {
             guard let record = flows.records.removeValue(forKey: id) else { continue }
+            noteDroppedSignals(record)
             witness(.exitLog, "\(id) framework(landFailed)")
             if let caller = record.caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure, at: record.place))) }
             for hold in record.acquired {
@@ -3529,6 +3834,8 @@ extension FlowRecord: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(record.inputTurn)
             PlainDataCheck.field(record.acquired)
             PlainDataCheck.field(record.awaitingEnd)
+            for signal in record.signals { PlainDataCheck.existential(signal) }
+            PlainDataCheck.field(record.signalGroup)
         }
     }
 }
@@ -3573,6 +3880,9 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.unfiledClosed)
             PlainDataCheck.field(table.abandonedUnfiled)
             PlainDataCheck.field(table.staleAnswers)
+            PlainDataCheck.field(table.wakesConsumed)
+            PlainDataCheck.field(table.signalsDropped)
+            PlainDataCheck.field(table.signalsRefused)
             PlainDataCheck.field(table.owed)
         }
     }
@@ -3744,5 +4054,19 @@ extension FlowHost where Frame == FlowNoFrame {
     package mutating func flowInputTurn(_ sequence: UInt64, _ turn: inout Turn<Self>) {
         var frame = FlowNoFrame()
         flowInputTurn(sequence, &frame, &turn)
+    }
+
+    /// #1637 PR 1b: `flowSignal(_:_:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowSignal(_ id: FlowInstanceID, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowSignal(id, signal, &frame, &turn)
+    }
+
+    /// #1637 PR 1b: `flowSignal(definition:group:_:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowSignal(definition: Int, group: String, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowSignal(definition: definition, group: group, signal, &frame, &turn)
     }
 }
