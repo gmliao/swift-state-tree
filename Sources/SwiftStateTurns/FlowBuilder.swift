@@ -942,6 +942,18 @@ package struct FlowSet<M: FlowHost>: Sendable {
         definitions.append(definition)
         return FlowStart(index: definitions.count - 1, name: definition.name, owner: token)
     }
+
+    /// Adds a signal flow (#1637 PR 1b) and returns its start, which also signals it. Its
+    /// definition's refusal is read as `add`'s for a plain flow (a hand-built definition's).
+    package mutating func add<Origin, Call, Signal>(_ flow: TypedSignalFlow<M, Origin, Call, Signal>) -> FlowSignalStart<M, Origin, Call, Signal> {
+        FlowSignalStart(start: add(TypedFlow<M, Origin, Call>(definition: flow.definition)))
+    }
+}
+
+/// A signal flow's start (#1637 PR 1b): `start` begins it, as a plain flow's start does, and
+/// the typed `flowSignal` entries take it with a signal of its type.
+package struct FlowSignalStart<M: FlowHost, Origin, Call: FlowValue, Signal: FlowValue>: Sendable {
+    package let start: FlowStart<M, Origin, Call>
 }
 
 /// A flow's start in its host's `FlowSet`: it carries the flow's origin and the type it begins
@@ -1006,8 +1018,49 @@ extension FlowHost {
     }
 }
 
+extension FlowHost {
+    /// Signals `instance` of the start's flow with `signal` (#1637 PR 1b). An instance of
+    /// another definition is refused and counted (`signalsRefused`), never delivered.
+    @discardableResult
+    package mutating func flowSignal<Origin, Call, Signal>(
+        _ start: FlowSignalStart<Self, Origin, Call, Signal>, instance: FlowInstanceID, _ signal: Signal,
+        _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        if !halted(resume: false) { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
+        return flowSignal([instance], signal, definition: start.start.index, &frame, &turn)
+    }
+
+    /// Signals every live instance of the start's flow in `group`, in instance order (#1637 PR 1b).
+    @discardableResult
+    package mutating func flowSignal<Origin, Call, Signal>(
+        _ start: FlowSignalStart<Self, Origin, Call, Signal>, group: String, _ signal: Signal,
+        _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        if !halted(resume: false) { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
+        return flowSignal(definition: start.start.index, group: group, signal, &frame, &turn)
+    }
+}
+
 /// A frameless host's typed begins (plan §7.5).
 extension FlowHost where Frame == FlowNoFrame {
+    /// `flowSignal(_:instance:_:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowSignal<Origin, Call, Signal>(
+        _ start: FlowSignalStart<Self, Origin, Call, Signal>, instance: FlowInstanceID, _ signal: Signal, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowSignal(start, instance: instance, signal, &frame, &turn)
+    }
+
+    /// `flowSignal(_:group:_:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowSignal<Origin, Call, Signal>(
+        _ start: FlowSignalStart<Self, Origin, Call, Signal>, group: String, _ signal: Signal, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowSignal(start, group: group, signal, &frame, &turn)
+    }
+
     /// Begins a caller's flow for `caller` with `value`.
     @discardableResult
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
