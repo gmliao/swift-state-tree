@@ -134,6 +134,8 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer woke: `flush` runs one pass of `epoch` with the actor's facts, as a
         /// `.lagTick` query, and answers it with `.lagTimerAfterPass` (B2-D5).
         case lagViewNeeded(epoch: UInt64)
+        /// Flush the overflow report after the mail step releases its write borrow.
+        case recoverEntryNotices
         /// A join attempt's answer was taken: `flush` decides it from the actor's state and
         /// applies the decision (plan §R5.4, §R6.11).
         case decideJoinAnswer(JoinAttemptIdentity)
@@ -566,21 +568,22 @@ package struct AdapterMachine: FlowHost {
         return answerLag(query, &turn)
     }
 
-    /// A keeper removal requests retirement of sessions bound to that entry's generation (#1069).
+    /// Recover on the mail's live key before its retirement or decision, even during teardown.
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
-        turn.behavior.entryNoticeSink.recoverAfterMailboxTake()
         switch mail {
         case .entryRemoved(let player, let generation):
             // Every removal, whoever made it: the flush finds no session when the adapter's own
             // leave, disconnect or supersede unbound it first (idempotent by generation).
             if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }
+            turn.emit(.recoverEntryNotices, for: .entryRetires)
             turn.emit(.retireSessionsOfEntry(player, generation), for: .entryRetires)
         case .joinAnswered(let answer):
-            // The step records the answer and asks for its decision; nothing else (§R5.4 step 1).
+            // Record the answer before asking for its decision (§R5.4 step 1).
             joinAnswers[answer.identity] = answer
             // The key goes live with the first answer, never ends while the adapter lives, so an
             // answer taken after the membership teardown still reaches its flush (§R6.11 rev 8).
             if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.recoverEntryNotices, for: .joinAnswers)
             turn.emit(.decideJoinAnswer(answer.identity), for: .joinAnswers)
         }
     }

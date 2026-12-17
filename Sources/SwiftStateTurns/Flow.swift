@@ -2663,12 +2663,15 @@ extension FlowHost {
         // step finds the caller cleared.
         let unanswered = mutant(.tokenFromCallersAtStart) ? staging.callersAtStart[id] != nil || record.caller != nil : record.caller != nil
         let token: FlowAnswerToken? = unanswered ? FlowAnswerToken(instance: id) : nil
-        let stepWake: FlowStepWake<any FlowValue, any FlowValue> = switch woke {
-        case .first: .first(payload: .empty)
-        case .result(let value): .result(value, payload: .empty)
-        case .failure(let error): .failure(error)
-        case .timer: .timer
-        case .released: .released
+        // A switch statement, not a switch expression: an asserts compiler crashes in the
+        // MoveOnlyChecker on the expression form of this noncopyable enum (#1660).
+        let stepWake: FlowStepWake<any FlowValue, any FlowValue>
+        switch woke {
+        case .first: stepWake = .first(payload: .empty)
+        case .result(let value): stepWake = .result(value, payload: .empty)
+        case .failure(let error): stepWake = .failure(error)
+        case .timer: stepWake = .timer
+        case .released: stepWake = .released
         }
         // `now` is read lazily: a body that never reads it samples no clock (D27).
         let step = mutant(.stepNowReadsWallClock)

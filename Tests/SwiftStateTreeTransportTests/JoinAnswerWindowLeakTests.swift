@@ -49,11 +49,16 @@ struct JoinAnswerWindowLeakTests {
         let harness = try await AdapterTestHarness(definition, initialState: AnswerWindowLeakState(), transport: transport, landID: "answer-window-leak")
         let keeper = harness.land.keeper, adapter = harness.adapter
         let landID = await adapter.landIDForOutbound
+        // Each step settles the whole fixture (both cores, the owed calls, the writer, the send
+        // drains) before and after its tick, and says so if it doesn't (#1626 b): a keeper-only
+        // settle under a short bound, its result dropped, stepped whatever was in flight.
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         func settleAndStep() async {
-            _ = await keeper.testPort.settle(within: .seconds(2))
+            let before = await fixture.settle()
+            #expect(before.isSettled, "the fixture never settled before the tick: \(before)")
             await keeper.stepTickOnce() // keeper-entry: allow Review-2's window setup, a tick land stepped by hand
-            _ = await keeper.testPort.settle(within: .seconds(2))
-            await adapter.waitForOutboundIdleForTesting()
+            let after = await fixture.settle()
+            #expect(after.isSettled, "the fixture never settled after the tick: \(after)")
         }
         func join(_ player: String, _ session: SessionID, _ client: String) async throws -> Task<TransportAdapter.JoinResult?, any Error> {
             _ = await transport.handleConnection(sessionID: session, connection: AnswerWindowConnection(log: AnswerWindowFrames()))
@@ -69,7 +74,8 @@ struct JoinAnswerWindowLeakTests {
         _ = await withinHangBound { _ = await j2.result }
         let bound = TestGate()
         defer { bound.open() }
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        // Parked: the owed commit stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }.hook)
         let j1 = try await join("p1", s1, "c2")
         for _ in 0 ..< 8 where bound.arrivalCount == 0 { await settleAndStep() }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "p1's owed commit was never reached")
