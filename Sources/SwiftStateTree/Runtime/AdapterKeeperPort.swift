@@ -1,4 +1,5 @@
 import Foundation
+import SwiftStateTurns
 
 /// The keeper as the realtime adapter sees it (#1097 step 8): `LandKeeperProtocol`, plus the
 /// local-only members the adapter calls, with no land type. The adapter holds one
@@ -11,6 +12,7 @@ import Foundation
 package protocol AdapterKeeperPort: LandKeeperProtocol {
     // MARK: The executor
 
+    nonisolated var domain: TurnDomain { get }
     nonisolated var unownedExecutor: UnownedSerialExecutor { get }
     /// Whether the keeper records its sync stream. Called inside `assumeIsolated`.
     var recordsSyncStream: Bool { get }
