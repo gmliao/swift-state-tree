@@ -1,0 +1,9 @@
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Python 3.13.18
+Before unbind: waiter may send cancelFlipTimeout. After unbind: three queries.
+One proposed answer, arm present:
+if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+let count = endInboundQueue(sessionID)
+lag.removeValue(forKey: sessionID)
+_ = endActions(sessionID, &turn)
+turn.owe(close)
+Missing cleanup, missing or early close and hidden send rejected
