@@ -4,6 +4,7 @@ Rev 0.1, plan only. Base: main at 5132e7f72.
 
 **Rev 0.5, 0c (2026-12-17; base main a63677697):**
 - **Rule 6's refusal now covers every flow (C4, this PR):** a step after a `.cancelContract` commit link is a build refusal (`end()` traps; `buildRefusal` names it for a hand-built definition), not only for a flow that replies through its host. §3.5's line now holds as written.
+- **M2 and M4 stay machine chains too (§4.2's and §4.3's status):** a flow adds no lane, caller, commit or seam either needs. M4's resume requests are commands into the keeper's turn, which rule 7 doesn't allow as a link's request. The engine items they needed stay unbuilt until a consumer asks (§6).
 - **M1 stays the machine chain (§4.1's status):** its dispatch is a turn-core effect the step already decided, with the outcome back as an input, so a flow would add nothing and would cost an engine addition and a background-work filter.
 - **A step's own commit mark is held (§3.6):** the maintainer asks whether a committed instance may wait at all (rule 6: after the commit point nothing waits). §3.6 keeps the proposal agreed by Main and Review, `.committing()`, as the text the decision is made on; none of it is in the code until it is decided.
 
@@ -330,6 +331,18 @@ AdapterMachine.flow("inboundDrain", trigger: SessionID.self)                // t
 
 ### 4.2 M2, an action (the hardest: the disconnect's marking)
 
+**Status (rev 0.5): M2 stays the machine chain (#1632, as merged).** The shape below is the record of a move it doesn't make. As a flow it would gain nothing the chain lacks:
+- it takes no lane and has no commit;
+- it would be `.unsuperseded().uncancellable()` on a host whose `flowIsDraining` is `false`, so no seam fires that the chain lacks;
+- the chain already answers the intake caller mid-chain, keys each action by its id, re-reads the model on each result, and handles the marking, the abandoned await and the late completion.
+
+The move would cost several additions for the same behavior:
+- the engine's `FlowLateResult` (§3.3 g, unbuilt);
+- the begin payload for the envelope;
+- a signal group per session for the marking;
+- new sanctioned keeper calls in the link-worker await lint (#1686);
+- a filter in `AdapterMachine.hasBackgroundWork`.
+
 ```swift
 // The model (Q4): `actions[FlowInstanceID]: ActionInstance{phase, connectionEnded}`, keyed by the
 // instance, read fresh by every round. The begin's value is the plain context (session, request
@@ -399,6 +412,8 @@ The lifetime table of the #1312 plan (§5.3), cell by cell:
 - **Unchanged from #1632 (as merged), not from main** (P5c): rows m2-1 … m2-9, q1, q2 and d1, and the three mutants of the #1312 plan's §5.3. Main differs from #1632 in places M2's move keeps as #1632 has them: profiling moves to `flush` (#1632 F3), and the stale intake answer is dropped unencoded (m2-7, accepted on #1632).
 
 ### 4.3 M4, the debug freeze
+
+**Status (rev 0.5): M4 stays the machine chain.** The shape below is the record of a move it doesn't make, and it no longer fits the rules. Its resume step `.request`s `keeperResume`, `resumeSync` and `joinSync`. Each of those changes the keeper in the keeper's own turn: `joinSync` and `keeperResume` return only a completion, and `resumeSync` returns `continues`. Under `handler-principles.md` rule 7's limit, a link's request only reads or asks, so each would become an owed command whose completion returns as a signal. That needs a trigger-started `signalFlow` (deferred since rev 0.4), `reads:` and G2's non-plain result payload. The chain already has the shape: one effect per step under `Key.freeze` and `.freezeResume(g)`, the auto-resume timer, and each result as an input whose step re-reads the record. The host-state reads its effects still make are #1687's.
 
 One definition per span. Its first step link is the span, its second is the resume chain, so a refreeze's new instance never touches an older chain (as `Key.freezeResume(g)` is apart from `Key.freeze`).
 
@@ -511,7 +526,16 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 
 1. The engine: the step link, signals, owed effects, the late result's definition and `FlowCall.name`, with §5's engine rows. `SwiftStateTurns` only. Split in two: 1a, the step link (merged, #1650); 1b, signals and §3.2.1's typed spelling (rev 0.4), which also touches the 11 `Flow<…>` spellings (`SwiftStateTreeTransport` and the turns' tests). 1b also rewrites `runStepRound`'s `let stepWake: FlowStepWake<…> = switch woke {…}` as a switch statement with a one-line comment citing #1660: a 6.4.3 +Asserts compiler crashes in its MoveOnlyChecker on that switch expression over a `~Copyable` enum (release toolchains compile it). 1b's new code over `~Copyable` wakes uses statements, not `if`/`switch` expressions, for the same reason.
 1c. 0c: rule 6's step-after-commit refusal for every flow (C4, rev 0.5), `SwiftStateTurns` only; a step's own commit mark (§3.6) follows once the maintainer decides whether a committed instance may wait.
-2. ~~M1 onto a flow~~: M1 stays the machine chain (§4.1's status, rev 0.5). 3. M2 onto a flow (after #1632 merges as it is). 4. M4 onto a flow. Each is a behavior-preserving move, with its rows unchanged.
+2. ~~M1 onto a flow~~: M1 stays the machine chain (§4.1's status, rev 0.5). 3. ~~M2 onto a flow~~: M2 stays the machine chain (§4.2's status). 4. ~~M4 onto a flow~~: M4 stays the machine chain (§4.3's status).
+
+**Unbuilt until a consumer asks (rev 0.5):**
+- `FlowLateResult` (§3.3 g);
+- a trigger-started `signalFlow(_:trigger:signal:)`;
+- `reads:`, the body's behavior view;
+- a step request that the host performs instead of a worker (§4.1's status);
+- 0c's step commit mark (§3.6).
+
+None of M1, M2 and M4 moves, so the step link (1a) and signals (1b) have no production consumer yet. Whether to keep them for one is the maintainer's call when #1637 closes.
 
 ## 7. The checklist's rows
 
@@ -674,3 +698,5 @@ P0c-3 kept=[] live=false answer=landShuttingDown waiters=0
 ```
 
 Probes: none — rev 0.5's M1 status (§4.1, §6): a read of `TransportAdapter+TurnActor.swift:69` (`inboundDispatchWork`), `TransportAdapter.swift:3918–3928` and `:4135` (the routing), `FlowStepBuilder.swift:72` (`run:` required), `Flow.swift:3904` (`flowRun`'s trap) and `AdapterMachine.swift:503` (`hasBackgroundWork`) at main a63677697; no behavior is claimed beyond what those lines say.
+
+Probes: none — rev 0.5's M2 and M4 status (§4.2, §4.3, §6): a read at main a63677697 of each effect's work in `TransportAdapter.swift` (`submitActionWork` :6949, `awaitActionWork` :6963, `freezeSettleWork` :7395, `freezeKeeperResumeWork` :7442, `freezeResumeSyncWork` :7450, `freezeJoinSyncWork` :7472), of `AdapterMachine.swift:503` (`hasBackgroundWork`), and a `git grep` of `Sources/` and `Examples/` outside `SwiftStateTurns` that finds no `.step("`, `signalFlow(` or `flowSignal(`.
