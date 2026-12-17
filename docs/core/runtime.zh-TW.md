@@ -436,6 +436,8 @@ In-turn sync 無法關閉。`IN_TURN_SYNC` 環境變數原本是它的開關，�
 
 每個 adapter 都透過一個有序的 outbound writer 送出。當 writer 仍持有先前 cycle 的 sync frame 時，新的 cycle 會在取得 copy 之前被略過：不做任何 plan，dirty flag 與排隊中的 event 保留，下一個 cycle 會與最後送出的狀態做 diff，因此包含所有變更。有週期同步的 land 靠它的下一個週期 cycle；沒有的 land 會在 writer 清空後重試一次。過載因此變成略過的 cycle，而不是不斷增長的佇列。Event 與 action response 的 frame 不會被擋下。被略過的 phase 同時記為一次略過與一個 deferred turn；transport profiler 會回報兩者（見 [Transport](../transport/README.zh-TW.md#profiling)）。
 
+本來要在被略過的 cycle 中 flip 的 join，會在下一個沒被略過的 cycle 中 flip。它的 JoinResponse 與 firstSync 隨那個 cycle 送出。有週期同步的 land 靠之後的週期 cycle：每略過一次，回覆最多晚一個同步間隔。例如：在每 100 ms 同步一次的 land 上，略過一次會讓回覆最多晚 100 ms。沒有週期同步的 land 會在重試時 flip 這個 join。限制：沒有其他機制會更早重試這次 flip，所以同步間隔很長的 land（每小時一次 tick、沒有更短的同步）可能讓這種回覆最多晚上整整一個間隔。
+
 ### Dirty Tracking
 
 狀態變更時會自動標記 dirty：

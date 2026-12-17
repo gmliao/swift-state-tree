@@ -50,8 +50,8 @@ private func work(_ request: ProbeRequest, payload: Int?, _ worker: FlowWorker<F
     return payload ?? request.value
 }
 
-private func intake<Origin, Waits>(_ flow: Flow<FlowProbeMachine, Origin, Int, Int, Waits>)
-    -> Flow<FlowProbeMachine, Origin, Int, Int, Waits> {
+private func intake<Origin, Waits, Signals>(_ flow: Flow<FlowProbeMachine, Origin, Int, Int, Waits, Signals>)
+    -> Flow<FlowProbeMachine, Origin, Int, Int, Waits, Signals> {
     flow.validate("intake", yields: Int.self, supersedes: { value in FlowScope("p\(value % 10)") }) { _, _ -> FlowVerdict<Void> in
         .accept(())
     } apply: { _, value, _ in value }
