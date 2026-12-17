@@ -2056,7 +2056,7 @@ private extension TransportAdapter {
 #if DEBUG
 private extension TransportAdapter {
     // Test framework milestone: migrate this placement to the controlled scheduler.
-    func parkOwnLeave(_ notices: EntryNoticeHold, at gate: TestGate) {
+    func parkOwnLeave(_ notices: EntryNoticeHold, at gate: TestGate, listed: Bool) {
         beforeOwnLeaveReceiveForTesting = { adapter in
             let domain = adapter.domain
             domain.preconditionIsolated()
@@ -2065,15 +2065,24 @@ private extension TransportAdapter {
             delivery.append {}
             delivery.drain(on: domain)
             #expect(delivery.scheduled)
-            // No hop between posting the removal and the explicit receive.
-            #expect(notices.release() == 1)
+            // No hop between posting the notice and the explicit receive.
+            if listed {
+                let parked = notices.park.takeAll()
+                guard parked.count == 1, case .removed(_, let generation) = parked[0] else {
+                    Issue.record("Expected one parked entry removal")
+                    return
+                }
+                notices.sink.post(.listed([:], mark: generation))
+            } else {
+                #expect(notices.release() == 1)
+            }
         }
     }
 }
 
 extension RoutedJoinSupersededAtFlipTests {
-    @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)")
-    func deferredOwnLeave() async throws {
+    @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", arguments: [false, true])
+    func deferredOwnLeave(listed: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
         let adapter = h.container.transportAdapter
         await adapter.setJoinFlipHeldForTesting(true)
@@ -2087,7 +2096,7 @@ extension RoutedJoinSupersededAtFlipTests {
         defer { routed.cancel() }
         try #require(await leaving.waitForArrivals(1, within: testHangBound))
         let notices = adapter.holdEntryNoticesForTesting()
-        await adapter.parkOwnLeave(notices, at: delivery)
+        await adapter.parkOwnLeave(notices, at: delivery, listed: listed)
         leaving.open()
         try #require(await delivery.waitForArrivals(1))
         #expect(await adapter.domain.deferredWork.count >= 2)
