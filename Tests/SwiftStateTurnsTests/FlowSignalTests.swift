@@ -26,6 +26,10 @@ private enum Act: Sendable {
     case exit(Int)
     /// `.exit(.done(-9), abandoning:)`.
     case abandon
+    /// Moves the host's generation (`epoch`), then `.keep()`.
+    case bumpKeep
+    /// `.idle(timer: .clear)`.
+    case idleClear
 }
 
 /// A step's script: its own wakes by kind, its signals by value.
@@ -56,6 +60,10 @@ private func perform(_ act: Act, _ label: String, _ model: inout FlowProbeMachin
     case .open: return .open(result ?? 0)
     case .exit(let value): return .exit(.done(result ?? value))
     case .abandon: return .exit(.done(-9), abandoning: ProbeRequest(gate: "abandoned", value: -9))
+    case .bumpKeep:
+        model.epoch += 1
+        return .keep()
+    case .idleClear: return .idle(timer: .clear)
     }
 }
 
@@ -72,9 +80,9 @@ private func work(_ request: ProbeRequest, _ worker: FlowWorker<FlowProbeMachine
 
 /// The script's step "s", then a second step "next" (its first run exits with 77), then the exits.
 private func scripted<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>, FlowSignals<Int>>,
-                               _ script: Script) -> FlowDefinition<FlowProbeMachine> {
-    flow
-        .step("s", resolves: Int.self, yields: Int.self, failures: true, run: { request, worker in try await work(request, worker) }) { model, _, step, wake, answer in
+                               _ script: Script, maxRuns: Int? = nil, fenced: Bool = false) -> FlowDefinition<FlowProbeMachine> {
+    let ending = flow
+        .step("s", resolves: Int.self, yields: Int.self, maxRuns: maxRuns, failures: true, run: { request, worker in try await work(request, worker) }) { model, _, step, wake, answer in
             let kind = wake.kind
             var result: Int?
             var label = "own \(kind)"
@@ -99,13 +107,36 @@ private func scripted<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, C
         .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
         .onCancelled { _, _ in .failed(CancellationError()) }
         .onFailure { _, _, error in .failed(error) }
-        .end().definition
+    // `fenced`: the instance's generation is the host's `epoch` (#1266).
+    return fenced ? ending.generation { model, _ in model.epoch }.end().definition : ending.end().definition
+}
+
+/// `direct`'s chain as a typed signal flow, for `FlowSet.add`.
+private func scriptedTyped(_ script: Script, name: String) -> TypedSignalFlow<FlowProbeMachine, FlowCaller, Int, Int> {
+    FlowProbeMachine.signalFlow(name, call: Int.self, signal: Int.self, group: { "g\($0 % 10)" })
+        .step("s", resolves: Int.self, yields: Int.self, failures: true, run: { request, worker in try await work(request, worker) }) { model, _, step, wake, answer in
+            let kind = wake.kind
+            var result: Int?
+            switch consume wake {
+            case .result(let value, _): result = value
+            default: break
+            }
+            return perform(script.own[kind] ?? .keep, "own \(kind)", &model, step, answer, result: result)
+        } onSignal: { model, _, step, signal, answer in
+            perform(script.signals[signal] ?? .keep, "sig \(signal)", &model, step, answer, result: nil)
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
 }
 
 /// A signal flow that parks at gate "park" (key "k") before its steps, so signals queue there.
-private func parked(_ script: Script, bound: Int = 8, name: String = "Signals") -> FlowDefinition<FlowProbeMachine> {
+private func parked(_ script: Script, bound: Int = 8, name: String = "Signals", maxRuns: Int? = nil, fenced: Bool = false,
+                    timeout: Duration? = nil) -> FlowDefinition<FlowProbeMachine> {
     scripted(FlowProbeMachine.signalFlow(name, call: Int.self, signal: Int.self, group: { "g\($0 % 10)" }, bound: bound)
-        .wait("park", key: { _, _ in "k" }), script)
+        .wait("park", key: { _, _ in "k" }, timeout: timeout), script, maxRuns: maxRuns, fenced: fenced)
 }
 
 /// A signal flow whose first link is its step.
@@ -271,10 +302,12 @@ struct FlowSignalTests {
         guard await fixture.reach("begun #1") else { return }
         await signal(actor, [1, 2])
         #expect(await queued(actor) == 2)
-        await signal(actor, [3])
+        let third = await signal(actor, [3])
+        #expect(third == [[]], "the overflowing signal was reported as reaching the instance")
         #expect(await answer(task) == "\(FlowError.signalBound(link: 0))", "mutant signalBoundOffByOne")
         #expect(await actor.read { $0.flows.records.isEmpty })
         #expect(await actor.read { $0.flows.signalsDropped } == 2)
+        #expect(await actor.barrierWaiters == 0, "the bound's exit left the gate's wait registered")
     }
 
     @Test("T9: queued signals are dropped and counted when the instance ends before a step link: the end's walk")
@@ -342,6 +375,10 @@ struct FlowSignalTests {
         })
         // Definition 1 groups by the same string and has the same name: not reached (mutant groupKeyedByName).
         #expect(box.all == [Array(ids.prefix(2))])
+        let behavior = actor.behavior
+        #expect(await actor.read { $0.flowInstances(definition: 0, group: "g1", behavior) } == Array(ids.prefix(2)))
+        #expect(await actor.read { $0.flowInstances(definition: 9, group: "g1", behavior) } == [])
+        #expect(await actor.read { $0.flows.signalsRefused } == 0, "the group's lookup picked another definition's instance")
         fixture.open("own")
         _ = await answer(first)
         _ = await answer(second)
@@ -362,7 +399,8 @@ struct FlowSignalTests {
         let task = call(actor, 1)
         guard await fixture.reach("at own") else { return }
         await actor.send(.hostStep { model, _ in model.draining = true })
-        await signal(actor, [3])
+        let reached = await signal(actor, [3])
+        #expect(reached == [[]], "a signal its seam refused was reported as reaching the instance")
         #expect(await answer(task) == "landShuttingDown")
         #expect(await actor.read { $0.log } == ["own first token true"], "the drained signal ran")
     }
@@ -411,8 +449,8 @@ struct FlowSignalTests {
     }
 
     @Test("T10: a signal flow's step that returns `.wait` (the erased spelling), on its own wake or a signal, is refused before anything is staged",
-          arguments: [false, true])
-    func waitInSignalFlow(_ onSignal: Bool) async {
+          arguments: [false, true], [false, true])
+    func waitInSignalFlow(_ onSignal: Bool, _ answers: Bool) async {
         let fixture = Fixture()
         let definition = FlowDefinition<FlowProbeMachine>(
             name: "erasedSignalWait",
@@ -422,8 +460,11 @@ struct FlowSignalTests {
                 model.committed.append(kind == .signal ? 2 : 1)
                 guard let token = consume answer else { return FlowStepNext(.exit(.done(-1))) }
                 if kind == .signal || !onSignal {
-                    // An answer with the wait: the refusal comes first (mutant waitInSignalFlowStagedFirst answers it).
-                    return FlowStepNext(.wait("k", timeout: nil), answer: token.reply(1), owes: ["wait owe"])
+                    // The refusal comes before the answer and the owed effect are staged (mutant
+                    // waitInSignalFlowStagedFirst stages the owed effect first).
+                    if answers { return FlowStepNext(.wait("k", timeout: nil), answer: token.reply(1), owes: ["wait owe"]) }
+                    _ = consume token
+                    return FlowStepNext(.wait("k", timeout: nil), owes: ["wait owe"])
                 }
                 _ = consume token
                 return FlowStepNext(.idle(timer: .keep))
@@ -527,5 +568,131 @@ struct FlowSignalTests {
         let replayRun = await collect(replay, await answer(replayTask))
         #expect(replayRun == liveRun)
         #expect(liveRun.log == ["sig 1 token true", "sig 2 token true", "sig 3 token false", "sig 4 token false", "own result 100 token false"])
+    }
+
+    @Test("Codex M1: a later run of a sequence passes its seams again: a generation the previous run moved ends the instance",
+          arguments: [false, true])
+    func laterRunReadsTheGeneration(_ moves: Bool) async {
+        let fixture = Fixture()
+        var script = Script()
+        script.own[.first] = .exit(5)
+        script.signals[1] = moves ? .bumpKeep : .keep
+        let actor = FlowProbeActor([parked(script, fenced: true)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        await actor.send(.release("k"))
+        if moves {
+            #expect(await answer(task) == "\(FlowError.generationEnded(began: 0, current: 1))")
+            #expect(await actor.read { $0.log } == ["sig 1 token true"], "a run after the generation moved ran")
+        } else {
+            #expect(await answer(task) == "success 5")
+            #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
+        }
+    }
+
+    @Test("Codex M1: every run of a sequence is charged against the step's maxRuns", arguments: [1, 3])
+    func sequenceRunsAreCharged(_ maxRuns: Int) async {
+        let fixture = Fixture()
+        var script = Script()
+        script.own[.first] = .exit(5)
+        let actor = FlowProbeActor([parked(script, maxRuns: maxRuns)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        await actor.send(.release("k"))
+        if maxRuns == 1 {
+            #expect(await answer(task) == "\(FlowError.gateBound(link: 1))")
+            #expect(await actor.read { $0.log } == ["sig 1 token true"])
+        } else {
+            #expect(await answer(task) == "success 5")
+            #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
+        }
+    }
+
+    @Test("Codex M2: a later run's cleared timer stays cleared: no stale timer input after the first run's rearm")
+    func clearedTimerStaysCleared() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.own[.first] = .idle(nil)
+        script.own[.timer] = .exit(9)
+        script.signals[1] = .idle(5)
+        script.signals[2] = .idleClear
+        script.signals[3] = .exit(3)
+        let actor = FlowProbeActor([parked(script)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        // In the resume's step, 1 arms the timer at 5 and 2 clears it; the own wake keeps it cleared.
+        await actor.send(.release("k"))
+        guard await fixture.reach("resumed #1") else { return }
+        #expect(await actor.read { $0.flows.records.values.first?.timerAt } == nil)
+        actor.clock.advance(to: 5)
+        #expect(await actor.waitForQuiescence(.timers))
+        #expect(await actor.read { $0.flows.staleTimers } == 0, "the cleared timer's input still arrived")
+        #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
+        await signal(actor, [3])
+        #expect(await answer(task) == "success 3")
+    }
+
+    @Test("Codex M4: a step that settles keeps its signals consumed: the end drops (and counts) only the unrun suffix")
+    func settledStepConsumesWhatRan() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.signals[1] = .keep
+        script.signals[2] = .request("r", 2)
+        let actor = FlowProbeActor([parked(script)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2, 3])
+        await actor.send(.releaseHeld("k", gate: "hold"))
+        guard await fixture.reach("at hold") else { return }
+        // The resume's step runs 1 and 2 (2 requests, consuming the own wake) and leaves 3 queued;
+        // its final check fails, so it settles.
+        actor.board.fail("closed")
+        fixture.open("hold")
+        guard await fixture.reach("resumed #1") else { return }
+        #expect(await actor.read { $0.flows.records.values.first?.signals.count } == 1)
+        await actor.send(.end)
+        _ = await answer(task)
+        #expect(await actor.read { $0.flows.signalsDropped } == 1, "the end counted signals that ran")
+    }
+
+    @Test("T9b: a gate's wait that times out drops its queued signals, counted")
+    func droppedAtAGateTimeout() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([parked(Script(), timeout: .seconds(1))], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        actor.clock.advance(to: 1)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
+        #expect(await actor.read { $0.flows.signalsDropped } == 2)
+    }
+
+    @Test("R7: the typed entries: a start signals its own flow's instance and group; another flow's start is refused and counted")
+    func typedEntries() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.own[.first] = .request("own", 1)
+        var set = FlowSet<FlowProbeMachine>()
+        let signals = set.add(scriptedTyped(script, name: "Typed"))
+        let other = set.add(scriptedTyped(script, name: "Other"))
+        let actor = FlowProbeActor(set.definitions, fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("at own") else { return }
+        let ids = await actor.read { $0.flows.records.keys.sorted() }
+        guard let id = ids.first else { return }
+        let box = Signalled()
+        await actor.send(.hostStep { model, turn in
+            box.add(model.flowSignal(signals, instance: id, 3, &turn).signalled)
+            box.add(model.flowSignal(signals, group: "g1", 4, &turn).signalled)
+            box.add(model.flowSignal(other, instance: id, 5, &turn).signalled)
+        })
+        #expect(box.all == [[id], [id], []])
+        #expect(await actor.read { $0.flows.signalsRefused } == 1)
+        #expect(await actor.read { $0.log } == ["own first token true", "sig 3 token true", "sig 4 token true"])
+        fixture.open("own")
+        #expect(await answer(task) == "success 1")
     }
 }
