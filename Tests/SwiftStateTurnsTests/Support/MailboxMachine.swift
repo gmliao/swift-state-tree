@@ -12,6 +12,7 @@ indirect enum MailOp: Sendable {
     /// Calls the task-local `StepHooks.duringStep` (a collaborator the step calls).
     case hook
     case reply(Int)
+    case reject
     case queueRelease(String)
     /// `Turn.takeMail()`: logs "took" and the mail's labels.
     case take
@@ -231,6 +232,8 @@ struct MailboxMachine {
                 turn.emit(.note(text), for: 0)
             case .hook:
                 StepHooks.duringStep?()
+            case .reject:
+                if let caller = turn.input { turn.reply(to: caller, .failure(TurnError.closed)) }
             case .reply(let value):
                 if let caller = turn.input { turn.reply(to: caller, .success(value)) }
             case .queueRelease(let label):

@@ -120,7 +120,7 @@ enum TurnRulesLint {
         Listed(path: "Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift", count: 1, reason: "a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)"),
         Listed(path: "Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift", count: 1, reason: "a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift", count: 5, reason: "the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)"),
-        Listed(path: "Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift", count: 2, reason: "an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A) or, with no port, in the turn (#1090)"),
+        Listed(path: "Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift", count: 3, reason: "one reverse admission during an adapter step (#1625 S2), and twice an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A) or, with no port, in the turn (#1090)"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift", count: 3, reason: "a tick handler (#1089 r1, MF-1), a sync plan (#1095) or the hash of a map key in the table writes of the commit (#1101, #1105) call the facade during the step, which refuses it and ends the land"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterSyncLagTests.swift", count: 1, reason: "a log handler run by the sync commit calls the facade, which refuses it after the commit (#1105)"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift", count: 1, reason: "a log handler run by the sync commit (the joining-event drop line, the error line of the lifecycle log) calls the facade, which refuses it after the commit (#1105)"),
@@ -215,6 +215,7 @@ enum TurnRulesLint {
     struct Facts: Sendable {
         var markers: [Int: Marker] = [:]
         var assumeIsolatedLines: [Int] = []
+        var rawCrossings: [Int] = []
         var taskLines: [Int] = []
         var unsafeLines: [Int] = []
         /// `nonisolated(unsafe)` and `@unchecked Sendable` inside a flow worker's body (flow-act).
@@ -365,6 +366,13 @@ enum TurnRulesLint {
                 }
             }
 
+            // A synchronous boundary must use the checked package wrapper.
+            // This checks direct calls in the closure, not indirect helper bodies.
+            if path.hasPrefix("Sources/") {
+                for line in facts.rawCrossings {
+                    out.append("\(path):\(line): [raw-crossing] use the checked turn entry inside assumeIsolated")
+                }
+            }
             // isolated: unmarked calls per file, against the list.
             let calls = facts.assumeIsolatedLines.filter { !facts.allows($0, "isolated") }.count
             if calls > 0 { isolatedCounts[path] = calls }
@@ -559,6 +567,19 @@ private final class FactsVisitor: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         if isTask(node.calledExpression) { facts.taskLines.append(line(node.calledExpression)) }
+        if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
+           ["query", "send", "submit"].contains(member.declName.baseName.text) {
+            var parent = node.parent
+            while let current = parent {
+                if let call = current.as(FunctionCallExprSyntax.self),
+                   let method = call.calledExpression.as(MemberAccessExprSyntax.self),
+                   method.declName.baseName.text == "assumeIsolated" {
+                    facts.rawCrossings.append(line(node))
+                    break
+                }
+                parent = current.parent
+            }
+        }
         return .visitChildren
     }
 
@@ -1142,6 +1163,18 @@ func scriptRows(_ name: String, in script: String) -> (rows: [TurnRulesLint.List
 
 @Suite("Turn rules (lint on SwiftSyntax)")
 struct TurnRulesLintTests {
+    @Test("S1 direct sibling entries must use checked wrappers even in listed boundaries")
+    func rawCrossing() {
+        let path = "Sources/Probe.swift"
+        for method in ["query", "submit", "send", "checkedQuery", "receiveAndQuery", "coreSend"] {
+            let source = "peer.assumeIsolated { sibling in sibling.\(method)(value) }"
+            let messages = TurnRulesLint.report([path: TurnRulesLint.facts(in: source)],
+                                               allowMarkers: [], isolatedBoundaries: [])
+            let rejected = messages.contains { $0.contains("[raw-crossing]") }
+            #expect(rejected == ["query", "submit", "send"].contains(method))
+        }
+    }
+
     @Test("The repository: no finding under Sources, Tests, Examples and Benchmarks")
     func repository() async throws {
         // The trees scripts/lint-turns.sh and check-turns-generic-machines.py read too.

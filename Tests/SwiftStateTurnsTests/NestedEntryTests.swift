@@ -41,6 +41,12 @@ actor NestedSibling: TurnActor, DomainMember {
 
     var sendFromFirstFlush = false
     var log: [String] { core.read { $0.log } }
+    func observePark(_ name: String) {
+        core.onDiagnostic = { [events] event in
+            if case .queued = event { events.open(name) }
+        }
+    }
+
     var queued: Int { core.stats.queued }
     var jobs: Int { core.stats.continuationJobs }
 
@@ -339,3 +345,53 @@ private extension NestedSibling {
     }
 }
 #endif
+
+private extension TurnDomain {
+    func exercisePair(backlog: Bool, events: Fixture, pair: @escaping @Sendable () -> Void) {
+        delivery.append {
+            events.record("callback")
+            if !backlog { pair() }
+        }
+        if backlog { delivery.append { events.record("older") } }
+        delivery.drain(on: self)
+        if backlog {
+            // Observe the handoff synchronously, before the continuation can run (S3).
+            #expect(delivery.scheduled && delivery.pending == 1)
+            pair()
+        }
+    }
+}
+
+extension NestedEntryTests {
+    @Test("M1 a fresh root publishes before its sibling during a callback or handoff",
+          arguments: [false, true], [false, true])
+    func pairDuringDelivery(backlog: Bool, reject: Bool) async throws {
+        let d = TurnDomain(batchLimit: 1), f = Fixture()
+        let a = NestedSibling(d, f, name: "A"), b = NestedSibling(d, f)
+        defer { f.open("finish") }
+        for actor in [a, b] {
+            await actor.send(.control([.start(0), .start(1), .hold(gate: "work")]))
+        }
+        let outer = Task {
+            try await a.sendAndWait(.parked("a", [.hook, .note("A"), reject ? .reject : .reply(1)]), cancellation: .ignoresCancel)
+        }
+        try #require(await f.reach("park #1"))
+        await b.observePark("park #2")
+        let inner = Task {
+            try await b.sendAndWait(.parked("b", [.note("B"), .reply(2)]), cancellation: .ignoresCancel)
+        }
+        try #require(await f.reach("park #2"))
+        await d.exercisePair(backlog: backlog, events: f) {
+            StepHooks.$duringStep.withValue({
+                b.enter { $0.send(.control([.end(1)])) }
+            }) {
+                a.enter { $0.send(.control([.end(1)])) }
+            }
+        }
+        await d.waitForDelivery()
+        #expect(outcome(await boundedResult(outer)) == (reject ? "closed" : "success 1"))
+        #expect(outcome(await boundedResult(inner)) == "success 2")
+        let prefix = backlog ? ["callback", "older"] : ["callback"]
+        #expect(f.trace == prefix + ["A", "resume A", "B", "resume B"])
+    }
+}

@@ -1209,6 +1209,8 @@ extension TurnActor {
         // barrier, detaching a worker). Only a deferred batch allocates storage.
         var batch: [() -> Void] = []
         let ownsDrain = binding?.ownsDrain == true
+        let rootPosition = binding?.rootPosition
+        binding?.rootPosition = nil
         while true {
             var progressed = false
             if !core.rt.outputs.isEmpty {
@@ -1344,7 +1346,7 @@ extension TurnActor {
             if !progressed { break }
         }
         if !batch.isEmpty, let binding {
-            binding.delivery.append { [batch] in
+            binding.delivery.append(at: rootPosition) { [batch] in
                 let inside = core.inSegment
                 core.inSegment = true
                 for publish in batch { publish() }

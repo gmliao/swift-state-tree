@@ -93,6 +93,9 @@ package enum FixtureSettleOutcome: Equatable, Sendable, CustomStringConvertible 
 package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
     package let cores: FixtureCores<State>
 
+    package var afterDeliveryWait: (@Sendable () async -> Void)?
+    package var afterMarkers: (@Sendable () async -> Void)?
+
     package init(_ cores: FixtureCores<State>) { self.cores = cores }
 
     /// Waits until the keeper's core, the adapter's core and every executor are idle in one pass:
@@ -111,10 +114,13 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
     private func run(includeKeeper: Bool, bound: Duration) async -> FixtureSettleOutcome {
         let domain = cores.keeper.domain
         for pass in 1...maxPasses {
+            // Cover the wait and every subsequent hop. Both enqueue and
+            // delivery advance the generation, even if the queue is idle again.
+            let generation = await domain.deferredWork.generation
             guard await within(bound, { await domain.waitForDelivery() }) else {
                 return .hung(notIdle: ["deferred batches"])
             }
-            let generation = await domain.deferredWork.generation
+            if pass == 1 { await afterDeliveryWait?() }
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }
             if let stop = await settleAdapter(bound) { return stop }
             if let port = cores.adapterPort {
@@ -129,6 +135,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
                 await webSocket.countPendingSendsForHarness()
                 guard await within(bound, { await webSocket.flushSessionQueues() }) else { return .hung(notIdle: ["send drains"]) }
             }
+            if pass == 1 { await afterMarkers?() }
             // The final read: nothing reached an executor since, and both cores settle at once.
             guard await cores.inFlight.isIdle else { continue }
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }

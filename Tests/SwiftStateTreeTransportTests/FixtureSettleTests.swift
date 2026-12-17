@@ -118,6 +118,29 @@ struct FixtureSettleTests {
         await land.keeper.forceShutdown()
     }
 
+    @Test("M2 a batch arriving after the wait and draining after markers forces a quiet pass")
+    func drainAcrossSample() async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(),
+                                                   transport: UntypedPayloadTransport())
+        let domain = harness.keeper.domain
+        let gate = TestGate(), log = EventLog()
+        defer { gate.open() }
+        var settle = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        settle.afterDeliveryWait = {
+            await domain.holdNextDequeueForTesting { await gate.arrive() }
+            await domain.enqueueHeldBatch { log.append("delivery") }
+            #expect(await gate.waitForArrivals(1))
+        }
+        settle.afterMarkers = {
+            #expect(log.events.isEmpty)
+            gate.open()
+            await domain.waitForDelivery()
+        }
+        let result = await settle.settle()
+        #expect(result == .settled(passes: 2))
+        #expect(log.events == ["delivery"])
+    }
+
     @Test("A dequeued domain batch stays in flight until delivery and downstream work")
     func domainDeliveryInFlight() async throws {
         let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(),
@@ -310,6 +333,11 @@ struct FixtureSettleTests {
 
 #if DEBUG
 private extension TurnDomain {
+    func enqueueHeldBatch(_ action: @escaping @Sendable () -> Void) {
+        delivery.append(action)
+        delivery.drain(on: self)
+    }
+
     func enqueueForSettle(_ action: @escaping @Sendable () -> Void) {
         delivery.append { self.delivery.append(action) }
         delivery.drain(on: self)

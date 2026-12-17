@@ -42,6 +42,7 @@ public actor TurnDomain {
             delivery.hold = nil
             await hold()
             batch()
+            delivery.generation &+= 1
             delivery.held = nil
         }
         #endif
@@ -75,9 +76,15 @@ final class DomainDelivery: @unchecked Sendable {
         return queue.count + (draining ? 1 : 0)
     }
 
-    @usableFromInline func append(_ batch: @escaping () -> Void) {
+    @usableFromInline func append(at position: Int? = nil, _ batch: @escaping () -> Void) {
         generation &+= 1
-        queue.push(batch)
+        if let position, position < queue.items.count {
+            // Only nested products can have arrived since the root pushed.
+            // No pop or compaction runs across a synchronous write borrow.
+            queue.items.insert(batch, at: position)
+        } else {
+            queue.push(batch)
+        }
     }
 
     /// A callback appends behind every batch already encountered. Keep the
@@ -94,6 +101,7 @@ final class DomainDelivery: @unchecked Sendable {
             }
             #endif
             batch()
+            generation &+= 1
             remaining -= 1
         }
         // A callback chain can keep a tail alive indefinitely. Release the
@@ -123,6 +131,9 @@ final class DomainBinding {
     @usableFromInline let delivery: DomainDelivery
     @usableFromInline var previous: ObjectIdentifier?
     @usableFromInline var ownsDrain = false
+    /// In a callback or backlog, reserve the root's place ahead of its children.
+    /// The ordinary empty-queue path stores no placeholder and allocates nothing.
+    @usableFromInline var rootPosition: Int?
     @usableFromInline var recordingInvalid = false
 
     init(_ domain: TurnDomain) {
@@ -142,6 +153,7 @@ final class DomainBinding {
     @inlinable func push() {
         previous = delivery.top
         ownsDrain = previous == nil && !delivery.draining && !delivery.scheduled && delivery.queue.isEmpty
+        rootPosition = previous == nil && !ownsDrain ? delivery.queue.items.count : nil
         delivery.top = ObjectIdentifier(self)
     }
 
@@ -152,6 +164,7 @@ final class DomainBinding {
     }
 
     @inlinable func finish() {
+        rootPosition = nil
         if ownsDrain {
             ownsDrain = false
             if !delivery.queue.isEmpty { delivery.drain(on: domain) }
