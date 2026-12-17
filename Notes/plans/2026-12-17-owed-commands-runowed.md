@@ -232,7 +232,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
   - `sendAndWait`'s continuation is made in the isolated method;
   - `TurnCore`'s stored vars carry the exclusivity guard.
 - Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
-- Rev 0.4: Probes: none — C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
+Probes: none — rev 0.4 adds no probe: C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
 
