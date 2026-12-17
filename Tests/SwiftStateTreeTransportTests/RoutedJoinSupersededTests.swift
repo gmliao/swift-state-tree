@@ -2044,6 +2044,62 @@ extension RoutedJoinSupersededAtFlipTests {
     }
 }
 
+#if DEBUG
+extension RoutedJoinSupersededAtFlipTests {
+    /// M11 (#1625 PR C), on P4's race: the same player's old-generation removal, held, is released
+    /// into the mailbox from inside the replacement's admission (the keeper's in-step admission),
+    /// and the supersede ends the old session there. A retire that finds a bound session is
+    /// recorded and stopped (`traceBorrows(_:interceptsMatches:)`). Unbind first: no retire finds
+    /// a session, one JOIN_DENIED and one 4017, as with no removal.
+    /// Paired control: with receipt and inline delivery restored together (M10 entry and M10
+    /// delivery), unbind first still leaves no match; moving the supersede's first core query
+    /// before its unbind then makes the nested retire find the old session, which the witness
+    /// catches. Counting `retireSessions` calls can't tell the arms apart.
+    @Test("M11: a supersede raced by its session's pending removal: no retire finds the old session", arguments: [true, false])
+    func supersedeRacedByAPendingRemovalNoMatch(_ removal: Bool) async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let trace = BorrowTrace()
+        await adapter.traceBorrows(trace, interceptsMatches: true)
+        if removal {
+            let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+            let held = adapter.holdEntryNoticesForTesting()
+            try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+            await adapter.setBeforeAdmissionAdvanceForTesting { _ in held.release() }
+        }
+        await adapter.trackDetachedClosesForTesting()
+        let (newer, _, newerGate) = await h.connect()
+        newerGate.open()
+        let newerEnded = TestGate()
+        newerEnded.open()
+        let newerJoin = try h.startRoutedJoin(newer, ended: newerEnded)
+        defer { newerJoin.cancel() }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the old session wasn't closed: \(await connection.events)"); return }
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        #expect(trace.matches.isEmpty, "a retire found the session the supersede was ending: \(trace.matches)")
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        #expect(await adapter.queuedClosesForTesting().filter { $0.sessionID == session }.count == 1, "two closes were queued for the old session")
+    }
+}
+#endif
+
 private extension TransportAdapter {
     /// Releases the parked notices into the mailbox, then latches the teardown, in one segment:
     /// the removal is stepped after the latch.

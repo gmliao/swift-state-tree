@@ -38,6 +38,9 @@ extension TransportAdapter: TurnActor {
 
     package func flush(_ outputs: consuming [AdapterMachine.Output]) {
         for output in outputs {
+            #if DEBUG
+            _ = adapterTraceForTesting?(.delivery(output))
+            #endif
             switch output {
             case let .actionAnswer(context, outcome): flushActionAnswer(context, outcome)
             case .actionFinished: noteActionResponseFinished()
