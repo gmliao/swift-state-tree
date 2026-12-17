@@ -456,6 +456,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         }
     }
 
+    package nonisolated func requestEntryRelist() {
+        liveTurns?.keeperBehavior.flowReads?.credits.postRelist()
+    }
+
     /// A join caller's void flag (its `attemptEnded`) was set with no cancel of the join's task:
     /// the budget's expiry at `keeperStarted` (#546 B3-3d 1c, plan "One lifecycle the budget
     /// reads"). Only a wake, through the standing void credit (§R5.3); the flag, set first,

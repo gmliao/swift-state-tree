@@ -622,7 +622,9 @@ struct KeeperCensusTests {
         // #762 F6d: the loops' fire `.loopsDue`, an unrecorded loop tick's end `.loopTickEnded` and
         // the test-only `.restartLoopsForTesting`, 38 → 41.
         // #1522: `.setTransport` split into `.attachTransport` and `.detachTransport`, 41 → 42.
-        #expect(routed.count == 42 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #1622: the credited relist queues .listEntries, 42 → 43.
+        #expect(routed.contains(.listEntries))
+        #expect(routed.count == 43 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))
