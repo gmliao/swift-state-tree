@@ -2145,10 +2145,10 @@ private extension TransportAdapter {
 
 extension RoutedJoinSupersededAtFlipTests {
     /// P6c (own mark, #1625 PR C): a join answer's owed leave, its removal notice's delivery held
-    /// through the explicit take (S-1's placement). With the notice: its retire removes the mark,
-    /// found and skipped by the notice's retire, then removed by the fallback after delivery.
-    /// With the notice lost: only the fallback, which removes it. Mutant: discard the mark before the take; the retire's removal is
-    /// then missing even though the wire output agrees.
+    /// through the explicit take (S-1's placement). With the notice: the mark is found by the
+    /// notice's retire, which skips, then removed by the fallback after delivery. With the notice
+    /// lost: only the fallback, which removes it. Mutant: discard the mark before the take; the
+    /// retire then finds no mark, even though the wire output agrees.
     @Test("P6c: the owed leave's mark stops its notice's retire, and the fallback removes it", arguments: [true, false])
     func ownLeaveMarkRemoval(_ notice: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
@@ -2167,7 +2167,7 @@ extension RoutedJoinSupersededAtFlipTests {
         try #require(await leaving.waitForArrivals(1, within: testHangBound))
         let notices = adapter.holdEntryNoticesForTesting()
         if notice {
-            await adapter.parkOwnLeave(notices, at: delivery)
+            await adapter.parkOwnLeave(notices, at: delivery, listed: false)
         } else {
             await adapter.dropOwnLeaveNotice(notices)
             delivery.open()
