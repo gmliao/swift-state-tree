@@ -100,4 +100,16 @@ struct OwedCommandsTests {
         #expect(await actor.fixture.reach("owed timer t1"))
         #expect(await actor.handOffs == [[], ["timer t1"]])
     }
+
+    /// R16 (plan row 181): mail stepped by `timerWoke`'s take closes the head it was taken for.
+    /// The take's entry hands off once, before the next deadline's own entry begins.
+    @Test("R16: mail taken at a timer wake closes its head: the take hands off once, before the next deadline's entry")
+    func timerTakeClosesItsHead() async {
+        let actor = OwedActor()
+        await actor.send(.script([.timer("t1", seconds: 5), .timer("u1", seconds: 5, key: "u")]))
+        await actor.postEndTimerAtNextWake()
+        actor.clock.advance(to: 5)
+        #expect(await actor.fixture.reach("owed timer u1"))
+        #expect(Array(await actor.handOffs.prefix(3)) == [[], ["mail endTimer"], ["timer u1"]])
+    }
 }

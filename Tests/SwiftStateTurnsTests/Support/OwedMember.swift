@@ -14,6 +14,8 @@ actor OwedMember: TurnActor, DomainMember {
     private(set) var handOffs: [[String]] = []
     private(set) var refused: [[String]] = []
     private var crossOnRunOwed: (member: OwedMember, post: Bool)?
+    private var onCommand: (@Sendable () -> Void)?
+    private var peer: OwedMember?
 
     init(_ domain: TurnDomain, fixture: Fixture = Fixture()) {
         self.domain = domain
@@ -33,6 +35,11 @@ actor OwedMember: TurnActor, DomainMember {
             // R13: a published output whose flush sends to this member again: inside the
             // deferred batch it queues, and the batch closure reruns the segment.
             if label == "resend" { send(.script([.owe("rerun"), .note("after")])) }
+            // R13's empty case: the rerun owes nothing, and still hands off once.
+            if label == "resendEmpty" { send(.script([.note("after empty")])) }
+            // R9 (g): published inside this member's batch closure (its segment flag set): the
+            // peer's entry, a send during the drain, hands its command off at once.
+            if label == "enterPeer", let peer { peer.enter { $0.send(.script([.owe("peer")])) } }
         }
     }
 
@@ -40,6 +47,10 @@ actor OwedMember: TurnActor, DomainMember {
         handOffs.append(owed)
         trace.append("owed \(owed)")
         for command in owed { fixture.open("owed \(command)") }
+        if let body = onCommand, !owed.isEmpty {
+            onCommand = nil
+            body()
+        }
         if let cross = crossOnRunOwed, !owed.isEmpty {
             crossOnRunOwed = nil
             if cross.post {
@@ -58,14 +69,41 @@ actor OwedMember: TurnActor, DomainMember {
     }
 
     func crossInto(_ other: OwedMember, post: Bool = false) { crossOnRunOwed = (other, post) }
+    /// Runs `body` inside the next `runOwed` that carries a command (R9 (b), (f), (g)).
+    func onNextCommand(_ body: @escaping @Sendable () -> Void) { onCommand = body }
+    func setPeer(_ other: OwedMember) { peer = other }
 
     /// Runs `body` on this member synchronously, from another member's step.
     nonisolated func enter(_ body: (isolated OwedMember) -> Void) { assumeIsolated(body) }
 
     /// A step on this member that calls `body` while it runs.
-    func outer(_ body: @escaping @Sendable () -> Void) {
-        StepHooks.$duringStep.withValue(body) { send(.script([.hook])) }
+    func outer(owing: String? = nil, _ body: @escaping @Sendable () -> Void) {
+        StepHooks.$duringStep.withValue(body) { send(.script((owing.map { [.owe($0)] } ?? []) + [.hook])) }
+    }
+
+    /// R10's observer on the domain's executor: a caller on this member waits for `other`'s
+    /// reply, then reads what `other`'s `runOwed` wrote.
+    func waitThenRead(_ other: OwedMember) async -> [[String]] {
+        _ = try? await other.sendAndWait(.script([.owe("waited"), .reply(1)]), cancellation: .ignoresCancel)
+        return await other.handOffs
     }
 
     var owedRefusedCount: Int { core.stats.owedRefused }
+}
+
+/// A member whose machine keeps `Owed == Never` (R9 (f)): C5 holds for it too, because the
+/// flag it checks is its domain's.
+actor NeverOwingMember: TurnActor, DomainMember {
+    let core: TurnCore<DemoMachine>
+    nonisolated let domain: TurnDomain
+    init(_ domain: TurnDomain) {
+        let core = TurnCore(DemoMachine(), queueLimit: 16, maxReleasesPerBatch: 8, clock: TestClock(fixture: Fixture()))
+        core.bind(to: domain)
+        self.core = core
+        self.domain = domain
+    }
+
+    @concurrent nonisolated func perform(_ effect: DemoMachine.Effect) async -> DemoMachine.Input? { nil }
+    func flush(_ outputs: consuming [Int]) {}
+    nonisolated func enter(_ body: (isolated NeverOwingMember) -> Void) { assumeIsolated(body) }
 }

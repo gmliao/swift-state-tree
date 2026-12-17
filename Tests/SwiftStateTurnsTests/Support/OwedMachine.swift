@@ -12,8 +12,10 @@ indirect enum OwedOp: Sendable {
     case note(String)
     /// `turn.run(.work(label))`: its completion steps `.done(label)`, which owes "done `label`".
     case run(String)
-    /// A timer under key "t" at `seconds`, whose step owes "timer `label`".
-    case timer(String, seconds: Int64)
+    /// A timer under `key` at `seconds`, whose step owes "timer `label`".
+    case timer(String, seconds: Int64, key: String = "t")
+    /// A reply to the step's caller (`sendAndWait`).
+    case reply(Int)
     /// `turn.close()`: later sends are refused `.closed`.
     case close
     /// Calls the task-local `StepHooks.duringStep` (a collaborator the step calls).
@@ -69,6 +71,8 @@ struct OwedMachine {
     mutating func handleMail(_ mail: String, _ turn: inout MailTurn<OwedMachine>) {
         steps += 1
         turn.owe("mail \(mail)")
+        // R16: mail that closes the timer's key, which invalidates a head taken for it.
+        if mail == "endTimer" { turn.end("t") }
     }
 
     private func run(_ ops: [OwedOp], _ turn: inout Turn<OwedMachine>) {
@@ -77,10 +81,12 @@ struct OwedMachine {
             case .owe(let label): turn.owe(label)
             case .note(let label): turn.emit(label, for: Self.outKey)
             case .run(let label): turn.run(.work(label))
-            case .timer(let label, let seconds):
+            case .timer(let label, let seconds, let key):
                 // A timer needs its key live.
-                if !turn.isLive("t") { _ = turn.start("t") }
-                turn.timer(at: .seconds(seconds), for: "t", .timerFired(label))
+                if !turn.isLive(key) { _ = turn.start(key) }
+                turn.timer(at: .seconds(seconds), for: key, .timerFired(label))
+            case .reply(let value):
+                if let caller = turn.input { turn.reply(to: caller, .success(value)) }
             case .close: turn.close()
             case .hook: StepHooks.duringStep?()
             }
@@ -99,7 +105,7 @@ actor OwedActor: TurnActor {
     private(set) var handOffs: [[String]] = []
     /// What a command does in the hook (R2, R17): a plain value, so the hook stays testable
     /// without a closure crossing isolation.
-    enum HookAction: Sendable { case none, recordOwedList, postOnce(after: [String], mail: String), sendSelf }
+    enum HookAction: Sendable { case none, recordOwedList, postOnce(after: [String], mail: String), sendSelf, querySelf }
     private var hookAction: HookAction = .none
     /// R2: the owed list as each hook saw it.
     private(set) var seenInHook: [[String]] = []
@@ -140,10 +146,29 @@ actor OwedActor: TurnActor {
             // R9 (a): a command entering its own core traps in a debug build (0a C5).
             hookAction = .none
             send(.script([.owe("re-entered")]))
+        case .querySelf:
+            // R9 (g): a command's query of its own core, which a root's drain hands off with
+            // the core still in its segment: the check runs before the in-segment fast path.
+            hookAction = .none
+            _ = query([.owe("re-entered")])
         }
     }
 
     func setHookAction(_ action: HookAction) { hookAction = action }
+
+    /// R16: the next timer wake posts "endTimer" before its take, so the take steps it.
+    func postEndTimerAtNextWake() {
+        let mailbox = core.mailbox
+        var posted = false
+        core.hooks.onTimerWakeForTesting = { stale in
+            guard !stale, !posted else { return }
+            posted = true
+            mailbox?.post("endTimer")
+        }
+    }
+
+    /// R16: the timer row's actor: the owed lists handed off, as text.
+    var handOffsText: [String] { handOffs.map { "\($0)" } }
 
     /// R12: stages a command outside any step, so the next entry begins with a non-empty list.
     func stageOutsideAnyEntry(_ command: String) { core.owed.append(command) }

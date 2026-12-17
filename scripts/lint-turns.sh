@@ -96,6 +96,11 @@
 #                isn't unsafe, only a release-build slowdown: every use of that var pays the
 #                runtime exclusivity check. Debug builds, and release builds with
 #                `-Xswiftc -DTURNS_EXCLUSIVITY_CHECKED`, keep the checks.
+#   entry-pairing  every function in Sources/SwiftStateTurns/TurnActor.swift that calls
+#                `beginEntry(` has `defer { endEntryIfOpen(…) }` (or the queries' form,
+#                `defer { if began { endEntryIfOpen() } }`) on a line before that call, so each
+#                entry it opens is ended, and its owed commands handed off, on every return
+#                (#546 B3-1c 0a, plan § H1).
 #   table-key    one key type per `GenerationTable` (#1198): under Sources/ and Examples/, no key
 #                type `X` keys two tables, so a ticket of one table is a compile error at another's.
 #                A table is a `var`/`let` binding (each of `var a = …, b = …` and of `;`-separated
@@ -163,7 +168,7 @@ Tests/SwiftStateTreeTransportTests/AdapterRecoveryTests.swift 3 the recovery rep
 Tests/SwiftStateTreeTests/KeeperDomainTests.swift 1 two members, the core, a forwarder and the keeper share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)
 Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
 Tests/SwiftStateTurnsTests/NestedEntryTests.swift 1 the nested entry tests synchronously enter a sibling on the same domain executor from a held step (#1625)
-Tests/SwiftStateTurnsTests/Support/OwedMember.swift 2 the owed-command rows enter a sibling member synchronously from a step, and a command crosses into another member to show that the C5 trap of 0a stops it (#546 B3-1c 0a)
+Tests/SwiftStateTurnsTests/Support/OwedMember.swift 3 the owed-command rows enter a sibling member synchronously from a step, and a command crosses into another member, one whose machine owes nothing included, to show that the C5 trap of 0a stops it (#546 B3-1c 0a)
 Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift 1 a sibling on the same domain injects a current-incarnation completion after detach and before cancellation (#1625 A3)
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
@@ -634,6 +639,7 @@ lint() {  # root
 
   table_key "$corpus" >> "$findings" || return 1
   unchecked_state >> "$findings" || return 1
+  entry_pairing >> "$findings" || return 1
   facade_rule "$heads" "$corpus" >> "$findings" || return 1
   task_ratchet "$corpus" "$hints" >> "$findings" || return 1
   [ ! -s "$hints" ] || cat "$hints" >&2
@@ -725,6 +731,9 @@ hint_for() {  # rule, finding line
     unchecked-state)
       HINT_WHY="a hot stored var without @exclusivity(unchecked) pays the runtime exclusivity check on every use in release builds."
       HINT_INSTEAD="put \`@exclusivity(unchecked)\` on its own line under \`#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED\` (Notes/solutions/2026-11-19-inlined-class-state-pays-dynamic-exclusivity-checks.md)." ;;
+    entry-pairing)
+      HINT_WHY="an entry that isn't ended leaves its owed commands unhanded: the next entry traps (0a C2), or they wait for an unrelated one."
+      HINT_INSTEAD="start the function with \`defer { endEntryIfOpen() }\` (Notes/plans/2026-12-17-owed-commands-runowed.md, H1)." ;;
     table-key)
       HINT_WHY="one key type per GenerationTable, so a ticket of one table is a compile error at another's (#1198)."
       HINT_INSTEAD="give each table its own key type (Notes/plans/2026-11-05-reentrancy-helpers.md)." ;;
@@ -838,6 +847,20 @@ table_key() {  # corpus
 
 # One class and its defining file per line, shared with the SwiftSyntax reader.
 unchecked_classes="$(cat "$(dirname "$0")/turns-unchecked-state.txt")"
+entry_pairing() {
+  local file=Sources/SwiftStateTurns/TurnActor.swift
+  [ -f "$file" ] || return 0
+  # shellcheck disable=SC2016 # awk program, not shell
+  run_awk entry-pairing awk -v path="$file" '
+    /^[[:space:]]*\/\// { next }
+    /func [A-Za-z_]+/ { fn = $0; sub(/^[[:space:]]+/, "", fn); paired = 0 }
+    /defer \{ (if began \{ )?endEntryIfOpen\(/ { paired = 1 }
+    /beginEntry\(/ && !/func beginEntry/ && !paired {
+      print path ":" NR ": [entry-pairing] beginEntry( with no defer { endEntryIfOpen() } before it in: " substr(fn, 1, 80)
+    }
+  ' "$file"
+}
+
 unchecked_state() {
   local name file extra
   if [ -z "$unchecked_classes" ]; then

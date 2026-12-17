@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.7 (C5 names a command's nil reservation, and when a credit is worth reserving; see Rev 0.7 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.8 (#1694's fix round: a step that owes runs a segment, an entry opened from a clean step's queue hands the open one off first, C5 is checked at every entry API of every bound core, and C6's teardown exception; see Rev 0.8 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -139,7 +139,7 @@ The order class is what `binding.defersDelivery` reads at the hand-off, not `nes
 
 ### C6. Refusal and failure
 - A refused entry runs no step, so its hand-off gets `[]`.
-- A step on a failed land commits nothing in the engine (fail-stop), so its commands are dropped. Failure work belongs to the failure path, not to commands.
+- A step on a failed land commits nothing in the engine (fail-stop), so its commands are dropped, except the teardown-only exception (F5-core, `Flow.swift` `teardownStepCommits`), which commits on a failed land: its commit link's commands reach `runOwed`. The builder declares `.teardown()` only on validate-link flows, which owe nothing; a package-level definition can put a step link there, and row C6 (#1694, `FlowStepLinkTests`) pins that its commands reach `runOwed` and nothing else on that land does. Failure work belongs to the failure path, not to commands.
 
 ### C7. Replay
 The list stages the same way on replay. The replay keeper's actor implements its own `runOwed`: headless, it records or ignores the commands and makes no transport call. A mail replay's wake makes no entry (`mailboxWoke` returns before `beginEntry`, TA:304–308), so it makes no hand-off either.
@@ -240,6 +240,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 - Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
 Probes: none — rev 0.4 adds no probe: C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 Probes: none — rev 0.5 is a wording fix to C5 and one more R9 case; nothing new to establish.
+Probes: none — rev 0.8 records #1694's fix round; its facts are the rows it adds (MF1's two rows, R9 (b), (f), (g), R13 empty, R16's closed head, C6, R10's observers), run at the PR's head, not probes.
 Probes: none — rev 0.7 is text: the nil arm is `reserveMail`'s documented return (TurnActor:180–190). Rev 0.6 is text: where a credit may be reserved follows from Review's probed must-fix on spec v6.4 (`FlowValue` is `PlainData & Sendable`, `MailCredit` is a final class that retains its actor).
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
@@ -283,3 +284,15 @@ C5 said a credited post is reserved in the deciding step. A step can't hold a cr
 ## Rev 0.7 (Review's GO on rev 0.6, a nit)
 
 C5 names the nil arm of a command's own `reserveMail()`: launch a task making an answered entry, or fail-stop through `refusedOwed`'s path; never a silent drop, unless the post is one the core tolerates losing and the C8 declaration says so. It also notes that a credit reserved and spent in one synchronous body buys only the past-capacity slot, so a command reaches for one only where a task's answered entry doesn't fit.
+
+## Rev 0.8 (#1694's fix round: Codex's Q1 and Q3, Review's NOT GO at 278c26edc)
+
+- **MF1, a clean root's queue.** A clean step's `leaveStep` runs its domain's queue (`finish()`) before its entry ends. An entry made there into the same core began with the step's commands still owed: the C2 trap, in release too. Two changes:
+  - `Turn.owe` marks the segment dirty, so a step that owes runs a segment, where such an entry queues and its commands join the outer entry's one hand-off.
+  - A clean step that owes nothing can still run that queue. An entry made there into the same core begins while the outer one is open: `noteEntryBegan` hands the outer one off (`[]`) first, and the outer entry's end then finds none open. This replaces H1's debug assertion that no entry begins inside an open one; it is the only path where that happens.
+  - Rows: MF1 (owing: one hand-off, `["root", "callback"]`) and MF1 (owing nothing: `[]`, then the callback's). Mutant: `owe` leaves the step clean, which leaves the hand-off to the entry's `defer` (C2 trap).
+- **MF2, C5 everywhere.** C5 was checked only in `noteEntryBegan`, so a core whose `Owed` is `Never`, `submit`'s queued path and an in-segment `query` skipped it. A debug check, `assertNoOwedHandOff()`, now runs at the top of `submit`, `query(_:entry:)` and `receiveAndQuery`, before any fast path, for every bound core. It reads the domain's flag; an unbound owing core reads its own. The flag is saved and restored around the hand-off, not cleared. Rows: R9 (b) the borrowed outer core, (f) a member whose machine owes nothing, (g) a query of a core in its segment. Mutant: the check moved back inside `if owes` in `beginEntry`.
+- **O1's empty rerun.** The batch closure hands off once per rerun, `[]` included (R13 empty).
+- **C6.** The teardown-only exception commits on a failed land, so its commit link's commands reach `runOwed` (row C6).
+- **Lint.** `lint-turns.sh` gains `entry-pairing`, the rule promised under H1.
+- **Rows added for Review's shoulds:** R4 asserts `committed == [1]`; R10's observers (a resumed caller's first read, in the domain and outside it); R16's take that closes its head.

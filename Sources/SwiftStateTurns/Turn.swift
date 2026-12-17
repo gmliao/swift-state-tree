@@ -56,6 +56,11 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// round owes through its `owes:`, which the engine stages at its commit.
     @inlinable public mutating func owe(_ command: M.Owed) {
         core.owed.append(command)
+        // A step that owes runs a segment (#1694 MF1). A clean step's `leaveStep` runs its
+        // domain's queue at once (`finish()`), and an entry made from that queue would begin with
+        // this command still owed; inside the segment, such an entry queues into it instead, and
+        // its commands join this entry's hand-off.
+        core.rt.dirty = true
     }
 
     // MARK: Lifetimes

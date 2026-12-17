@@ -38,6 +38,18 @@ struct OwedDomainTests {
         }
     }
 
+    @Test("R13 empty: a deferred batch's rerun that owes nothing still hands off once, with []")
+    func deferredBatchRerunHandsOffEmpty() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain), b = OwedMember(domain)
+        await a.outer {
+            b.enter { member in _ = member.query([.note("resendEmpty")]) }
+        }
+        #expect(await b.trace.contains("flush after empty"))
+        // The nested query's entry, then the rerun's: one hand-off each.
+        #expect(await b.handOffs == [[], []])
+    }
+
     @Test("R9 (e): a command posts mail to another member's mailbox: no trap; it steps at that member's next entry")
     func commandPostsToAnotherMember() async {
         let domain = TurnDomain()
@@ -48,6 +60,7 @@ struct OwedDomainTests {
         #expect(await b.handOffs == [["first"]])
     }
 
+    #if DEBUG
     @Test("R6: a nested send that owes stops a debug build (0a H3); release drops and counts it")
     func nestedSendThatOwesTraps() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -60,6 +73,7 @@ struct OwedDomainTests {
         let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
         #expect(stderr.contains("0a H3"), "\(stderr)")
     }
+    #endif
 
     #if !DEBUG
     /// R6's release half (0a H3): a release build keeps going. The nested send's commands are
@@ -78,6 +92,8 @@ struct OwedDomainTests {
     }
     #endif
 
+    #if DEBUG
+    // The C5 rows check a debug assertion: a release build has no check (the flag isn't read).
     @Test("R9 (a): a command that sends to its own core stops a debug build (0a C5)")
     func commandEntersOwnCoreTraps() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -101,6 +117,48 @@ struct OwedDomainTests {
         #expect(stderr.contains("0a C5"), "\(stderr)")
     }
 
+
+    @Test("R9 (b): a command that sends to the borrowed outer core of a nested entry stops a debug build (0a C5)")
+    func commandEntersBorrowedOuterTraps() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let domain = TurnDomain()
+            let a = OwedMember(domain), b = OwedMember(domain)
+            // The outer core is mid-step: its `submit` takes the queued path, before any entry.
+            await b.onNextCommand { a.enter { $0.send(.script([.owe("into outer")])) } }
+            await a.outer { b.enter { member in _ = member.query([.owe("q")]) } }
+        }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("0a C5"), "\(stderr)")
+    }
+
+    @Test("R9 (f): a command that sends to a member whose machine owes nothing stops a debug build (0a C5)")
+    func commandEntersNeverOwingMemberTraps() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let domain = TurnDomain()
+            let b = OwedMember(domain), never = NeverOwingMember(domain)
+            await b.onNextCommand { never.enter { $0.send(.ping) } }
+            await b.send(.script([.owe("y")]))
+        }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("0a C5"), "\(stderr)")
+    }
+
+    @Test("R9 (g): a command that queries a core in its segment stops a debug build (0a C5)")
+    func commandQueriesCoreInSegmentTraps() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let domain = TurnDomain()
+            let a = OwedMember(domain), b = OwedMember(domain)
+            await a.setPeer(b)
+            // a's output is published in its batch closure, with a's segment flag set; its flush
+            // enters b, whose command queries a: the query's in-segment path, before any entry.
+            await b.onNextCommand { a.enter { _ = $0.query([.note("x")]) } }
+            await a.send(.script([.note("enterPeer")]))
+        }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("0a C5"), "\(stderr)")
+    }
+    #endif
+
     @Test("R12: an entry that begins with owed commands not handed off stops the process (0a C2)")
     func entryWithStaleListTraps() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -109,6 +167,54 @@ struct OwedDomainTests {
             await actor.send(.script([.owe("a")]))
         }
         let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #if DEBUG
+        // An optimized build's precondition message is dropped; the trap is the same.
         #expect(stderr.contains("0a C2"), "\(stderr)")
+        #endif
+    }
+}
+
+// MARK: - #1694 MF1: a clean root's queue, and R10's observers
+
+extension OwedDomainTests {
+    /// A root step that owes and emits nothing, and arranges a domain callback (`afterDelivery`)
+    /// that sends to the same core. `Turn.owe` makes the step run a segment, so the callback
+    /// runs inside it: its send queues into the segment and its command joins the entry's one
+    /// hand-off. Mutant MF1 (the hand-off left to the entry's `defer`: `owe` doesn't mark the
+    /// step) runs the callback from the clean step's `leaveStep`, and its entry begins with
+    /// "root" still owed: the C2 trap.
+    @Test("MF1: a clean root step that owes hands its commands off before its domain callback's entry")
+    func cleanRootThatOwesHandsOffBeforeCallback() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain)
+        await a.outer(owing: "root") {
+            a.enter { $0.afterDelivery { $0.send(.script([.owe("callback")])) } }
+        }
+        #expect(await a.handOffs == [["root", "callback"]])
+    }
+
+    /// The same callback from a clean root step that owes nothing: the step runs no segment, so
+    /// its `leaveStep` runs the callback, whose entry begins while the root's is still open.
+    /// The root's hand-off (`[]`) runs first, then the callback's entry and its own.
+    @Test("MF1: a clean root step that owes nothing: its hand-off runs before its callback's entry")
+    func cleanRootThatOwesNothingHandsOffFirst() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain)
+        await a.outer {
+            a.enter { $0.afterDelivery { $0.send(.script([.owe("callback")])) } }
+        }
+        #expect(await a.handOffs == [[], ["callback"]])
+    }
+
+    /// R10 (P3's observers, plan rows 171-176): a resumed `sendAndWait` caller's first read sees
+    /// the hook's write, from the domain's executor (a caller on another member) and from
+    /// outside the domain (this test's task).
+    @Test("R10 observers: a resumed caller's first read sees runOwed's write, in the domain and outside it")
+    func resumedCallerSeesTheHandOff() async throws {
+        let domain = TurnDomain()
+        let a = OwedMember(domain), c = OwedMember(domain)
+        #expect(await c.waitThenRead(a).last == ["waited"])
+        _ = try await a.sendAndWait(.script([.owe("outside"), .reply(2)]), cancellation: .ignoresCancel)
+        #expect(await a.handOffs.last == ["outside"])
     }
 }

@@ -153,6 +153,7 @@ extension TurnActor {
 
     @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
         let core = self.core
+        assertNoOwedHandOff()
         // In a segment (a collaborator's query from `flush`) it is no entry: its commands stay
         // in the list for the enclosing entry's hand-off.
         let began = !core.inSegment
@@ -200,6 +201,7 @@ extension TurnActor {
 
     /// The mailbox fence is explicit. Its effects still observe domain delivery order.
     @inlinable package func receiveAndQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+        assertNoOwedHandOff()
         guard acceptsEntry(in: domain), !core.isStepping else { return nil }
         // A same-core callback between steps shares the existing receive span.
         // A sibling cannot open a second span on this already active segment.
@@ -269,22 +271,36 @@ extension TurnActor {
 
     // MARK: Owed commands (#546 B3-1c 0a)
 
-    /// Whether a `runOwed` is running for this core: its domain's flag when it is bound (a
-    /// command enters no member of the domain), else its own.
-    @inlinable var owedHandOffRunning: Bool {
-        if let binding = core.binding { return binding.delivery.runningOwed }
-        return core.runningOwed
+    /// C5 (#1694 MF2): no entry into a core while a command of its domain runs. Debug builds
+    /// check it at the top of every entry API, before any fast path (a queued send, an in-segment
+    /// query), for every bound core whatever its `Owed`: the flag is the domain's. An unbound
+    /// core checks its own.
+    @inline(__always)
+    @inlinable func assertNoOwedHandOff() {
+        #if DEBUG
+        if let binding = core.binding {
+            assert(!binding.delivery.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+        } else if TurnCore<M>.owes {
+            assert(!core.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+        }
+        #endif
     }
 
-    /// An owing core's entry begins: its owed list is empty (C2), no entry is open, and no
-    /// command is running (C5).
+    /// An owing core's entry begins: its owed list is empty (C2).
+    ///
+    /// An entry can begin while another of this core is still open, by one path only (#1694 MF1):
+    /// a clean step's `leaveStep` runs its domain's queue (`finish()`) before its entry ends,
+    /// and a batch or an `afterDelivery` body there enters this core again. A step that owes is
+    /// never clean (`Turn.owe` marks the segment dirty), so its queue runs inside the segment,
+    /// where such an entry queues instead. The outer entry has nothing owed then; its hand-off,
+    /// `[]`, runs here, before the inner entry opens, and its own end finds no entry open.
     @inlinable func noteEntryBegan() {
         let core = self.core
         precondition(core.owed.isEmpty, "TurnActor: an entry began with \(core.owed.count) owed command(s) not handed off (#546 B3-1c 0a C2)")
-        #if DEBUG
-        assert(!core.entryOpen, "TurnActor: an entry began inside an open entry (#546 B3-1c 0a H1)")
-        assert(!owedHandOffRunning, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
-        #endif
+        if core.entryOpen {
+            core.entryOpen = false
+            handOffOwed()
+        }
         core.entryOpen = true
     }
 
@@ -311,10 +327,16 @@ extension TurnActor {
             assertionFailure("TurnActor: a nested send owed \(taken.count) command(s) (#546 B3-1c 0a H3)")
             core.counters.owedRefused += taken.count
         }
-        // `refusedOwed` is host code under C5 too: it enters no core of the domain.
-        if let binding = core.binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
+        // `refusedOwed` is host code under C5 too: it enters no core of the domain. The flag is
+        // saved and restored, not cleared: a forbidden nested hand-off in a release build must
+        // not clear an outer one's (#1694 MF2). No row shows it: in a debug build the first
+        // forbidden entry traps, and no release-build code reads the flag (C5 is a debug check).
+        // The restore keeps the flag right for any later reader.
+        let binding = core.binding
+        let saved = binding?.delivery.runningOwed ?? core.runningOwed
+        if let binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
         if refused { refusedOwed(taken) } else if !refusing || taken.isEmpty { runOwed(taken) }
-        if let binding = core.binding { binding.delivery.runningOwed = false } else { core.runningOwed = false }
+        if let binding { binding.delivery.runningOwed = saved } else { core.runningOwed = saved }
         precondition(core.owed.isEmpty, "TurnActor: a command staged an owed command (#546 B3-1c 0a C5)")
     }
 
@@ -561,6 +583,7 @@ extension TurnActor {
         _ input: M.Input, caller: InputID?, readControl: Bool? = nil, entry: TurnEntry = .ordinary
     ) {
         let core = self.core
+        assertNoOwedHandOff()
         if core.borrows < 0 || core.inSegment {
             core.queued.push((input, caller, core.scopeEndClock))
             // Made from inside a step (the machine borrowed for writing): not a step entry, so no
@@ -1472,12 +1495,14 @@ extension TurnActor {
                 core.inSegment = true
                 for publish in batch { publish() }
                 core.inSegment = inside
-                if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }
+                let reruns = !inside && core.rt.dirty
+                if reruns { self.runSegment(skipReceive: true) }
                 // 0a O1: the batch's rerun is an entry for the hand-off. Its steps can commit
                 // commands outside any entry; they go to `runOwed` here, after the batch's
-                // publishes and the rerun, before the rerun's own (deferred) products. A batch
-                // that runs inside one of this core's entries leaves them to that entry's end.
-                if TurnCore<M>.owes, !inside, !core.entryOpen, !core.owed.isEmpty { self.handOffOwed() }
+                // publishes and the rerun, before the rerun's own (deferred) products, once per
+                // rerun, `[]` included. A batch that runs inside one of this core's entries leaves
+                // them to that entry's end.
+                if TurnCore<M>.owes, reruns, !core.entryOpen { self.handOffOwed() }
             }
         }
         if ownsDrain, let binding {
