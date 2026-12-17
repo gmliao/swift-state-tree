@@ -116,6 +116,18 @@ struct FlowDecidingTripwireTests {
         #expect(stderr(result).contains("leaving the step between"), "\(stderr(result))")
     }
 
+    @Test("Deciding, on a .validate link: signalling a flow (#1637 PR 1b-2, T14) stops the process")
+    func aSignalWhileDeciding() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            await decideWith(validating) { turn in
+                // The entry checks the tripwire before it reads any instance.
+                var host = FlowProbeMachine(rules: .all, mutations: [])
+                host.flowSignal(FlowInstanceID(raw: 1), 1, &turn)
+            }
+        }
+        #expect(stderr(result).contains("signalling a flow between"), "\(stderr(result))")
+    }
+
     @Test("Control: with no act between them, a decision commits and the flag is clear after")
     func aDecisionWithNoAct() async throws {
         let actor = FlowProbeActor([validating])

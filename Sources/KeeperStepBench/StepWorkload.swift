@@ -39,6 +39,8 @@ func runStepWorkload(_ mode: StepWorkload, count: Int) async throws {
     let adapter = TransportAdapterBenchmarkHandle(keeper: keeper, transport: sink,
                                                   landID: "keeper-step-bench", logger: logger)
     try await keeper.attachTransport(adapter.keeperTransport).get()
+    // Attaching can finish before the eager initialization task runs. Keep its step outside the count.
+    try await keeper.initialize()
     let attachment = await keeper.beginStepBenchmark(emit: mode == .dirty)
     var checksum = 0
     switch mode {

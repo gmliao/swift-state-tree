@@ -270,6 +270,8 @@ enum FlowWakeEvent {
     case result(any FlowValue)
     case failure(any Error)
     case timer
+    /// #1637 PR 1b: a signal, run now or from the queue. Never a sequence's own wake.
+    case signal(any FlowValue)
 
     var gate: FlowGateWake {
         switch self {
@@ -278,6 +280,7 @@ enum FlowWakeEvent {
         case .result(let value): .result(value)
         case .timer: .timer
         case .failure: preconditionFailure("#954 flow engine: a failure wake reached a gate")
+        case .signal: preconditionFailure("#1637 flow engine: a signal reached a gate (a signal is queued there)")
         }
     }
 
@@ -285,7 +288,7 @@ enum FlowWakeEvent {
     var endsRequest: Bool {
         switch self {
         case .result, .failure: true
-        case .first, .released, .timer: false
+        case .first, .released, .timer, .signal: false
         }
     }
 }
