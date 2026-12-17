@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.2 (Review's plan GO on v6.1 @ `65a162021`; the owe path decided (b); S4's credits answered by no credits; see Rev 6.2 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.3 (Review's plan GO on v6.2 @ `a1f7f03a9`, with two text edits: answered entries, row D11; see Rev 6.3 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -28,6 +28,7 @@ Line references, at `a63677697`:
      - Exactly once per path: the prebuilt denial combined with the close (TA:2474–2491); the close alone (no claim, or a missing frame); and a rejected enqueue that takes the detached close with no guaranteed denial.
   
   Each later kind ships with its PR, with its C8 declaration (0a H5): the host state it touches, whether that state is non-isolated, and which case-2 work could observe it first.
+- **Naming: an answered entry.** `disconnectEnds`, `leaveCompleted` and `claimLagSync` are *answered entries*: an input stepped with an answer, through the core's `query` API. Their steps change model state. In the design principles, a "query" is a read whose step changes nothing, so this spec doesn't call these queries.
 - **How a flow's deciding round owes: (b), the apply owes** (Review on v6.1).
   - Today only a step link's round can owe (`FlowStepNext.owes`, #1637 1a, FlowStep.swift:191–241), staged by the engine at its commit. 0a moves that staging onto `turn.owe`.
   - The engine gains an `owes` result on an APPLY round (never on a validate), staged at the same commit point. So a refused or settled step drops it, as 0a R4 does for a step round. Code-2 is likely to implement the engine side, before PR 2.
@@ -40,7 +41,7 @@ Line references, at `a63677697`:
   
   Each such helper is split when its flow's PR converts it:
   - its synchronous host part becomes the command;
-  - its core part becomes the deciding round's own model write. A flow apply writes the model, but has no `Turn`, so a core part that needs one (ending a key) runs in a later query step of the own core, made by the command's task before the task's port call, as disconnect's actions end does (§2);
+  - its core part becomes the deciding round's own model write. A flow apply writes the model, but has no `Turn`, so a core part that needs one (ending a key) runs in a later answered entry on the own core, made by the command's task before the task's port call, as disconnect's actions end does (§2);
   - a cancel that only ends a timer key becomes a model write that the timer's own fire validates: the fire finds no pending entry and ends its key.
   
   Two things check it: 0a's C5 trap (an entry while `runOwed` runs stops a debug build, in every row run), and each PR's command list, which names, for each command, the helpers it calls and that none of them reaches `coreSend`, `lagQuery`, `query` or `send`.
@@ -117,19 +118,21 @@ Line references, at `a63677697`:
     - The actions end retires an awaiting action by ending its key (`turn.end(.action(id))`, AdapterMachine+Actions.swift:87–104). A flow apply has the model and the frame, but no `Turn` (FlowBuilder.swift:313–509).
     - So the apply marks the session's actions `connectionEnded` (model). The deciding round owes the handle cancel, `.discardHeld` and `.keeperLeave(plan, ticket)`.
   - **`.keeperLeave(plan, ticket)`** launches one task, which does three things in order:
-    1. `await adapter.disconnectEnds(ticket)`: an adapter-isolated function that queries the own core with `.retireSessionActions(ticket)`. That step retires the session's awaiting actions (`turn.end(.action(id))`), or does nothing on a stale ticket.
+    1. `await adapter.disconnectEnds(ticket)`: an adapter-isolated function making an answered entry, `.retireSessionActions(ticket)`, on the own core. That step retires the session's awaiting actions (`turn.end(.action(id))`), or does nothing on a stale ticket.
     2. The keeper port's leave, wrapped so that it never throws: a keeper failure, a land drain (`landClosed`) and the task's cancellation all become a `LeaveOutcome`.
-    3. `await adapter.leaveCompleted(ticket, outcome)`, which queries the own core with `.leaveCompleted(ticket, outcome)`.
+    3. `await adapter.leaveCompleted(ticket, outcome)`, which makes an answered entry, `.leaveCompleted(ticket, outcome)`, on the own core.
   - The keeper's `OnLeave` starts only after the actions end, as on main: the task runs 1 before 2. The cost is one hop to the adapter before the leave.
-  - **No mail credits (S4).** Both completions come back as queries from the task, a fresh entry on the adapter after the hand-off (0a C5), not as mail.
-    - A query steps at once; no mailbox capacity or `mailCreditLimit` bounds it, so it can't be refused. The credit path was the only refusable part: `reserveMail()` returns nil once `mailCreditLimit` (1024, shared with join attempts; TA:1185–1193, TurnActor:180–190) credits are outstanding.
+  - **A wider window, the same behaviour.** An AWAITING action's key now stays live from the decision until step 1, not only until the end of `detach`. The keeper can run the action's job in that window. On main it could too: a job already handed to the keeper runs whatever the key does. Its answer still can't reach the session, because the apply marked it `connectionEnded` and the session's generation is gone. D10 and D11 pin it.
+  - **The C8 declaration of `.keeperLeave`** lists its task's awaits in order: (1) the adapter entry `disconnectEnds`, (2) the keeper port's leave, (3) the adapter entry `leaveCompleted`. `.requestLagSync`'s lists one, the adapter entry `runLagSync`. Every command's declaration lists its task's awaits the same way; 0b adds a lint for command tasks (astra's 0b plan).
+  - **No mail credits (S4).** Both completions come back as answered entries from the task, a fresh entry on the adapter after the hand-off (0a C5), not as mail.
+    - An answered entry steps at once; no mailbox capacity or `mailCreditLimit` bounds it, so it can't be refused. The credit path was the only refusable part: `reserveMail()` returns nil once `mailCreditLimit` (1024, shared with join attempts; TA:1185–1193, TurnActor:180–190) credits are outstanding.
     - Review's three options all keep a bounded resource on a path that must not refuse:
       - sizing the limit needs a bound on live sessions, which the adapter doesn't have;
       - a credit wait at the lane needs a credit-freed wake, and holds the lane on an unrelated resource;
       - taking the leave's credit in the mail step still refuses there.
-    - The query path holds none, and it is the path `runLagSync` (§2, lagSync) and today's worker acts already use.
+    - The answered-entry path holds none, and it is the path `runLagSync` (§2, lagSync) and today's worker acts already use.
   - The flow ends at the commit.
-  - The `.leaveCompleted` query's own step:
+  - The `.leaveCompleted` entry's own step:
     - logs the failure;
     - re-reads membership (G6) and owes the last-session clears;
     - releases the leaving owner and hands the lanes on (`drainLanes`, M:265).
@@ -166,7 +169,7 @@ Line references, at `a63677697`:
   - The lag pass's step decides, as today (AM:411: `epoch == lagTimerEpoch` and none in flight). In the model it records `lagSyncRequested = epoch`, replacing the flow record's "in flight", and owes `.requestLagSync(epoch)`.
   - The command launches a task. The task awaits one adapter-isolated function, `runLagSync(epoch:)`, a fresh entry made after the hand-off (0a C5 allows launching such a task).
   - In ONE synchronous segment, with no await, `runLagSync`:
-    1. queries the adapter core with `.claimLagSync(epoch)`. Its step answers go only when `epoch == lagTimerEpoch` and `lagSyncRequested == epoch`, and clears the flag either way.
+    1. makes an answered entry, `.claimLagSync(epoch)`, on the adapter core. Its step answers go only when `epoch == lagTimerEpoch` and `lagSyncRequested == epoch`, and clears the flag either way.
     2. on go, runs the keeper's immediate sync turn: `keeperSyncTurnNow(reason: .lagTimer, ticket: nil)` with the adapter's attachment, which the keeper validates, as `requestSyncTurn` does (TA:4739–4741). The adapter and the keeper share an executor, which is how today's act reaches it (TA:4733–4736).
   - The ticket dance goes: claim and turn are in one segment, so no reattach can come between them.
   - An epoch change (`.lagTimerStart`, `.lagTimerStop`, `.endLagSyncs`; AM:418–431) clears `lagSyncRequested`.
@@ -202,6 +205,7 @@ The earlier spec, v5.2, was never committed. These are its rows that (C) keeps, 
 | D8 | PR 4 | A disconnect after the sync sweep still clears the slot, the cache, the lane and the caller |
 | D9 | PR 4 | A leave's result is applied once (`.leaveCompleted` with its ticket, D5's twin for a duplicate) |
 | D10 | PR 4 | The action scope at the decision: a pending submission, plus an awaiting action whose result arrives before the physical cancel; the late result routes as stale |
+| D11 | PR 4 | An s1 action submitted just before the disconnect, whose `.actionSubmitted(.pending)` arrives in the gap (a hold before step 1's entry), is retired in that step (`connectionEnded`, AdapterMachine+Actions.swift:59) and sends no answer. Mutant: drop that `connectionEnded` check → an answer escapes, or the key is live at `OnLeave` (red) |
 | X1 | each PR | The pins (§3) and the FlowLinkCallOutLint extension (§3) |
 
 A rejoin from another session during a held leave (the earlier spec's (b')) is D3.
@@ -215,7 +219,7 @@ A rejoin from another session during a held leave (the earlier spec's (b')) is D
 | 1 | The model move (after 0b; ActFreezeLint stays 6) | Both readers read one copy (§1); the epochs stay distinct; `connectionGenerations`, `sessionTickets` and `endedSessions` move together; the outbound stamping reads the model; a release A/B against its pre-move parent (#621) |
 | 2 | flipTimeout (after the engine's apply owes, (b)) | Pin 5; the timer row with #1673; the apply-owes row and its mutant |
 | 3 | joinStart | Pin 4; the mapping element's row; J1–J8, K4 |
-| 4 | disconnect | Pin 2; D1–D10 |
+| 4 | disconnect | Pin 2; D1–D11 |
 | 5 | lagSync | Pin 0, the lint deleted; L1 |
 
 One PR per flow: each changes one flow's shape, and its pin moves by its own sites. PR 1 is its own because it needs a host A/B.
@@ -226,7 +230,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.2 adds no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -247,6 +251,15 @@ Probes: none — rev 6.2 adds no probe: the owe-path choice rests on the engine 
 | Point | Change |
 |---|---|
 | Owe path | (b): an `owes` result on an apply round only, staged at the commit point; a refused-after-apply row and its mutant; (a) dropped (step links are `commits: false`; #1684) |
-| S4 | No credits on the disconnect: the leave task's two returns (`disconnectEnds`, `leaveCompleted`) are queries on the adapter, never refused; row D7 (mailbox and credits exhausted) with the credited-mail mutant |
-| D2, D6 | Reworded for the task's queries: completion on every exit through a non-throwing wrapper; the actions end before the port call |
+| S4 | No credits on the disconnect: the leave task's two returns (`disconnectEnds`, `leaveCompleted`) are answered entries on the adapter, never refused; row D7 (mailbox and credits exhausted) with the credited-mail mutant |
+| D2, D6 | Reworded for the task's answered entries: completion on every exit through a non-throwing wrapper; the actions end before the port call |
 | Self-contained | o1 defined in §0; the earlier spec's kept rows restated as K1–K4, J4–J8, D8–D10, X1 (§4); nothing depends on an unpublished spec |
+
+## Rev 6.3 (Review's plan GO on v6.2; text)
+
+| Point | Change |
+|---|---|
+| Naming | `disconnectEnds`, `leaveCompleted` and `claimLagSync` are answered entries (an input stepped with an answer, through the core's `query`), not queries; defined in §0 |
+| D11 | An action whose pending submission arrives between the decision and step 1 is retired there and sends no answer; mutant on Actions:59's `connectionEnded` check |
+| Window | The note on an awaiting action's key staying live until step 1: a wider window, the same behaviour |
+| C8 | Each command's declaration lists its task's awaits in order; 0b's lint for command tasks |
