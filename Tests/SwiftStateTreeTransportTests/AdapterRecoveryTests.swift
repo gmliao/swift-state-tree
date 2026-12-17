@@ -18,9 +18,9 @@ private final class RecoveryTrace: Sendable {
             callback = { [weak adapter = fixture.adapter, weak live = fixture.keeper.liveTurns] overflow in
                 guard let adapter, let live else { return "fixture gone" }
                 if overflow {
-                    return live.assumeIsolated { $0.core.isStepping } ? "keeper overflow" : "overflow"
+                    return onAdapterDomain(live) { $0.core.isStepping } ? "keeper overflow" : "overflow"
                 }
-                return adapter.assumeIsolated { adapter in
+                return onAdapterDomain(adapter) { adapter in
                     if adapter.core.isStepping { return "recovered during adapter write" }
                     if adapter.sessionsRemovedByHost != 0 { return "recovered after retirement" }
                     return adapter.core.read { $0.joinAnswers.isEmpty } ? "recovered" : "recovered before decision"
@@ -66,7 +66,8 @@ private extension TransportAdapter {
     /// it and refuse a notice, so that this exact mail must publish recovery first.
     func overflowOnNextTake() {
         core.onMailTaken = { [weak self] _, _, _ in
-            self?.assumeIsolated { adapter in
+            guard let self else { return }
+            onAdapterDomain(self) { adapter in
                 adapter.core.onMailTaken = nil
                 adapter.fillNoticeMailbox()
                 adapter.entryNoticeSink.post(.removed(PlayerID("lost"), Epoch(rawValue: 1)))

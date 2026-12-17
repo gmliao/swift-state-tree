@@ -24,9 +24,13 @@ private actor AdapterDomainMember: DomainMember {
     init(domain: TurnDomain) { self.domain = domain }
 }
 
-/// `callee.assumeIsolated` made on `caller`'s executor.
+/// Synchronous test observations on the executor shared by the adapter and keeper.
+func onAdapterDomain<A: Actor, R: Sendable>(_ actor: A, _ body: (isolated A) -> R) -> R {
+    actor.assumeIsolated(body)
+}
+
 private func cross(from caller: isolated any Actor, to callee: any Actor) -> Int {
-    callee.assumeIsolated { _ in 1 }
+    onAdapterDomain(callee) { _ in 1 }
 }
 
 private func makeLand() -> (keeper: LandKeeper<AdapterDomainState>, adapter: TransportAdapter) {
