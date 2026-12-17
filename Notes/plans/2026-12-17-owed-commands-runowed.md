@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.3 (Review's GO on rev 0.2, with its H5 should probed and folded in; see Rev 0.2 and Rev 0.3 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.4 (C5 states what a command may do with cores, after the maintainer's (C) decision on #546; see Rev 0.4 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -123,9 +123,13 @@ The order class is what `binding.defersDelivery` reads at the hand-off, not `nes
 
 ### C5. A command decides nothing
 - The hook runs host code only.
-- A command enters no core of its domain. The hand-off sets a domain-level `runningOwed` (a field of `DomainDelivery`, set and cleared around `runOwed`). For a core with no binding, the core's own `runningOwed` is used. Every member's `beginEntry` and `submit` check it in DEBUG.
-- The check doesn't read `top`. During O1's hand-off `top` is nil (P5), so a `top`-based check would miss a command entering the core that drains. R9 covers its own core, an outer core, another member, and the drain case.
-- A command may enqueue writer elements. It must not await (`runOwed` is synchronous, and the type checker enforces it).
+- **It may `post` mail to its own core.** `post` is nonisolated and appends to the mailbox without an entry (TA:233). The mail steps at that core's next entry, before that entry's own work (`takeMailBeforeStep`). An outcome a command produces later, such as a keeper leave's completion, comes back this way, or as a credited post from the work the command launched (the join answer's pattern), as an independent input that its own turn decides. A credited post (`reserveMail`, TA:249) is reserved in the deciding step, so it can't be refused.
+- **It may not enter any core of its domain:** no `send`, `query`, `checkedQuery` or `receiveAndQuery`, and no keeper port call that runs a keeper turn synchronously (`assumeIsolated` into `syncTurnNow`, for example).
+  - The hand-off sets a domain-level `runningOwed` (a field of `DomainDelivery`, set and cleared around `runOwed`). For a core with no binding, the core's own `runningOwed` is used. Every member's `beginEntry` and `submit` check it in DEBUG.
+  - The check doesn't read `top`. During O1's hand-off `top` is nil (P5), so a `top`-based check would miss a command entering the core that drains.
+  - R9 covers: its own core, an outer core, another member, and the drain case.
+- **Why another member's turn is excluded too:** a keeper turn calls back into the adapter through nested checked entries (the in-turn sync phase, `runSyncPhaseInTurn`). From a command, that would re-enter the adapter while its hook runs. Work that needs another member's turn sends or posts that member a request without waiting; that member's own turn decides it. B3-1c's lag sync is the first case.
+- A command may enqueue writer elements, and may launch a task, whose result comes back only as a post. It must not await (`runOwed` is synchronous, and the type checker enforces it).
 
 ### C6. Refusal and failure
 - A refused entry runs no step, so its hand-off gets `[]`.
@@ -161,6 +165,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | R7 `nestedQueryBeforeBatches` | Delivery limit 1, FIFO prefilled. A nested checked query's commands run before any batch or other job (the hook's record precedes the FIFO's next publish) |
 | R8 `checkedQueryRefusalNoHandOff` | `acceptsEntry` false: no `beginEntry`, no hook call |
 | R9 `commandEntryTraps` | DEBUG exit tests: a command that calls `send` or `query` on (a) its own core, (b) the outer core of a nested entry, (c) another member of its domain, (d) the core whose drain is running O1's hand-off (`top == nil`) |
+| R17 `commandPostsOwnCore` | A command posts mail to its own core: no trap. The mail steps at the core's next entry before that entry's own work, and a credited post reserved in the deciding step is never refused |
 | R10 `orderDirect` / `orderDeferred` | C8's two classes. Direct: the hook sees the step's outputs already flushed (a recording `flush`). Deferred (nested, and a send made during a drain): the hook runs before the FIFO publishes them. Plus P3's observers: a resumed `sendAndWait` caller's first read sees the hook's write, both from the domain's executor and from an actor outside the domain; a launched `@concurrent` worker may read before it (the row asserts only the first two) |
 | R11 `replayStagesSame` | A recorded flow core replayed: the replay actor's `runOwed` receives the same lists in the same entries, and no transport call is made |
 | R12 `preconditionAtEntry` | An entry begun with a non-empty list (forced by mutant M1) stops at `beginEntry`'s precondition. Release exit row on the cloud worker or CI |
@@ -227,6 +232,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
   - `sendAndWait`'s continuation is made in the isolated method;
   - `TurnCore`'s stored vars carry the exclusivity guard.
 - Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
+- Rev 0.4: Probes: none — C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
 
@@ -248,3 +254,12 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 |---|---|---|
 | Case 1 is "callers on the domain's executor"; a caller isolated to an actor outside the domain resumes on its own executor and belongs in case 2 | P3 case 3 | Refuted, as Code-3 predicted and Review then expected. The out-of-domain caller's continuation is made inside the host's isolated method, so it resumes through the host's executor, after the hook (P3 case 3: false, and its read sees "after hook"). Case 1 now reads "callers awaiting the host's isolated methods, from any executor" |
 | The exception is a waiter whose continuation is created outside the host's isolation; census the host APIs | P6 | One found: `KeeperJoinIntake` (`waitForIntake()`), resumed inside the keeper's `.join` step; its awaiters are tests only. Named in H5's case 2, with the rule for new host APIs |
+
+## Rev 0.4 (the maintainer's (C) decision on #546)
+
+The maintainer decided that every adapter flow's post-commit work becomes owed commands run by the host, and that their outcomes return as independent inputs (#546, issuecomment-7802691241). That makes C5's boundary load-bearing. It now states:
+- a command may `post` to its own core, including a credited post reserved in the deciding step;
+- it may not enter any core of its domain;
+- it never runs another member's turn, because a keeper turn calls back into the adapter. Such work is a request sent or posted to that member.
+
+New row: R17. No probe: C5's text is narrowed using facts P5 and P6 already established (the nested callbacks, `post` making no entry), and R9/R17 pin them.
