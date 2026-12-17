@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# KeeperStepBench on one build (#1097 §8, the budget): per kind (plain, resolved), instructions:u per
+# KeeperStepBench (#1097 §8, the budget): per kind (plain, resolved), instructions:u per
 # action = (I(N) - I(0)) / N, three runs each and their median, plus the generic-metadata share of a
 # sampled run and whether KeeperModel.handle and the step path run specialized.
 # Linux with perf; on the measurement host only (instructions:u, so the user-mode counters are
 # enough). Run from the repository root:
 #   Benchmarks/KeeperStepBench/run.sh [actions] [outdir]
 #   Benchmarks/KeeperStepBench/run.sh --self-test    (the parsing helpers, on fixtures; no perf)
-# CPUS (default 10,11) pins every run with taskset. The build is
-# `swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked -Xswiftc -DKEEPER_STEP_BENCH`,
-# including the step counters (#1625), unlike gate.sh. Extra arguments go in BUILD_ARGS (for example
-# `--disable-automatic-resolution`).
+# CPUS (default 10,11) pins every run with taskset. The measured build is
+# `swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked`.
+# Only the separate smoke build enables -DKEEPER_STEP_BENCH (#1625). Extra arguments for both
+# builds go in BUILD_ARGS (for example `--disable-automatic-resolution`).
 # perf writes its files to a local temporary directory, and they are copied into the output
 # directory: on a Docker Desktop/WSL2 bind mount, perf can't write them ("Bad address"). Every perf
 # call keeps its stdout, stderr and exit status in the output directory (`<step>.out`, `.err`,
@@ -81,7 +81,7 @@ mkdir -p "$OUT"
 { swift --version; perf --version; } > "$OUT/env.txt" 2>&1
 META='_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable'
 read -r -a extra <<<"${BUILD_ARGS:-}"
-build=(swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked -Xswiftc -DKEEPER_STEP_BENCH ${extra[@]+"${extra[@]}"})
+build=(swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked ${extra[@]+"${extra[@]}"})
 echo "${build[*]}" > "$OUT/build-command.txt"
 "${build[@]}" 2>&1 | grep_ok -E "error:|Build complete" | tail -5
 bin="$("${build[@]}" --show-bin-path)/KeeperStepBench"
@@ -121,8 +121,13 @@ measure() {
 
 # Exercise the opt-in modes on the measurement host. These are only smoke
 # checks. The paired gate compares equal completed step counts across two builds.
+step_build=("${build[@]}" --scratch-path "$PERFDIR/steps" -Xswiftc -DKEEPER_STEP_BENCH)
+echo "${step_build[*]}" > "$OUT/step-build-command.txt"
+"${step_build[@]}" 2>&1 | grep_ok -E "error:|Build complete" | tail -5
+step_bin="$("${step_build[@]}" --show-bin-path)/KeeperStepBench"
+[ -x "$step_bin" ] || die "no step binary at $step_bin"
 for mode in clean-answer dirty-output join-churn; do
-  logged "smoke-$mode" taskset -c "$CPUS" "$bin" "$mode" 4
+  logged "smoke-$mode" taskset -c "$CPUS" "$step_bin" "$mode" 4
   grep -Eq "^kind=$mode operations=4 steps=[1-9][0-9]* clean=[0-9]+ dirty=[0-9]+ checksum=4$" "$OUT/smoke-$mode.out" \
     || die "missing step summary for $mode"
 done

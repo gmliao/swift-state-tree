@@ -15,7 +15,8 @@ extension LandKeeper {
 private extension LiveLandTurns {
     func beginStepBenchmark(emit: Bool) -> KeeperAttachment {
         precondition(core.benchmarkCounts == nil)
-        // A services notification has no production side effect in flush.
+        // LiveLandTurns.flush(_:) only acts on .failureTeardown and .drainStarting.
+        // With no test hooks installed, .services reaches neither path and needs no consumer.
         if emit { core.benchmarkAnswerOutput = (.services(PlayerID("bench"), Epoch(rawValue: 1), nil), .land) }
         core.benchmarkCounts = BenchmarkStepCounts()
         return attachmentForTesting()!
