@@ -155,6 +155,7 @@ package struct AdapterMachine: FlowHost {
         /// The keeper removed `player`'s entry of this generation (#1069): `flush` ends every
         /// session the adapter holds bound to exactly that entry and closes it with 4018.
         case retireSessionsOfEntry(PlayerID, Epoch)
+        case reconcileEntries([PlayerID: Epoch], mark: Epoch)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -213,6 +214,7 @@ package struct AdapterMachine: FlowHost {
     /// installs on its keeper).
     package enum Mail: Sendable {
         case entryRemoved(PlayerID, Epoch)
+        case entriesListed([PlayerID: Epoch], mark: Epoch)
         /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
         /// intake reserved, by its owed command's one exit: every return, throw and cancel.
         case joinAnswered(JoinAnswer)
@@ -593,6 +595,10 @@ package struct AdapterMachine: FlowHost {
     /// Recover on the mail's live key before its retirement or decision, even during teardown.
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
         switch mail {
+        case .entriesListed(let entries, let mark):
+            if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }
+            turn.emit(.recoverEntryNotices, for: .entryRetires)
+            turn.emit(.reconcileEntries(entries, mark: mark), for: .entryRetires)
         case .entryRemoved(let player, let generation):
             // Every removal, whoever made it: the flush finds no session when the adapter's own
             // leave, disconnect or supersede unbound it first (idempotent by generation).

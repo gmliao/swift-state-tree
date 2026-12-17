@@ -30,7 +30,7 @@ private func work(_ request: ProbeRequest, _ worker: FlowWorker<FlowProbeMachine
 }
 
 /// The caller flow's four exits, then its definition.
-private func ended<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>>)
+private func ended<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>, FlowNoSignals>)
     -> FlowDefinition<FlowProbeMachine> {
     flow
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }

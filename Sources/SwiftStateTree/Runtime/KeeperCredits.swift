@@ -1,9 +1,9 @@
 // Sources/SwiftStateTree/Runtime/KeeperCredits.swift
 //
-// The keeper's three stored mail credits (#546 B3-3d PR 1a; plan
+// The keeper's four stored mail credits (#546 B3-3d PR 1a; plan
 // `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R5.3, §R6.1, §R6.9, §R6.10): the standing
 // void credit, which wakes a join parked on its player's leave once its caller is cancelled,
-// and one first-failure credit per reporter kind (a note, a submit), which the first reporter
+// a standing entry relist credit (#1622), and one first-failure credit per reporter kind (a note, a submit), which the first reporter
 // of that kind claims. All are reserved at the keeper's start step and retired by every
 // destruction (`drainFinished`, `drainEnded`) and by a keeper's deinit.
 
@@ -19,6 +19,7 @@ final class KeeperCredits: @unchecked Sendable {
     /// A void was posted and its mail not yet taken: later voids post nothing (one outstanding).
     private var voidPending = false
     private var voidCredit: MailCredit<KeeperMail>?
+    private var relistCredit: MailCredit<KeeperMail>?
     private var noteCredit: MailCredit<KeeperMail>?
     private var submitCredit: MailCredit<KeeperMail>?
     private var noteClaimed = false
@@ -38,18 +39,19 @@ final class KeeperCredits: @unchecked Sendable {
         lock.withLock { self.reserve = reserve }
     }
 
-    /// The start step: reserves the three credits (the keeper's `mailCreditLimit` is 3, one
+    /// The start step: reserves the four credits (the keeper's `mailCreditLimit` is 4, one
     /// unit each; the failure credits are one-shot, so no more are ever reserved). A keeper that
     /// never starts holds none; a second start, or one after the retirement, reserves nothing.
     func arm() {
         lock.withLock {
             guard !ended, !armed, let reserve else { return }
-            guard let void = reserve(), let note = reserve(), let submit = reserve() else {
-                preconditionFailure("KeeperCredits: the keeper's three credits must fit its credit limit")
+            guard let void = reserve(), let note = reserve(), let submit = reserve(), let relist = reserve() else {
+                preconditionFailure("KeeperCredits: the keeper's four credits must fit its credit limit")
             }
             voidCredit = void
             noteCredit = note
             submitCredit = submit
+            relistCredit = relist
             armed = true
         }
     }
@@ -96,6 +98,28 @@ final class KeeperCredits: @unchecked Sendable {
         holdsForTesting.voidTaken?(consumer)
     }
 
+    /// A spent credit coalesces recoveries until the keeper takes the mail. Posting under
+    /// the lock orders the request against retirement, as for the failure credits.
+    func postRelist() {
+        lock.withLock {
+            guard let credit = relistCredit else { return }
+            relistCredit = nil
+            credit.post(.relistEntries)
+        }
+    }
+
+    /// Re-arm before queuing the snapshot. A later recovery can need another snapshot
+    /// even when the previous input is still queued. Replay has not spent the credit.
+    func relistTaken() {
+        lock.withLock {
+            guard armed, !ended, relistCredit == nil else { return }
+            guard let credit = reserve?() else {
+                preconditionFailure("KeeperCredits: the relist mail did not free its credit")
+            }
+            relistCredit = credit
+        }
+    }
+
     // MARK: The first failure (§R5.3, §R6.10)
 
     /// The first reporter of a kind claims that kind's credit: it posts `.landFailureClaimed`
@@ -133,7 +157,7 @@ final class KeeperCredits: @unchecked Sendable {
     // MARK: The retirement (§R6.1)
 
     /// Every destruction's end (`drainEnded`, which every live drain reaches after
-    /// `drainFinished`), and a keeper's deinit: drops the three credits (void, note,
+    /// `drainFinished`), and a keeper's deinit: drops the four credits (void, relist, note,
     /// submit), which gives their slots back and lets go of the core their wakes hold. Idempotent. After it a setter falls back and a re-arm
     /// reserves nothing. The credits are moved out under the lock and dropped after it: the
     /// drop gives a slot back and may release the core's last strong reference, and no release
@@ -144,8 +168,8 @@ final class KeeperCredits: @unchecked Sendable {
             guard !ended else { return [] }
             ended = true
             holdsForTesting.retireInsideLock?()
-            defer { voidCredit = nil; noteCredit = nil; submitCredit = nil }
-            return [voidCredit, noteCredit, submitCredit]
+            defer { voidCredit = nil; relistCredit = nil; noteCredit = nil; submitCredit = nil }
+            return [voidCredit, relistCredit, noteCredit, submitCredit]
         }
         _ = dropped
     }
