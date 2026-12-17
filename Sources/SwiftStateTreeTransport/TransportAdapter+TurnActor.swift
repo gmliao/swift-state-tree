@@ -47,6 +47,7 @@ extension TransportAdapter: TurnActor {
                 coreSend("debugFreezeReleased", .freezeResumeStart(generation: generation, keepsEvents: debugFreezeKeepsEventsUnsent))
             case .freezeAutoResumed(let count):
                 logFreezeAutoResumed(count: count)
+            case .recoverEntryNotices: entryNoticeSink.recoverAfterMailboxTake()
             case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
             case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
             case let .retireSessionsOfEntry(player, generation): retireSessions(of: player, entry: generation)
