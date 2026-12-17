@@ -1,0 +1,123 @@
+import Foundation
+@testable import SwiftStateTurns
+import Testing
+
+// #1637 PR 1b-1 (plan `Notes/plans/2026-12-16-flow-engine-loops-and-signals.md` §3.2.1, §3.2):
+// the typed spelling of a signal flow. `signalFlow(...)` writes the definition's signal settings,
+// `FlowSet.add` refuses a bound below 1 and a `mustArrive` layout that would queue a signal, and
+// a signal step routes a signal to `onSignal` and every other wake to its body. The engine
+// delivers no signal before PR 1b-2, so the routing rows call the erased link directly.
+
+private enum MatchSignal: FlowValue, Equatable {
+    case mark, cancel
+    static func _plainDataCheck() {}
+}
+
+/// The four exits, then the definition.
+private func ended<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>, FlowSignals<MatchSignal>>)
+    -> FlowDefinition<FlowProbeMachine> {
+    flow
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end().definition
+}
+
+/// A signal step that notes which body ran.
+private func noting<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, FlowCallerWaits<FlowProbeMachine>, FlowSignals<MatchSignal>>,
+                             _ label: String = "s")
+    -> Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCallerWaits<FlowProbeMachine>, FlowSignals<MatchSignal>> {
+    flow.step(label, yields: Int.self) { model, _, _, wake, _ in
+        model.log.append("body \(wake.kind)")
+        return .keep()
+    } onSignal: { model, _, _, signal, answer in
+        var token = false
+        if let held = consume answer {
+            _ = consume held
+            token = true
+        }
+        model.log.append("onSignal \(signal) token \(token)")
+        return .keep()
+    }
+}
+
+/// Runs the erased step body at `link` once with `wake`, and returns the model's log.
+private func runErased(_ definition: FlowDefinition<FlowProbeMachine>, link: Int,
+                       _ wake: consuming FlowStepWake<any FlowValue, any FlowValue>, token: Bool) -> [String] {
+    guard case .step(_, _, _, _, _, let body) = definition.links[link] else { return ["not a step"] }
+    var model = FlowProbeMachine(rules: FlowRules(), mutations: [])
+    var frame = FlowNoFrame()
+    let answer: FlowAnswerToken? = token ? .harness() : nil
+    _ = body(&model, &frame, FlowStep(harnessCall: 1), wake, answer)
+    return model.log
+}
+
+@Suite("#1637 PR 1b-1: a signal flow's typed spelling", .timeLimit(.minutes(2)))
+struct FlowSignalBuilderTests {
+    @Test("signalFlow writes the signal type, the group, the bound and mustArrive; a plain flow takes no signals")
+    func definitionFields() {
+        let definition = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self,
+                                                                   group: { "session \($0)" }, bound: 3)))
+        #expect(definition.signal?.mismatch(MatchSignal.mark, link: 0) == nil)
+        #expect(definition.signal?.mismatch(7, link: 0) != nil)
+        #expect(definition.signalGroup?(7) == "session 7")
+        #expect(definition.signalBound == 3)
+        #expect(definition.signalsMustArrive == false)
+        #expect(definition.buildRefusal == nil)
+
+        let byDefault = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self)))
+        #expect(byDefault.signalGroup == nil)
+        #expect(byDefault.signalBound == 8)
+
+        let plain = FlowProbeMachine.flow("Plain", call: Int.self)
+            .step("s", yields: Int.self) { _, _, _, _, _ in .keep() }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .end().definition
+        #expect(plain.signal == nil)
+        #expect(plain.signalGroup == nil)
+        #expect(plain.buildRefusal == nil)
+    }
+
+    @Test("T1: a signal bound below 1 is refused at the build", arguments: [0, -1])
+    func boundBelowOne(_ bound: Int) {
+        let definition = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, bound: bound)))
+        #expect(definition.buildRefusal == "Match: its signal bound is \(bound): an instance may queue at least 1 signal")
+    }
+
+    @Test("T2: mustArrive needs a first step link and no other link before the last step link")
+    func mustArriveLayout() {
+        let gateFirst = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true)
+            .wait("park", key: { _, _ in "k" })))
+        #expect(gateFirst.buildRefusal == "Match: every signal must arrive, so its first link is a step link (a signal is never queued)")
+
+        let gateBetween = ended(noting(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true), "first")
+            .apply("between", yields: Int.self) { _, _, value in value }, "last"))
+        #expect(gateBetween.buildRefusal == "Match: every signal must arrive, but its link between comes before its last step link last (a signal there would be queued)")
+
+        let stepsThenApply = ended(noting(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self, mustArrive: true), "first"), "second")
+            .apply("after", yields: Int.self) { _, _, value in value })
+        #expect(stepsThenApply.buildRefusal == nil)
+    }
+
+    @Test("a hand-built definition that must have every signal arrive, but takes none, is refused")
+    func mustArriveWithoutSignals() {
+        let definition = FlowDefinition<FlowProbeMachine>(
+            name: "Hand", links: [], onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) }, onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) }, signalsMustArrive: true)
+        #expect(definition.buildRefusal == "Hand: every signal must arrive, but it takes no signals")
+    }
+
+    @Test("a signal step routes a signal to onSignal, with the token, and every other wake to its body")
+    func routing() {
+        let definition = ended(noting(FlowProbeMachine.signalFlow("Match", call: Int.self, signal: MatchSignal.self)))
+        #expect(runErased(definition, link: 0, .signal(MatchSignal.cancel), token: true) == ["onSignal cancel token true"])
+        #expect(runErased(definition, link: 0, .signal(MatchSignal.mark), token: false) == ["onSignal mark token false"])
+        #expect(runErased(definition, link: 0, .first(payload: .empty), token: true) == ["body first"])
+        #expect(runErased(definition, link: 0, .timer, token: false) == ["body timer"])
+    }
+}

@@ -664,6 +664,18 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// instance with `FlowError.generationEnded`. Synchronous, model-only and pure: it runs under
     /// the tripwire as a link body does, never in part 3.
     package let generation: (@Sendable (M, any FlowValue) -> UInt64?)?
+    /// #1637 PR 1b: the type a signal to this flow's instances must have, or nil: the flow takes
+    /// no signals (`flow(...)`, a hand-built definition).
+    package let signal: FlowTypeCheck?
+    /// The group an instance joins, from the begin's value (`signalFlow(…, group:)`), or nil.
+    package let signalGroup: (@Sendable (any FlowValue) -> String)?
+    /// How many signals an instance may queue: at least 1 (`buildRefusal`).
+    package let signalBound: Int
+    /// Every signal must arrive: the first link is a step link and every other link comes after
+    /// the last step link (`buildRefusal`), so a signal is never queued, only dropped after the end.
+    package let signalsMustArrive: Bool
+    /// `signalFlow`'s default bound (plan §3.2).
+    package static var defaultSignalBound: Int { 8 }
 
     package init(
         name: String,
@@ -681,9 +693,17 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         onSuperseded: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
         onCancelled: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
         onFailure: @escaping @Sendable (M, Int, any Error) -> FlowExit<any FlowValue>,
-        generation: (@Sendable (M, any FlowValue) -> UInt64?)? = nil
+        generation: (@Sendable (M, any FlowValue) -> UInt64?)? = nil,
+        signal: FlowTypeCheck? = nil,
+        signalGroup: (@Sendable (any FlowValue) -> String)? = nil,
+        signalBound: Int = FlowDefinition.defaultSignalBound,
+        signalsMustArrive: Bool = false
     ) {
         self.generation = generation
+        self.signal = signal
+        self.signalGroup = signalGroup
+        self.signalBound = signalBound
+        self.signalsMustArrive = signalsMustArrive
         self.name = name
         self.links = links
         self.call = call
@@ -740,6 +760,7 @@ extension FlowDefinition {
     }
 
     package var buildRefusal: String? {
+        if let refusal = signalRefusal { return refusal }
         guard repliesThroughHost else { return nil }
         // A frameless host's entries discard what they return, so its handoffs would be lost.
         guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame (handler-principles rule 6)" }
@@ -749,6 +770,30 @@ extension FlowDefinition {
         }
         guard commitLink == links.count - 1 else {
             return "\(name): replies through its host, but link \(commitLink + 1) follows its commit point (handler-principles rule 6: nothing runs after the commit)"
+        }
+        return nil
+    }
+}
+
+extension FlowDefinition {
+    /// Why this definition's signal settings can't be built, or nil (#1637 PR 1b, plan §3.2):
+    /// the bound is at least 1, and `signalsMustArrive` needs a first step link and no other
+    /// link before the last step link.
+    var signalRefusal: String? {
+        if signal != nil, signalBound < 1 {
+            return "\(name): its signal bound is \(signalBound): an instance may queue at least 1 signal"
+        }
+        guard signalsMustArrive else { return nil }
+        guard signal != nil else { return "\(name): every signal must arrive, but it takes no signals" }
+        func isStep(_ link: FlowLink<M>) -> Bool {
+            if case .step = link { true } else { false }
+        }
+        guard let first = links.first, isStep(first) else {
+            return "\(name): every signal must arrive, so its first link is a step link (a signal is never queued)"
+        }
+        let lastStep = links.lastIndex(where: isStep) ?? 0
+        if let other = links[..<lastStep].firstIndex(where: { !isStep($0) }) {
+            return "\(name): every signal must arrive, but its link \(links[other].label) comes before its last step link \(links[lastStep].label) (a signal there would be queued)"
         }
         return nil
     }
