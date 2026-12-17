@@ -260,6 +260,7 @@ extension LandKeeperAllocationBudgetTests {
 /// The same machine twice: once owing `Int` commands, once keeping `Owed == Never`. A step
 /// owes nothing, so the owing core's entry hands off `[]`; the plan's P4 says that empty list
 /// is static storage, so the entry allocates what the `Never` core's entry does.
+@PlainData
 @TurnMachine
 struct OwingNothingMachine {
     enum Input: Sendable { case tick }
@@ -274,6 +275,7 @@ struct OwingNothingMachine {
     mutating func handle(_ input: Input, _ turn: inout Turn<OwingNothingMachine>) { steps &+= 1 }
 }
 
+@PlainData
 @TurnMachine
 struct NeverOwesMachine {
     enum Input: Sendable { case tick }
