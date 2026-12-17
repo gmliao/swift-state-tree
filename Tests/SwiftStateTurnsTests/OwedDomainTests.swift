@@ -61,6 +61,23 @@ struct OwedDomainTests {
         #expect(stderr.contains("0a H3"), "\(stderr)")
     }
 
+    #if !DEBUG
+    /// R6's release half (0a H3): a release build keeps going. The nested send's commands are
+    /// dropped, counted in `owedRefused`, and given to the host's `refusedOwed` once; nothing
+    /// reaches `runOwed`. The debug half above is an exit test.
+    @Test("R6 release: a nested send that owes is refused: counted, given to refusedOwed once, never run")
+    func nestedSendThatOwesRefusedInRelease() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain), b = OwedMember(domain)
+        await a.outer {
+            b.enter { member in member.send(.script([.owe("lost")])) }
+        }
+        #expect(await b.refused == [["lost"]])
+        #expect(await b.owedRefusedCount == 1)
+        #expect(await b.handOffs.allSatisfy { !$0.contains("lost") }, "a refused command reached runOwed")
+    }
+    #endif
+
     @Test("R9 (a): a command that sends to its own core stops a debug build (0a C5)")
     func commandEntersOwnCoreTraps() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
