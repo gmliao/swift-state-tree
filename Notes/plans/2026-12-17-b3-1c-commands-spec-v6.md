@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.9 (Code-1's PR 1 prep: the outbound path's writes to moved fields, the joining-session split, the start key; see Rev 6.9 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.10 (Code-1's PR 2 prep: the flip timeout's ticket rides on the item, `resolve` splits, the inventory; see Rev 6.10 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -60,7 +60,7 @@ Line references, at `a63677697`:
 
 ## 1. The model move (PR 1)
 
-- Decision state moves into the model: the membership set (a plain projection of `MembershipCoordinator`), `joinAttempts`, `joiningSessions`, `pendingFlipTimeouts`, `pendingJoinStarts` (a projection), `routerAnswerOwed` (a projection), `endedSessions`, `connectionGenerations` and `sessionTickets`.
+- Decision state moves into the model: the membership set (a plain projection of `MembershipCoordinator`), `joinAttempts`, `joiningSessions` (its decision fields, below), `pendingJoinStarts` (a projection), `routerAnswerOwed` (a projection), `endedSessions`, `connectionGenerations` and `sessionTickets`. `pendingFlipTimeouts` does not move: PR 2 deletes it (§2, flipTimeout, G2).
 - Non-plain values stay in host tables keyed by the start key: callbacks, tasks, the `KeeperJoinHandle`, the `JoinAttemptEnd` object.
 - **The start key (Code-1's Q3).** PR 1 does not merge two keys into one. They name different things:
   - `pendingJoinStarts`' `UInt64` key names one start, one per `performJoin` call; a session can have several over time. It keys the host tables above, the start's record, and `startedUnanswered` (J10).
@@ -111,7 +111,22 @@ Line references, at `a63677697`:
 
 ### flipTimeout (PR 2)
 - **Today:** #1673 arms the timeout as a core timer (`.armFlipTimeout`, `.flipTimer(arm)`). Its fire emits `.flipTimeoutDue`, whose `flush` starts the chain (`runFlipTimeout`, TA:2073). The chain is lane links, then `run` commits (F:222), then the `timeout` worker's interimAct runs `flipTimeoutAct` → `timeOutJoin` (TA:2094, 2190): re-check the admission ticket and the joining state, resolve the joinWaiter, clear held and deferred data, mark the join failed. Nothing external is awaited after the commit.
-- **(C):** the lane links stay; they are a pre-decision wait. `run`, the definition's commit link, is the decision; its apply owes: it reads `pendingFlipTimeouts`, the ticket and the joining state (model, after PR 1), and owes the host effects: the waiter's resolution, plus the actor-side table clears. The `timeout` worker goes.
+- **(C), from Code-1's PR 2 prep (inventory E1–E7):**
+  - **G4, before the decision:** the timer fires, its `flush` launches the task, and the task's `sendAndWait(.membership(item))` begins the chain. This hop stays: it comes before the decision. The lane links stay too: they are a pre-decision wait.
+  - **G2, the ticket on the item:** `pendingFlipTimeouts` exists only to hand the ticket from `runFlipTimeout` to the act. `runFlipTimeout` inserts into it before its `sendAndWait` and removes in a `defer` (TA:2070–2079 at `9b0e2ca92`), which after a move would be host writes to the model outside any entry. So the table is DELETED, with its key counter, and PR 1 does not move it.
+    - The ticket rides on `MembershipItem` (a new `flipTicket: SessionTicket?`; `Ticket` is `@PlainData`).
+    - `pendingChainRendezvousCountForTesting` (TA:5001) counts the engine's live flip-timeout instances instead.
+  - **The decision:** `run`, the definition's commit link. Its validate reads the item's ticket against `joiningSessions` (E1, E2: the ticket is current, and the session is still joining). Its apply writes `inTurn.failed = true` (E3) and owes one command (E4–E7).
+  - **The command (`.flipTimedOut(session, ticket)`):** host work only, checking the ticket it carries:
+    - clears the held events and the deferred inbound (host, §1's split) and their counters;
+    - bumps the failure counter (host state);
+    - logs;
+    - settles the waiter: its result, `attemptEnd.endFlip`, and the continuation's resume. `endFlip` reaches the router, which launches its own `Task` (LandRouter:1255); C5 allows launching a task.
+  - **G1, a hidden entry:** `JoinWaiter.resolve` always sends `.cancelFlipTimeout` through `coreSend` (PR B's TA:752), and flip, supersede, disconnect and timeout all share it. PR 2 splits a host-only `settle` (result, `endFlip`, resume) out of `resolve`, and the command calls `settle`.
+    - Here the cancel isn't needed at all: the timer has fired, which is why this flow runs.
+    - The other callers keep `resolve` and its cancel until their own PRs, where §0's rule turns the cancel into a model write that the timer's fire validates.
+    - Mutant: the command calls today's `resolve` → 0a's C5 trap.
+  - **G3, logs in a nested commit:** `logAfterCommit` inside a command appends to `commitLogs` when the command runs nested in the sync commit (TA:983), and they are flushed at that commit's end; otherwise it logs at once. This is correct, and the command's C8 declaration lists it: host state `commitLogs` (append only), observed by the sync commit's end.
 - **Needs an outcome first:** nothing.
 - **Window contracts after the commit:** 0.
 - **Pin:** ActFreezeLint `== 5`.
@@ -295,7 +310,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.9 answers Code-1's PR 1 prep from the helpers' source at `9b0e2ca92` (TA+Outbound:56–166; the caller list by `git grep` at that commit, in the table); the per-caller classification is PR 1's census. Rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.10 takes Code-1's PR 2 inventory and reads `runFlipTimeout` and the table's users at `9b0e2ca92` (TA:2070–2094, 5001), and `Ticket`'s `@PlainData` (Generations.swift:56–58). Rev 6.9 answers Code-1's PR 1 prep from the helpers' source at `9b0e2ca92` (TA+Outbound:56–166; the caller list by `git grep` at that commit, in the table); the per-caller classification is PR 1's census. Rev 6.8 moves the ledger read into a prepare's run from Review's reading of the validate's signature (FlowBuilder.swift:313–509, a pure function of the model, the frame and the resolved value). Rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -375,3 +390,12 @@ Probes: none — rev 6.9 answers Code-1's PR 1 prep from the helpers' source at 
 | Q2 | `JoiningSession` splits: the model keeps `playerID`, the slot, the ticket and `inTurn`; the held events and the deferred inbound stay host-side, keyed by session and ticket, and are cleared by commands |
 | Q3 | No merged key: the `UInt64` start key names a start; `joinAttempts`' `SessionID` key names a session's current attempt |
 | Nits | Review's v6.8 nits (the ledger prepare's worker; `isLiveConnection`'s `Bool?` mapped) |
+
+## Rev 6.10 (Code-1's PR 2 prep)
+
+| Point | Change |
+|---|---|
+| G2 | `pendingFlipTimeouts` and its key counter are deleted in PR 2, not moved in PR 1; the ticket rides on `MembershipItem`; the test count reads the engine's instances |
+| G1 | `JoinWaiter.resolve` splits a host-only `settle`; the flip timeout's command calls it (no cancel needed, since the timer fired); other callers keep the cancel until their PRs; the C5 mutant |
+| G3 | `logAfterCommit`'s `commitLogs` append is in the command's C8 declaration |
+| G4, E1–E7 | The timer's task hop stays before the decision; validate, apply and the one command `.flipTimedOut` are listed |
