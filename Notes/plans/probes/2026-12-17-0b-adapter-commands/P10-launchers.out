@@ -1,0 +1,3 @@
+# commit dcd8af271dfe68934fb8c6b48db383e33d3b3624 · Python 3.13.18
+makeJoin launches keeper work. Writer submissions feed its consumer. closeSessionDetached creates tasks. Idle wait is separate.
+Rejected reordered, merged, extended and duplicate tasks, extra and missing launchers, empty reason.
