@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.5 (Review's GO on rev 0.4, with C5's wording fixed: another member gets a post, never a send; see Rev 0.5 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.6 (C5: a command reserves its own credits; a deciding step reserves none; see Rev 0.6 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -123,7 +123,7 @@ The order class is what `binding.defersDelivery` reads at the hand-off, not `nes
 
 ### C5. A command decides nothing
 - The hook runs host code only.
-- **It may `post` mail to its own core.** `post` is nonisolated and appends to the mailbox without an entry (TA:233). The mail steps at that core's next entry, before that entry's own work (`takeMailBeforeStep`). An outcome a command produces later, such as a keeper leave's completion, comes back this way, or as a credited post from the work the command launched (the join answer's pattern), as an independent input that its own turn decides. A credited post (`reserveMail`, TA:249) is reserved in the deciding step, so it can't be refused.
+- **It may `post` mail to its own core.** `post` is nonisolated and appends to the mailbox without an entry (TA:233). The mail steps at that core's next entry, before that entry's own work (`takeMailBeforeStep`). An outcome a command produces later comes back this way, or as an answered entry made by a task the command launched (B3-1c's pattern, spec v6.5), as an independent input that its own turn decides. **A command may reserve and spend a credit within its own body (`reserveMail`, TA:249); a deciding step reserves none.** A step can't hold a credit: the model holds plain values only, and an unspent credit is a class that retains its actor. A credit stashed by a step in a host table would leak on a refused or settled step, which owes nothing to release it.
 - **It may not enter any core of its domain:** no `send`, `query`, `checkedQuery` or `receiveAndQuery`, and no keeper port call that runs a keeper turn synchronously (`assumeIsolated` into `syncTurnNow`, for example).
   - The hand-off sets a domain-level `runningOwed` (a field of `DomainDelivery`, set and cleared around `runOwed`). For a core with no binding, the core's own `runningOwed` is used. Every member's `beginEntry` and `submit` check it in DEBUG.
   - The check doesn't read `top`. During O1's hand-off `top` is nil (P5), so a `top`-based check would miss a command entering the core that drains.
@@ -165,7 +165,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | R7 `nestedQueryBeforeBatches` | Delivery limit 1, FIFO prefilled. A nested checked query's commands run before any batch or other job (the hook's record precedes the FIFO's next publish) |
 | R8 `checkedQueryRefusalNoHandOff` | `acceptsEntry` false: no `beginEntry`, no hook call |
 | R9 `commandEntryTraps` | DEBUG exit tests: a command that calls `send` or `query` on (a) its own core, (b) the outer core of a nested entry, (c) another member of its domain, (d) the core whose drain is running O1's hand-off (`top == nil`); (e) a `send` from a command to another member traps, while a `post` to that member's mailbox doesn't, and steps at that member's next entry |
-| R17 `commandPostsOwnCore` | A command posts mail to its own core: no trap. The mail steps at the core's next entry before that entry's own work, and a credited post reserved in the deciding step is never refused |
+| R17 `commandPostsOwnCore` | A command posts mail to its own core: no trap. The mail steps at the core's next entry before that entry's own work, and a credited post reserved by the command is never refused |
 | R10 `orderDirect` / `orderDeferred` | C8's two classes. Direct: the hook sees the step's outputs already flushed (a recording `flush`). Deferred (nested, and a send made during a drain): the hook runs before the FIFO publishes them. Plus P3's observers: a resumed `sendAndWait` caller's first read sees the hook's write, both from the domain's executor and from an actor outside the domain; a launched `@concurrent` worker may read before it (the row asserts only the first two) |
 | R11 `replayStagesSame` | A recorded flow core replayed: the replay actor's `runOwed` receives the same lists in the same entries, and no transport call is made |
 | R12 `preconditionAtEntry` | An entry begun with a non-empty list (forced by mutant M1) stops at `beginEntry`'s precondition. Release exit row on the cloud worker or CI |
@@ -234,6 +234,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 - Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
 Probes: none — rev 0.4 adds no probe: C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 Probes: none — rev 0.5 is a wording fix to C5 and one more R9 case; nothing new to establish.
+Probes: none — rev 0.6 is text: where a credit may be reserved follows from Review's probed must-fix on spec v6.4 (`FlowValue` is `PlainData & Sendable`, `MailCredit` is a final class that retains its actor).
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
 
@@ -259,7 +260,7 @@ Probes: none — rev 0.5 is a wording fix to C5 and one more R9 case; nothing ne
 ## Rev 0.4 (the maintainer's (C) decision on #546)
 
 The maintainer decided that every adapter flow's post-commit work becomes owed commands run by the host, and that their outcomes return as independent inputs (#546, issuecomment-7802691241). That makes C5's boundary load-bearing. It now states:
-- a command may `post` to its own core, including a credited post reserved in the deciding step;
+- a command may `post` to its own core, including a credited post that the command reserves and spends in its own body (a deciding step reserves none);
 - it may not enter any core of its domain;
 - it never runs another member's turn, because a keeper turn calls back into the adapter. Such work is a request posted to that member, or submitted by a task the command launched.
 
@@ -268,3 +269,7 @@ New row: R17. No probe: C5's text is narrowed using facts P5 and P6 already esta
 ## Rev 0.5 (Review's GO on rev 0.4, one fix)
 
 C5's "why another member's turn is excluded" said such work "sends or posts" a request. A `send` is an entry, which the bullet above it forbids. It now says the command posts to the member's mailbox, or launches a task that submits after the hand-off, and never sends. R9 gains case (e): a `send` to another member traps, and a `post` doesn't.
+
+## Rev 0.6 (credits)
+
+C5 said a credited post is reserved in the deciding step. A step can't hold a credit (the model holds plain values, and a credit retains its actor), and a credit a step stashed in a host table would leak on a refused or settled step. C5 now says a command may reserve and spend a credit within its own body, and a deciding step reserves none; R17 reads "a credited post reserved by the command". B3-1c itself uses no credit (spec v6.5).
