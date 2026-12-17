@@ -1,6 +1,6 @@
 # Count host work in the turn core's settle check (#1665, #1666)
 
-Status: open · revision 1 · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after #1671 (#1625 B) merges. Recheck the entry and flush sites against that base.
+Status: open · revision 1.1 · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after #1671 (#1625 B) merges. Recheck the entry and flush sites against that base.
 
 ## Decision and scope
 
@@ -12,7 +12,7 @@ Keep both launch sites and the existing order of calls. Give the turn core enoug
 
 | Order | Independently reviewable change | Exit criterion |
 |---|---|---|
-| 1 | SwiftStateTurns and its SettleWaitTests only | A reusable, package-scoped host-work API with category reads, explicit identities, parks, progress and waiter wakeups. B3-1c PR 4 can use this cut directly. |
+| 1 | SwiftStateTurns, SettleWaitTests and the task-site lint count | A reusable, package-scoped host-work API with category reads, explicit identities, parks, progress and waiter wakeups. B3-1c PR 4 can use this cut directly. |
 | 2 | #1666, continuous accounting for A | Use cut 1 from launch through post. Remove `joinAnswerPostOwed`. Keep B's existing accounting during this cut. |
 | 3 | #1665, B and the fixture | Move B's accounting and completion wait to the core. Delete `joinAnswerOwedInFlight`, `parkTestHold` and the redundant at-rest wait. |
 
@@ -66,28 +66,40 @@ The gate still controls the body. The core tracks the exemption beside its exist
 
 Maintain a monotone stamp per core for effective registration, transfer, park, release and end changes. Repeated marks that change nothing do not advance it. Include changes in release eligibility before physical cleanup, either by synchronous publication or by incorporating each release token's monotone version into the observation. Preserve the advance when the token is removed. Never wrap silently to an earlier observation.
 
-A check inside a flush could see an incomplete commit. Register immediately there and use the segment's normal settle recheck after products drain. Outside a segment, end, park and release recheck settle waiters on the actor. External acceptance can make the last busy item exempt without any subsequent input on the originating actor. Publish under lock first, then arrange an actor recheck even on that path. The notification is only a wake. Delaying it cannot delay visibility. Keep the registration-time recheck in `waitForSettle` and let cancellation or a satisfied predicate remove its waiter exactly once. Leave quiescence waiters alone.
+A check inside a flush could see an incomplete commit. Register immediately there and use the segment's normal settle recheck after products drain. Outside a segment, end, park and release recheck settle waiters on the actor. External acceptance can make the last busy item exempt without any subsequent input on the originating actor. Publish under lock first. When a settle waiter needs a recheck, schedule a single `Task` hop back to the owning actor after unlocking. The decision to request a wake and the registration-time recheck must cover either order of acceptance and waiter registration. Cut 1 raises the `Sources/SwiftStateTurns/SettleWait.swift` row in `scripts/lint-turns.sh` (`TASK_COUNTS`) from 1 to 2 for this off-actor acceptance wake. The existing site withdraws a cancelled waiter. The notification is only a wake. Delaying it cannot delay visibility. Keep the registration-time recheck in `waitForSettle` and let cancellation or a satisfied predicate remove its waiter exactly once. Leave quiescence waiters alone.
 
 For the fixture's final check use the four-counter method. Read the keeper and adapter progress stamps before the final observations, then read both again afterward. Require both at-rest observations, the existing executor checks and equality of each core's before/after pair. Every ownership transfer must advance a sampled stamp, including one whose sender and receiver end up idle again. Publish the receiver's count before releasing the sender's responsibility. Invalidate a changed pass even when the two busy totals match. This detects work crossing the observation interval without claiming that no external work can start afterward.
+
+### Production cost and release checks
+
+Accounting is always on in debug and release, including runs without a test harness. For each migrated task, a locked registration and removal replace two integer updates on the join-answer path. Avoid scheduling a recheck task when there are no settle waiters.
+
+**Cut 1.** Require allocation-free storage on the registration path. Use value handles and reusable record storage reserved at binding. Avoid a heap box or allocated closure per item and avoid copying the record table to read a count. Cover first use after binding, concurrent live slots and reuse. A storage limit must never silently drop an obligation. Measure the storage operations separately from the worker launch and the conditional waiter wake.
+
+Run a Linux release allocation check around begin, phase changes, observation and end. Require zero storage allocations per item and demonstrate that an allocating control increments the counter. Also run `swift test -c release --filter LandKeeperAllocationBudgetTests` and verify both existing budgets pass by name. Those tick and action budgets alone do not exercise host registration. Report the measured counts and the control.
+
+**Cuts 2 and 3.** For each cut run a small paired A/B against its immediate parent with release optimization and identical join churn. Warm up, then alternate baseline and candidate with the same mix of successful joins, refusals and disconnects, the same concurrency and the same number of completed answers. Report completed counts, median paired change in instructions per completed answer and allocations per answer. Include a quiet control without churn and identify any extra wake tasks. Measure with accounting enabled on the candidate and no parked test gates.
 
 ### Named cut-1 rows
 
 Add deterministic rows to `Tests/SwiftStateTurnsTests/SettleWaitTests.swift`. Use the existing actor fixtures, real registration events and controlled releases. A timeout bounds a missing event only.
 
-| Row | Arrange and observe | Control or failure it excludes |
-|---|---|---|
-| C1 `hostWorkBegunInFlushBlocksSettle` | A waiter initially blocked by model state becomes otherwise eligible in the step whose flush registers work. Keep the task held. Confirm it remains registered until end, then wakes without a further input. | Omit registration and the waiter answers at that segment. |
-| C1b `hostWorkEndIsScopedToItsRegistration` | Begin two items and end one twice. Try a foreign handle, then a stale end after a replacement starts. End the originating key and call `endAll` while the survivor is held. | Only a matching live end releases the survivor. Terminal outcomes still win when requested. |
-| C2 `categoryCompletionIncludesParkedWork` | Hold two items in one category and one in another. Park both in the first. Its busy count is zero and outstanding is two. End them separately. | A first-category completion wait ignores the other category, but requires both real exits. |
-| C2b `receiverOwnershipWakesWithoutAnotherInput` | Register a settle waiter, publish acceptance off the actor, and deliver no ordinary input. Observe the wake, then publish reply and a late acceptance. | Reply remains busy. Duplicate and late marks never discount another item. Test refusal directly from launch too. |
-| C2c `overlappingExemptionsCountOnce` | One item is both parked and receiver-owned. A second stays busy. Release either exemption first. | The second item always contributes one. |
-| C3 `hostWorkNeverCountsAsEffects` | With only host work in flight, check `pendingWork(.effects) == 0` and `waitForQuiescence(.effects)` returns true before ending it. Park that same live item and repeat both checks while still parked. Check outstanding is one in both phases and busy changes from one to zero. | Add a held real `Turn.run`. Pending effects becomes one and the effects waiter registers. Release only the real effect. The waiter returns true while the host item is still parked. |
-| C4 `openedHostParkIsBusyBeforeCleanup` | Register the park before arrival. Open the gate and hold the body again before unregistration. Read busy immediately. | Closed reads zero, opened reads one. A pass-through hook never discounts work. |
-| C4b `hostParkReleaseIsIdentityScoped` | Exercise early open, owner release before registration, two simultaneous parks, re-park and delayed old cleanup. | No park leaks or releases a sibling. Existing filing and untracked-worker rows stay green. |
-| C5 `hostWorkProgressDetectsAnIdleRoundTrip` | Place a complete begin, transfer, reply and end between two quiet observations. Compare stamps and repeat without work. | Equal counts alone miss the first case. The quiet control has equal stamps. |
-| C5b `hostSettleCancellationHasOneWinner` | Cancel before registration and race cancellation with a held end in both controlled orders. | Exactly one result, no waiter left behind and no cancellation of the underlying task. |
+For **every C1–C5 row, including suffixes**, run the control column as a mutation of the new implementation. These tests reference APIs absent on the base branch. A compilation failure there supplies no red evidence. First run the intact row, apply only its named mutation, require an assertion failure at the intended observation, then restore and rerun. Capture the exact change, failure and passing control. A timeout alone is insufficient.
 
-The first PR changes only SwiftStateTurns and its tests. Run the focused settle and quiescence rows, the full SwiftStateTurns test target and the turn-rule lints. Show actual test counts, the failing control for each new decision, and unchanged public behavior. No adapter dependency is needed to consume the API.
+| Row | Arrange and observe | Mutation and expected failure |
+|---|---|---|
+| C1 `hostWorkBegunInFlushBlocksSettle` | A waiter initially blocked by model state becomes otherwise eligible in the step whose flush registers work. Keep the task held. Confirm it remains registered until end, then wakes without a further input. | Skip the flush registration. The waiter answers during that segment. |
+| C1b `hostWorkEndIsScopedToItsRegistration` | Begin two items and end one twice. Try a foreign handle, then a stale end after a replacement starts. End the originating key and call `endAll` while the survivor is held. | Match an end by slot alone. A stale end releases the replacement and drops the live count. |
+| C2 `categoryCompletionIncludesParkedWork` | Hold two items in one category and one in another. Park both in the first. Its busy count is zero and outstanding is two. End them separately. | Use busy for category completion. The wait returns while both parked items remain outstanding. |
+| C2b `receiverOwnershipWakesWithoutAnotherInput` | Register a settle waiter, publish acceptance off the actor, and deliver no ordinary input. Observe the wake, then publish reply and a late acceptance. | Allow a late acceptance to overwrite returned. The replied item incorrectly reads idle. Also check direct refusal from launch. |
+| C2c `overlappingExemptionsCountOnce` | One item is both parked and receiver-owned. A second stays busy. Release either exemption first. | Subtract the park and receiver exemptions independently. The second busy item disappears. |
+| C3 `hostWorkNeverCountsAsEffects` | With only host work in flight, check `pendingWork(.effects) == 0` and `waitForQuiescence(.effects)` returns true before ending it. Park that same live item and repeat both checks while still parked. Check outstanding is one in both phases and busy changes from one to zero. | Charge host work to the effects count. The direct pending count rises above zero. As a positive control on intact code, hold a real `Turn.run`, verify one effect and a registered waiter, then release only that effect. The waiter returns while host work stays parked. |
+| C4 `openedHostParkIsBusyBeforeCleanup` | Register the park before arrival. Open the gate and hold the body again before unregistration. Read busy immediately. | Read physical registration alone. Busy stays zero after open until cleanup. |
+| C4b `hostParkReleaseIsIdentityScoped` | Exercise early open, owner release before registration, two simultaneous parks, re-park and delayed old cleanup. | Remove the park by work identity alone. Old cleanup clears the newer park and its busy count rises early. |
+| C5 `hostWorkProgressDetectsAnIdleRoundTrip` | Place a complete begin, transfer, reply and end between two quiet observations. Compare stamps and repeat without work. | Report the live count as progress. The stamp incorrectly stays equal across the round trip. The quiet control must still compare equal. |
+| C5b `hostSettleCancellationHasOneWinner` | Cancel before registration and race cancellation with a held end in both controlled orders. | Drop cancellation withdrawal. After the cancellation hop the waiter is still registered. Release the held item for cleanup and check exactly one result. |
+
+The first PR covers SwiftStateTurns, its tests and the one lint count above. Run the focused settle and quiescence rows, the full SwiftStateTurns test target and the turn-rule lints. Show actual test counts, the failing control for each new decision, and unchanged public behavior. No adapter dependency is needed to consume the API.
 
 ## Cut 2 outline — the join answer in transit (#1666)
 
@@ -123,6 +135,8 @@ Use the B-category outstanding predicate for `waitForJoinAnswerOwedIdleForTestin
 For cuts 2 and 3 run the fixture, join, takeover, held-event, routed, keeper-only leave and adapter core suites, plus the affected lints. Compare deterministic traces under controlled holds. Repeat affected diagnostic reads under load. Check the removed symbols and both PR descriptions' overlap notes.
 
 ## Probes
+
+Probes: none — revision 1.1 specifies mutations, cost measurements and a lint count. The original observations below are unchanged.
 
 - [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P1-boundaries.md`](probes/2026-12-17-1665-host-work-settle/P1-boundaries.md) and [output](probes/2026-12-17-1665-host-work-settle/P1-boundaries.out) locate the shared pending count, separate settle checks, both reply drains and the existing A/B accounting sites. The source census identifies observation points without inferring runtime scheduling.
 - [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P2-transfer.md`](probes/2026-12-17-1665-host-work-settle/P2-transfer.md) and [output](probes/2026-12-17-1665-host-work-settle/P2-transfer.out) enumerate quiet observation pairs in a single handoff trace. Comparing progress rejects the pair spanning the transfer. The control also exposes the late reply mark and the open gate before cleanup. This is a model of the predicate, not a Swift execution trace.
