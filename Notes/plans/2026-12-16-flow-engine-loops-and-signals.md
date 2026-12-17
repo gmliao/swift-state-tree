@@ -270,6 +270,11 @@ struct FlowOpaquePayload: ~Copyable { /* no accessor, no presence test */ }
 - **Rule 2:** a step body is validate and apply in one closure, under the deciding tripwire. `.validate` keeps its separate decision for one-shot links.
 - **Rule 6:** a step can't follow a `.cancelContract` commit link, in any flow (rev 0.5: `end()` traps, and `buildRefusal` names it for a hand-built definition; before 0c only a flow that replied through its host was refused). A step's own commit is §3.6's question (held). Owed effects run only when the step didn't settle (`side.failure == nil`, #1413). Setting `answer` answers the caller and clears it, so its cancel has nothing left to read; it isn't a commit.
 - **The framework's seam checks (#954):** every wake, signals included.
+- **Seams are read at entries** (rev 0.5, #1683): begin, resume, result, timer, signal and input turn. Links opened in one segment share the entry's seams; only the generation is read per link (#1266).
+  - A link that must not run after its own flow's earlier link set the drain checks the drain itself.
+  - A host-wide end that must stop links within a segment uses the generation fence (the join start's `.generation`, which the teardown moves).
+  - A per-link drain or cancel read wouldn't close the race with a cancel flag set from another thread, which can flip right after the check. It would move MF-1's commit point and the join's commit step.
+  - P1683 is the probe. `FlowSameSegmentTests` pins every link kind, with controls, and `FlowSignalTests.openWithEmptyTailRunsTheNextLink` (1c55c9bdd) pins the signal case.
 - **#612's replay (P4):** typed inputs only.
   - A signal, run now or postponed, is replayed by replaying its sender's input. The postponed queue is plain record state, rebuilt by the same inputs.
   - A begin payload and a result payload are opaque to every decision (§3.4, G2). A replay that passes none gets the same decisions. Only the worker, which replay doesn't run, sees them.
@@ -413,7 +418,7 @@ The lifetime table of the #1312 plan (§5.3), cell by cell:
 
 ### 4.3 M4, the debug freeze
 
-**Status (rev 0.5): M4 stays the machine chain.** The shape below is the record of a move it doesn't make, and it no longer fits the rules. Its resume step `.request`s `keeperResume`, `resumeSync` and `joinSync`. Each of those changes the keeper in the keeper's own turn: `joinSync` and `keeperResume` return only a completion, and `resumeSync` returns `continues`. Under `handler-principles.md` rule 7's limit, a link's request only reads or asks, so each would become an owed command whose completion returns as a signal. That needs a trigger-started `signalFlow` (deferred since rev 0.4), `reads:` and G2's non-plain result payload. The chain already has the shape: one effect per step under `Key.freeze` and `.freezeResume(g)`, the auto-resume timer, and each result as an input whose step re-reads the record. The host-state reads its effects still make are #1687's.
+**Status (rev 0.5): M4 stays the machine chain.** The shape below is the record of a move it doesn't make, and it no longer fits the rules. Its resume step `.request`s `keeperResume`, `resumeSync` and `joinSync`. Rule 7 allows a request whose answering machine changes its own state in its own commit, so the keeper's own turn isn't what excludes them. They are commands because they carry out the freeze's decision, which is already made, instead of settling one that is pending. `joinSync` and `keeperResume` return only a completion, and `resumeSync` returns `continues`. Under `handler-principles.md` rule 7's limit, a link's request only reads or asks, so each would become an owed command whose completion returns as a signal. That needs a trigger-started `signalFlow` (deferred since rev 0.4), `reads:` and G2's non-plain result payload. The chain already has the shape: one effect per step under `Key.freeze` and `.freezeResume(g)`, the auto-resume timer, and each result as an input whose step re-reads the record. The host-state reads its effects still make are #1687's.
 
 One definition per span. Its first step link is the span, its second is the resume chain, so a refreeze's new instance never touches an older chain (as `Key.freezeResume(g)` is apart from `Key.freeze`).
 
@@ -700,3 +705,22 @@ P0c-3 kept=[] live=false answer=landShuttingDown waiters=0
 Probes: none — rev 0.5's M1 status (§4.1, §6): a read of `TransportAdapter+TurnActor.swift:69` (`inboundDispatchWork`), `TransportAdapter.swift:3918–3928` and `:4135` (the routing), `FlowStepBuilder.swift:72` (`run:` required), `Flow.swift:3904` (`flowRun`'s trap) and `AdapterMachine.swift:503` (`hasBackgroundWork`) at main a63677697; no behavior is claimed beyond what those lines say.
 
 Probes: none — rev 0.5's M2 and M4 status (§4.2, §4.3, §6): a read at main a63677697 of each effect's work in `TransportAdapter.swift` (`submitActionWork` :6949, `awaitActionWork` :6963, `freezeSettleWork` :7395, `freezeKeeperResumeWork` :7442, `freezeResumeSyncWork` :7450, `freezeJoinSyncWork` :7472), of `AdapterMachine.swift:503` (`hasBackgroundWork`), and a `git grep` of `Sources/` and `Examples/` outside `SwiftStateTurns` that finds no `.step("`, `signalFlow(` or `flowSignal(`.
+
+Probes: P1683 — rev 0.5 (#1683, §3.5's "Seams are read at entries"): `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P1683-same-segment.sh` (with `P1683-same-segment.swift`), output `P1683-same-segment.out`.
+- **P1683:** a throwaway test file copied into `SwiftStateTurnsTests`, built and run once at main 1a9e8634e (macOS debug, Swift 6.4.2), then removed. A plain flow's link 0 (`.apply`) sets the model's drain or the board's cancel; link 1 is an apply, a validate, a gate `.open` or a step `.first`. In all eight cells link 1 runs and the flow completes (`success 2`, `f1 done`). In the two controls the state is set before a park, and the release's resume seam reads it (`landShuttingDown` / `f1 drain`, `cancelled` / `f1 cancelled`); the next link doesn't run. Output, verbatim:
+
+```
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS debug
+test rc=0
+P1683 same-segment next=apply set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=apply set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 control set=cancel: answer=cancelled log=["set cancel"] exits=["f1 cancelled"]
+P1683 control set=drain: answer=landShuttingDown log=["set drain"] exits=["f1 drain"]
+✔ Test run with 2 tests in 1 suite passed after 0.004 seconds.
+```

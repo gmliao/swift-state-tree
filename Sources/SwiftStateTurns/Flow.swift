@@ -2696,6 +2696,14 @@ extension FlowHost {
     /// Runs the instance's links from `record.link` until it parks or ends.
     /// `wake`: what woke the gate at `record.link`, if the instance is parked in one. It is that
     /// link's alone: a gate reached later in this step runs for the first time.
+    ///
+    /// The seams (the drain, the supersede, the caller's cancel, a recorded failure) are read at
+    /// the entry that woke the instance: its begin, resume, result, timer, signal or input turn.
+    /// Links opened in one segment share that entry's seams, so a link opened by an earlier link
+    /// of the same segment runs its first body even when that link set the drain or the cancel.
+    /// Only the generation is read per link (#1266). A link that must not run after its own flow's
+    /// earlier link set the drain checks it itself; a host-wide end that must stop links within a
+    /// segment moves the generation (#1683; `FlowSameSegmentTests`).
     mutating func advance(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, wake: FlowWakeEvent = .first,
                           _ frame: inout Frame, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
