@@ -1,6 +1,6 @@
 # A flow's commit link owes commands from its apply (#546 B3-1c, spec v6.1 §0 shape (b))
 
-Status: open · rev 0 · design baseline `1d3ae8ec4` (main), on 0a's API as planned at `c5c814b5d` (`plan/0a-owed-commands`). This plan changes documentation only; the code waits for 0a to merge.
+Status: open · rev 0.1 (Review's plan GO on rev 0, with S1, S2 and the A7 nit folded in; see Rev 0.1) · design baseline `1d3ae8ec4` (main), on 0a's API as planned at `c5c814b5d` (`plan/0a-owed-commands`). This plan changes documentation only; the code waits for 0a to merge.
 
 Basis:
 - **The maintainer's (C) decision on #546** (issuecomment-7802691241): a commit owes one-shot commands, which the host runs after the entry, and their outcomes return as independent inputs.
@@ -45,6 +45,13 @@ Out of scope:
 | After 0a merges (this plan) | SwiftStateTurns: `FlowOwing`, the eight owing commit overloads, the erased result (D3), staging at `decide` and the `.apply` case (D4); `FlowCommitOwesTests` A1–A8 | Rows green in debug and release; O1–O4 red in the cloud; the allocation test unchanged |
 
 B3-1c's first flow PR (PR 2, flipTimeout) is the first consumer and can land with or after it.
+
+**Each consumer's deciding round must be its flow's commit link** (Review S2). At `1d3ae8ec4` (F = `TransportAdapter+Flows.swift`):
+- flipTimeout's `run` (F:222) is already the commit (`.validate`, `commits: .cancelContract`);
+- joinStart's `run` (F:290) is already the commit;
+- disconnect's is not. Today `detach` (F:252) is a plain `.prepare`, and `keeperLeave` (F:261) is the commit. Spec v6 makes `detach` the deciding round that owes `.disconnectEnds` and the leave, so PR 4 moves `commits: .cancelContract` to `detach` and deletes the `keeperLeave` link.
+
+**Exit criterion for type-check cost** (Review S1): the PR builds `TransportAdapter+Flows.swift`, `KeeperJoinFlow.swift`, `KeeperLeaveFlow.swift` and `FlowBuilderTests.swift` with `-Xfrontend -warn-long-expression-type-checking=200 -Xfrontend -debug-time-function-bodies`, before and after the overloads, and reports no new warning and comparable body times. If it regresses, the fallback is a distinct spelling with no return-type ambiguity: a required label `owing: M.Owed.self` on the owing commit twins, which also makes owing sites greppable. P3 measures the mirror (below).
 
 ## Design
 
@@ -112,7 +119,7 @@ All in `Tests/SwiftStateTurnsTests/FlowCommitOwesTests.swift`, on `FlowProbeMach
 | A4 `failStoppedOwesNothing` | The land failure is recorded before the entry. No link runs, and the hand-off is `[]` |
 | A5 `commitOrder` | Two instances parked at a gate before their commit links, released by one `flowRelease` within `maxReleasesPerBatch`. The release entry hands off the first caller's owes, then the second's (0a R3's order) |
 | A6 `stepAndCommitShareTheList` | One step runs a step round that owes `["s"]` (a step-link flow) and another instance's commit apply that owes `["c"]`. One hand-off carries both, in staging order |
-| A7 `plainCommitOwesNothing` | Every existing commit link (the plain overload) hands off `[]`. Covered by the existing keeper join/leave rows, which run with a `Never` host: 0a R14's "the hook is never called" |
+| A7 `plainCommitOwesNothing` | On `FlowProbeMachine` (`Owed = String`, not `Never`), a commit link written with the plain overload hands off `[]` in its entry, parameterized over the four spellings. A `Never` host's keeper join/leave rows are 0a R14's "the hook is never called" and don't cover this |
 | A8 `onlyTheCommitOwes` (must-not-compile, CI) | A non-commit `.apply`, `.validate` or `.prepare` whose apply returns `FlowOwing` doesn't type-check. P1's negative, as a must-not-compile case in the suite's CI job (not on the Mac) |
 
 ## Mutants (source mutants, listed in the PR body with their red rows; cloud kit)
@@ -172,3 +179,29 @@ error: cannot convert value of type 'FlowOwing<Int, String>' to closure result t
 
   Output: `P2-owe-sites.out`.
 - **Assumption, checked by A3 when the code lands:** a land failure posted inside the commit's apply settles the step, as it does for a step round's owes today (0a R4). This is the engine's settlement rule (FL:3242), not new code.
+
+Probes: P3 — rev 0.1 (Review S1): `Notes/plans/probes/2026-12-17-flow-commit-owes/P3-chain-timing.sh` (with `P3-lib.swift`, `P3-use.swift`, `P3-use-plain.swift`), output `P3-chain-timing.out`.
+- **P3 (verified, mirror only):** the mirror's overload set has `apply` and `validate`, framed and frameless, plain and commit: eight overloads, or twelve with `-D OWING` adding the four owing commit twins.
+  - The six-link chains have multi-statement closures and the commit link mid-chain: a `.validate` commit in the framed chain, an `.apply` commit in the frameless one.
+  - Each chain is type-checked three times against each set, with `-warn-long-expression-type-checking=50`.
+  - Result: no long-expression warning either way. Body times went from 13.5 ms to 14.1–14.4 ms (framed) and from 2.2 ms to 2.45 ms (frameless), a few percent. The owing build picks the owing twin at the commit link and the plain overload everywhere else.
+  - The real builder has more spellings (`prepare`, `carrying`, `supersedes:`/`acquires:` defaults), so this does not replace the exit criterion on the real files. Output, verbatim:
+
+```
+# commit 1d3ae8ec40483c8603b3bb69839c3df2801d8fe5 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# macOS · swiftc -swift-version 6, outside the package
+plain run 1: long-expression warnings=0; bodies: framed 13.49ms; frameless 2.18ms; 
+plain run 2: long-expression warnings=0; bodies: framed 13.47ms; frameless 2.19ms; 
+plain run 3: long-expression warnings=0; bodies: framed 13.53ms; frameless 2.26ms; 
+owing run 1: long-expression warnings=0; bodies: framed 14.13ms; frameless 2.45ms; 
+owing run 2: long-expression warnings=0; bodies: framed 14.41ms; frameless 2.45ms; 
+owing run 3: long-expression warnings=0; bodies: framed 14.43ms; frameless 2.46ms; 
+["a:plain", "b:plain", "c:plain", "commit:owing", "e:plain", "f:plain"]
+["a:plain0", "b:plain0", "commit:owing0", "d:plain0", "e:plain0", "f:plain0"]
+```
+
+## Rev 0.1 (Review's plan GO on rev 0)
+
+- **S1:** P3 (six-link chains with the commit mid-chain, in the mirror) and an exit criterion on the real flow files: long-expression warnings and body times before and after, with `owing: M.Owed.self` as the fallback spelling.
+- **S2:** each B3-1c consumer's deciding round is its flow's commit link: flipTimeout's and joinStart's `run` already are; disconnect's PR 4 moves the commit to `detach` and deletes `keeperLeave`.
+- **Nit:** A7 runs on `FlowProbeMachine` (`Owed = String`), where a plain commit hands off `[]`.
