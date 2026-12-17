@@ -15,6 +15,7 @@ private enum MachinePortLint {
     // Explicit read contracts. Unknown members of a port are rejected even when
     // the method is only extracted here and called elsewhere.
     static let reads: [String: Set<String>] = [
+        "Transport": [],
         "KeeperEntryNoticeSink": ["phase", "refusedDeliveries"],
         "AdapterKeeperPort": ["isLive", "isDraining", "failure", "hasPeriodicSync", "recordsSyncStream"],
     ]
@@ -29,15 +30,19 @@ private enum MachinePortLint {
         var captures: [String: String] = [:]
     }
 
-    /// Collect the synchronous selectors and link bodies only. In particular
+    /// Collect synchronous selectors, link bodies and flow exits. In particular
     /// a worker's run closure and everything nested in it execute outside the step.
     private final class Links: SyntaxVisitor {
+        private static let stepMethods: Set<String> = [
+            "validate", "apply", "gate", "prepare",
+            "onDrain", "onSuperseded", "onCancelled", "onFailure",
+        ]
         var roots: [(String, ClosureExprSyntax)] = []
 
         override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
             guard let member = node.calledExpression.as(MemberAccessExprSyntax.self) else { return .visitChildren }
             let method = member.declName.baseName.text
-            guard ["validate", "apply", "gate", "prepare"].contains(method) else { return .visitChildren }
+            guard Self.stepMethods.contains(method) else { return .visitChildren }
             if let first = node.trailingClosure { roots.append((method, first)) }
             for argument in node.arguments {
                 guard let closure = argument.expression.as(ClosureExprSyntax.self) else { continue }
@@ -462,6 +467,51 @@ struct MachinePortLintTests {
         #expect(check("validate(1) { _, _ in " + call + " }") == 1)
         #expect(check("gate(1) { _, _, _ in " + call + " }") == 1)
         #expect(check("prepare(1) { _, _ in " + call + " } run: { _, _ in }") == 1)
+    }
+
+    @Test("Transport sends are effects in apply but allowed in the worker")
+    func transportCapture() {
+        func check(worker: String, apply: String) -> [String] {
+            MachinePortLint.check([("flows", """
+            struct AdapterMachine { func handle() {} }
+            extension AdapterFlowBehavior {
+                static func joinStart(transport: any Transport, holds: AdapterHoldBox) {
+                    flow.prepare("start") { _, item in item } run: { _, _ in
+                        \(worker)
+                        return true
+                    } apply: { _, started, _ in
+                        \(apply)
+                        return started
+                    }
+                }
+            }
+            """)])
+        }
+        let send = "transport.send(Data(), to: .broadcast)"
+        #expect(check(worker: "", apply: send) == ["flows joinStart.apply: Transport.send"])
+        #expect(check(worker: send, apply: "").isEmpty)
+    }
+
+    @Test("Flow exits reject keeper effects and allow pure reads", arguments: [
+        "onDrain", "onSuperseded", "onCancelled", "onFailure"
+    ])
+    func flowExits(_ exit: String) {
+        let parameters = exit == "onFailure" ? "_, _, _" : "_, _"
+        func check(_ statement: String) -> [String] {
+            MachinePortLint.check([("flows", """
+            struct AdapterMachine { func handle() {} }
+            extension AdapterFlowBehavior {
+                static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) {
+                    flow.\(exit) { \(parameters) in
+                        \(statement)
+                        return .refused(MembershipItemRefused.ended)
+                    }
+                }
+            }
+            """)])
+        }
+        #expect(check("keeper.wakeVoidedJoins()") == ["flows disconnect.\(exit): AdapterKeeperPort.wakeVoidedJoins"])
+        #expect(check("_ = keeper.isLive").isEmpty)
     }
 
     @Test("Aliases, helper references and extensions preserve the port boundary")
