@@ -1,0 +1,22 @@
+# commit c60927c62cacde907e459f498af95aebb018e0a1 · Python 3.13.18
+SwiftStateTurns/Runtime:293 if kinds.rawValue & TurnWork.effectsRawValue != 0, key == nil { count += untrackedEffects }
+SwiftStateTurns/TurnActor:918 core.rt.pendingCount(kinds, of: key)
+SwiftStateTurns/TurnActor:938 if core.rt.pendingCount(kinds, of: key) <= atMost { return true }
+SwiftStateTurns/TurnActor:495 if id == nil, !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
+SwiftStateTurns/TurnActor:1107 if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
+SwiftStateTurns/TurnActor:1120 flush(outputs)
+SwiftStateTurns/TurnActor:1130 waiter.resume(with: result)
+SwiftStateTurns/TurnActor:1143 waiter.resume(with: result)
+SwiftStateTurns/TurnCore:689 if !settleWaiters.isEmpty, !rt.dirty { checkSettleWaiters() }
+SwiftStateTurns/SettleWait:68 if let waiter = settleWaiters[id], waiter.tryAnswer(view) { settleWaiters.removeValue(forKey: id) }
+SwiftStateTurns/SettleWait:133 if case .untracked = key { core.parkedUntracked += 1 }
+SwiftStateTurns/SettleWait:146 if case .untracked = key { core.parkedUntracked -= 1 }
+SwiftStateTree/Runtime/KeeperMachine:1485 let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
+SwiftStateTree/Runtime/KeeperJoinFlow:319 replied?()
+SwiftStateTreeTransport/TransportAdapter:3171 let handle = keeper.makeJoin(
+SwiftStateTreeTransport/TransportAdapter:3211 let outcome = try await handle.outcome()
+SwiftStateTreeTransport/TransportAdapter:3220 self.joinAnswerPostOwed += 1
+SwiftStateTreeTransport/TransportAdapter:3251 credit.post(.joinAnswered(answer))
+SwiftStateTreeTransport/TransportAdapter:3253 joinAnswerPostOwed -= 1
+SwiftStateTreeTransport/TransportAdapter:3558 joinAnswerOwedInFlight += 1
+SwiftStateTreeTransport/TransportAdapter:3637 joinAnswerOwedInFlight -= 1
