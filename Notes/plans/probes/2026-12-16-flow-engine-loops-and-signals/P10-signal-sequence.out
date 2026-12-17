@@ -1,0 +1,9 @@
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# run at 18f072e1d (plan-only commits on 138d325c4: Sources/, Tests/ and Package.swift identical) + P10-signal-sequence.patch · macOS debug
+swift test rc=0
+✔ Suite "P10: the signal sequence (#1637 1b probe)" passed after 0.004 seconds.
+✔ Test "queued signals run before the own wake; a signal behind a backlog is queued; a consumed own wake is counted" with 3 test cases passed after 0.004 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.004 seconds.
+P10 run 1: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2
+P10 run 2: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2
+P10 run 3: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2

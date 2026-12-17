@@ -1,0 +1,8 @@
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# run at a173e028d (a plan-only commit on 138d325c4: Sources/, Tests/ and Package.swift identical) + P9-wait-before-commit.patch
+package build (with tests): succeeds
+P9-wait-pre-commit: compiles (SIL)
+P9-wait-no-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:owes:)' on 'FlowStepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits<M>' be equivalent
+P9-wait-generic-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:owes:)' on 'FlowStepTo' requires the types 'W' and 'FlowCallerWaits<M>' be equivalent
+P9-gate-no-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:)' on 'FlowGate' requires the types 'FlowNoWaits' and 'FlowCallerWaits<M>' be equivalent
+P9-gate-generic-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:)' on 'FlowGate' requires the types 'W' and 'FlowCallerWaits<M>' be equivalent

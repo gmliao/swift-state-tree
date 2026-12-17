@@ -1,0 +1,268 @@
+--- a/Sources/SwiftStateTurns/Flow.swift
++++ b/Sources/SwiftStateTurns/Flow.swift
+@@ -1020,6 +1020,8 @@
+     package var acquired: [String] = []
+     /// A failed final check consumed this instance's only event: the land's end ends it.
+     package var awaitingEnd = false
++    /// P10 (#1637 1b probe): the instance's queued signals, oldest first.
++    package var signals: [any FlowValue] = []
+     /// Where the instance is (`FlowPlace`), read from what it waits for (#1278 F-b).
+     package var place: FlowPlace {
+         let phase: FlowPlace.Phase =
+@@ -1074,6 +1076,10 @@
+     package var abandonedUnfiled = 0
+     /// #1637: step answers refused because the caller was already answered or absent.
+     package var staleAnswers = 0
++    /// P10 (#1637 1b probe): own wakes a signal run's `.request`, `.open` or `.exit` consumed.
++    package var wakesConsumed = 0
++    /// P10: whether the last step round returned `.keep` or `.idle` (the sequence goes on).
++    package var probeContinues = false
+     /// #1637: the host effects committed step rounds owe, in commit order, until the host takes
+     /// them (`flowTakeOwed`).
+     package var owed: [M.FlowOwed] = []
+@@ -2503,6 +2509,22 @@
+                 }
+                 let woke = wake
+                 wake = .first
++                // P10: the queued signals run first, oldest first; a run that doesn't go on
++                // (`.request`, `.open`, `.exit`) ends the sequence and consumes the own wake.
++                var opened = false
++                var ended = false
++                while !record.signals.isEmpty {
++                    let signal = record.signals.removeFirst()
++                    staging.writes[id] = record
++                    let didOpen = runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn)
++                    if !flows.probeContinues {
++                        flows.wakesConsumed += 1
++                        if didOpen { opened = true } else { ended = true }
++                        break
++                    }
++                }
++                if ended { return }
++                if opened { continue }
+                 if !runStepRound(&record, id, woke, body, &frame, &staging, &turn) { return }
+             case .prepare(_, let deadline, let runsIn, let files, _, let decision):
+                 FlowTripwire.userCode("a link's prepare")
+@@ -2622,7 +2644,9 @@
+         case .failure(let error): .failure(error)
+         case .timer: .timer
+         case .released: .released
++        case .signal(let value): .signal(value)
+         }
++        flows.probeContinues = false
+         // `now` is read lazily: a body that never reads it samples no clock (D27).
+         let step = mutant(.stepNowReadsWallClock)
+             ? FlowStep(instance: id, call: record.call, clock: { TurnInstant(nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)) })
+@@ -2712,12 +2736,14 @@
+             staging.owes.append(contentsOf: owes)
+             applyTimer(timer, &record, &staging)
+             staging.writes[id] = record
++            flows.probeContinues = true
+             return false
+         case .idle(let timer):
+             staging.owes.append(contentsOf: owes)
+             retireInFlight(&record, &staging)
+             applyTimer(timer, &record, &staging)
+             staging.writes[id] = record
++            flows.probeContinues = true
+             return false
+         case .wait(let key, let timeout):
+             // `.wait` parks the caller: with none (answered mid-flow, or a trigger's flow) it is
+@@ -3670,6 +3696,29 @@
+ 
+ /// A frameless host's entries (plan §7.5): today's spelling, each passing the empty frame on.
+ extension FlowHost where Frame == FlowNoFrame {
++    /// P10 (#1637 1b probe): a signal to an instance. At a step link with an empty queue it runs
++    /// now; otherwise it is queued behind the others (never a run's own wake).
++    @discardableResult
++    package mutating func flowSignalP10(_ id: FlowInstanceID, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
++        flows.stepSettled = false
++        guard var record = flows.records[id], !waitsForEnd(record) else { return FlowEntryResult() }
++        var frame = FlowNoFrame()
++        var staging = FlowStaging<Self>()
++        staging.returnsHandoffs = true
++        let links = Self.flowDefinitions(turn.behavior)[record.definition].links
++        if case .step(_, _, _, _, _, let body) = links[record.link], record.signals.isEmpty, record.waitKey == nil {
++            record.runs += 1
++            if runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn) {
++                advance(&record, id, wake: .first, &frame, &staging, &turn)
++            }
++        } else {
++            record.signals.append(signal)
++            staging.writes[id] = record
++        }
++        finishStep(&staging, &turn)
++        return FlowEntryResult(handoffs: staging.handoffs)
++    }
++
+     /// `flowRoute(_:_:_:)` for a frameless host: the entry's result (its handoffs), or nil when
+     /// `input` wasn't the engine's (#1637: a frameless host reads what the entry returns, as a
+     /// framed one does; the owed effects come from `flowTakeOwed()`).
+--- a/Sources/SwiftStateTurns/FlowStep.swift
++++ b/Sources/SwiftStateTurns/FlowStep.swift
+@@ -270,6 +270,8 @@
+     case result(any FlowValue)
+     case failure(any Error)
+     case timer
++    /// P10 (#1637 1b probe): a queued or delivered signal.
++    case signal(any FlowValue)
+ 
+     var gate: FlowGateWake {
+         switch self {
+@@ -278,6 +280,7 @@
+         case .result(let value): .result(value)
+         case .timer: .timer
+         case .failure: preconditionFailure("#954 flow engine: a failure wake reached a gate")
++        case .signal: preconditionFailure("P10: a signal wake reached a gate")
+         }
+     }
+ 
+@@ -285,7 +288,7 @@
+     var endsRequest: Bool {
+         switch self {
+         case .result, .failure: true
+-        case .first, .released, .timer: false
++        case .first, .released, .timer, .signal: false
+         }
+     }
+ }
+--- a/Sources/SwiftStateTurns/FlowStepBuilder.swift
++++ b/Sources/SwiftStateTurns/FlowStepBuilder.swift
+@@ -109,6 +109,38 @@
+         }
+     }
+ 
++    /// P10 (#1637 1b probe): a step whose signals go to `onSignal` (an `Int` signal).
++    package func stepP10<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
++        _ label: String, resolves: Resolved.Type, yields: Next.Type,
++        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
++        _ body: @escaping @Sendable (inout M, inout M.Frame, FlowStep, consuming FlowStepWake<Resolved, Never>, consuming FlowAnswerToken?)
++            -> FlowStepTo<M, Ask, Next, Waits>,
++        onSignal: @escaping @Sendable (inout M, inout M.Frame, FlowStep, Int, consuming FlowAnswerToken?) -> FlowStepTo<M, Ask, Next, Waits>
++    ) -> Then<Next> {
++        let mismatch = parts.mismatch(label, Resolved.self)
++        let link = FlowLink<M>.step(label, maxRuns: nil, resolves: FlowTypeCheck(Resolved.self), failures: false,
++                                    run: eraseRun(label, run)) { model, frame, step, wake, answer in
++            Self.routeP10(&model, &frame, step, wake, answer, mismatch: mismatch, body: body, onSignal: onSignal).erased
++        }
++        return .init(parts: parts.adding(label, link, commits: false))
++    }
++
++    /// P10: the routing, in a named function (P5).
++    static func routeP10<Ask, Resolved: FlowValue, Next>(
++        _ model: inout M, _ frame: inout M.Frame, _ step: FlowStep, _ wake: consuming FlowStepWake<any FlowValue, any FlowValue>,
++        _ answer: consuming FlowAnswerToken?, mismatch: @escaping @Sendable (any FlowValue) -> String,
++        body: (inout M, inout M.Frame, FlowStep, consuming FlowStepWake<Resolved, Never>, consuming FlowAnswerToken?) -> FlowStepTo<M, Ask, Next, Waits>,
++        onSignal: (inout M, inout M.Frame, FlowStep, Int, consuming FlowAnswerToken?) -> FlowStepTo<M, Ask, Next, Waits>
++    ) -> FlowStepTo<M, Ask, Next, Waits> {
++        if case .signal = wake.kind {
++            switch consume wake {
++            case .signal(let value): return onSignal(&model, &frame, step, value as! Int, answer)
++            default: preconditionFailure("P10")
++            }
++        }
++        return body(&model, &frame, step, typedWake(wake, mismatch: mismatch), answer)
++    }
++
+     static func typedWake<Resolved: FlowValue>(
+         _ wake: consuming FlowStepWake<any FlowValue, any FlowValue>, mismatch: @escaping @Sendable (any FlowValue) -> String
+     ) -> FlowStepWake<Resolved, Never> {
+--- /dev/null
++++ b/Tests/SwiftStateTurnsTests/P10SignalSequenceProbeTests.swift
+@@ -0,0 +1,96 @@
++import Foundation
++@testable import SwiftStateTurns
++import Testing
++
++// P10 (#1637 1b plan rev 0.4, a throwaway probe, never merged): the sequence's mechanics on a
++// prototype engine patch. Signals A, B, C reach an instance parked at a gate and are queued;
++// the release brings it to a step link: A runs first and requests, which consumes the own wake
++// (`.first`, counted). D arrives while A's request is out and the queue holds B, C: it is
++// queued behind them, never run as the own wake. The result's step runs B, C, D, then the own
++// wake (the result). B answers the caller; C, after it, gets no token.
++
++private func work(_ request: ProbeRequest, _ worker: FlowWorker<FlowProbeMachine>) async throws -> Int {
++    let fixture = worker.behavior.fixture
++    fixture.open("at " + request.gate)
++    _ = await fixture.waitUnlessCancelled(request.gate)
++    if Task.isCancelled { throw CancellationError() }
++    return request.value
++}
++
++private func definition() -> FlowDefinition<FlowProbeMachine> {
++    FlowProbeMachine.flow("Signals", call: Int.self)
++        .wait("park", key: { _, _ in "k" })
++        .stepP10("s", resolves: Int.self, yields: Int.self, run: { request, worker in try await work(request, worker) }) { model, _, _, wake, _ in
++            switch consume wake {
++            case .first:
++                model.log.append("first")
++                return .request(ProbeRequest(gate: "own", value: -1))
++            case .result(let value, _):
++                model.log.append("result \(value) after \(model.log.count)")
++                return .exit(.done(value))
++            default:
++                model.log.append("other")
++                return .exit(.failed(ProbeRefusal.refused(-1)))
++            }
++        } onSignal: { model, _, _, signal, answer in
++            var token = false
++            switch signal {
++            case 1:
++                model.log.append("sig 1 after \(model.log.count)")
++                return .request(ProbeRequest(gate: "r", value: 100))
++            case 2:
++                if let t = consume answer {
++                    model.log.append("sig 2 after \(model.log.count) token true")
++                    return .keep(answer: t.reply(2))
++                }
++                model.log.append("sig 2 after \(model.log.count) token false")
++                return .keep()
++            default:
++                if let t = consume answer { _ = consume t; token = true }
++                model.log.append("sig \(signal) after \(model.log.count) token \(token)")
++                return .keep()
++            }
++        }
++        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
++        .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
++        .onCancelled { _, _ in .failed(CancellationError()) }
++        .onFailure { _, _, error in .failed(error) }
++        .end().definition
++}
++
++private func signal(_ actor: FlowProbeActor, _ values: [Int]) async {
++    await actor.send(.hostStep { model, turn in
++        guard let id = model.flows.records.keys.sorted().first else { model.log.append("no instance"); return }
++        for value in values { model.flowSignalP10(id, value, &turn) }
++    })
++}
++
++@Suite("P10: the signal sequence (#1637 1b probe)", .timeLimit(.minutes(1)))
++struct P10SignalSequenceProbeTests {
++    @Test("queued signals run before the own wake; a signal behind a backlog is queued; a consumed own wake is counted", arguments: 1...3)
++    func sequence(_ run: Int) async {
++        let fixture = Fixture()
++        // The actor's board opens "begun #1" once the begin has stepped.
++        let actor = FlowProbeActor([definition()], fixture: fixture)
++        let task = Task { try await actor.sendAndWait(.begin(definition: 0, value: 1), cancellation: .ignoresCancel) }
++        guard await fixture.reach("begun #1") else { return }
++        await signal(actor, [1, 2, 3])
++        await actor.send(.release("k"))
++        guard await fixture.reach("at r") else { return }
++        let midway = await actor.read { ($0.log, $0.flows.wakesConsumed, $0.flows.records.values.first?.signals.count ?? -1) }
++        await signal(actor, [4])
++        let queued = await actor.read { $0.flows.records.values.first?.signals.count ?? -1 }
++        fixture.open("r")
++        let answered = await raceHangBound(task).map(outcome) ?? "hung"
++        let log = await actor.read { $0.log }
++        let consumed = await actor.read { $0.flows.wakesConsumed }
++        print("P10 run \(run): midway \(midway.0) consumed \(midway.1) queued \(midway.2); after D queued \(queued); log \(log); wakesConsumed \(consumed); answer \(answered)")
++        #expect(midway.0 == ["sig 1 after 0"])
++        #expect(midway.1 == 1)
++        #expect(midway.2 == 2)
++        #expect(queued == 3)
++        #expect(log == ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"])
++        #expect(consumed == 1)
++        #expect(answered == "success 2")
++    }
++}
