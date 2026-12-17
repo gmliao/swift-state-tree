@@ -158,12 +158,12 @@ actor OwedActor: TurnActor {
 
     /// R16: the next timer wake posts "endTimer" before its take, so the take steps it.
     func postEndTimerAtNextWake() {
-        let mailbox = core.mailbox
         var posted = false
-        core.hooks.onTimerWakeForTesting = { stale in
+        // `post` is nonisolated: the hook runs inside `timerWoke`, before its take.
+        core.hooks.onTimerWakeForTesting = { [weak self] stale in
             guard !stale, !posted else { return }
             posted = true
-            mailbox?.post("endTimer")
+            _ = self?.post("endTimer")
         }
     }
 
