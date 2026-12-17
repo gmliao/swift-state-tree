@@ -162,6 +162,8 @@ Tests/SwiftStateTreeTransportTests/AdapterDomainTests.swift 1 the real adapter, 
 Tests/SwiftStateTreeTransportTests/AdapterRecoveryTests.swift 3 the recovery reporter samples the adapter and keeper cores synchronously on the shared executor the tests verify (#1625 P9)
 Tests/SwiftStateTreeTests/KeeperDomainTests.swift 1 two members, the core, a forwarder and the keeper share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)
 Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
+Tests/SwiftStateTurnsTests/NestedEntryTests.swift 1 the nested entry tests synchronously enter a sibling on the same domain executor from a held step (#1625)
+Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift 1 a sibling on the same domain injects a current-incarnation completion after detach and before cancellation (#1625 A3)
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
@@ -212,6 +214,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 13 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted)
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
+Sources/SwiftStateTurns/TurnDomain.swift 1 continue a bounded batch drain on the domain executor (#1625)
 Sources/SwiftStateTurns/TurnActor.swift 10 existing at #1253, plus the edge wake of a mail credit, the same job an ordinary post starts (#546 D0)
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253
 Sources/TurnsBench/FollowUpBenchActor.swift 1 existing at #1253

@@ -132,6 +132,18 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var borrows = 0
+
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var binding: DomainBinding?
+
+    /// During member construction only, before the core is published.
+    package func bind(to domain: TurnDomain) {
+        precondition(binding == nil && borrows == 0 && !inSegment)
+        binding = DomainBinding(domain)
+    }
+
     /// Tests: the borrow state between calls (0 when nothing is open).
     package var borrowStateForTesting: Int { borrows }
     /// Whether a step is writing the machine now (the borrow state is -1): a `send` stepping
@@ -676,6 +688,7 @@ public final class TurnCore<M: TurnMachine> {
     @inlinable func enterStep(_ input: M.Input?) {
         if borrows < 0 { fatalError("TurnCore: a step was entered from inside a step") }
         if borrows > 0 { fatalError("TurnCore: a step was entered while a read is open") }
+        binding?.push()
         borrows = -1
         #if DEBUG
         stepCase = input.map(Self.caseName)
@@ -684,9 +697,17 @@ public final class TurnCore<M: TurnMachine> {
 
     @inlinable func leaveStep() {
         borrows = 0
+        if let binding {
+            binding.pop()
+            if !rt.dirty { binding.finish() }
+        }
         // A step that changed only the model runs no segment: its settle waiters are re-checked
         // here, and only they (#1154; no segment, no release budget).
-        if !settleWaiters.isEmpty, !rt.dirty { checkSettleWaiters() }
+        if !settleWaiters.isEmpty, !rt.dirty {
+            if let binding, binding.defersDelivery {
+                binding.delivery.append { self.checkSettleWaiters() }
+            } else { checkSettleWaiters() }
+        }
         #if DEBUG
         stepCase = nil
         if rt.flowDeciding { flowDecidingTrap("leaving the step") }

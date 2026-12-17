@@ -11,6 +11,8 @@ indirect enum MailOp: Sendable {
     case note(String)
     /// Calls the task-local `StepHooks.duringStep` (a collaborator the step calls).
     case hook
+    case reply(Int)
+    case queueRelease(String)
     /// `Turn.takeMail()`: logs "took" and the mail's labels.
     case take
     case start(Int)
@@ -111,6 +113,7 @@ struct MailboxMachine {
 
     enum Query: Sendable {
         case ask(String)
+        case nestedHook
         /// Logs "answer `label` took" and the labels of `Turn.takeMail()`.
         case take(String)
     }
@@ -144,6 +147,7 @@ struct MailboxMachine {
             run(ops, &turn)
         case .tokened(let label, _):
             log.append("parked \(label)")
+            if let caller = turn.input { turn.reply(to: caller, .success(7)) }
         case .ran(let label, let ops):
             log.append("ran \(label)")
             run(ops, &turn)
@@ -205,6 +209,9 @@ struct MailboxMachine {
 
     mutating func answer(_ query: Query, _ turn: inout Turn<MailboxMachine>) -> Bool {
         switch query {
+        case .nestedHook:
+            StepHooks.duringStep?()
+            return true
         case .ask(let label):
             log.append("answer \(label)")
             return true
@@ -224,6 +231,10 @@ struct MailboxMachine {
                 turn.emit(.note(text), for: 0)
             case .hook:
                 StepHooks.duringStep?()
+            case .reply(let value):
+                if let caller = turn.input { turn.reply(to: caller, .success(value)) }
+            case .queueRelease(let label):
+                _ = turn.queue(.parked(label, [.note(label)]), behind: 99)
             case .take:
                 let taken = turn.takeMail().map(\.label)
                 log.append((["took"] + taken).joined(separator: " "))

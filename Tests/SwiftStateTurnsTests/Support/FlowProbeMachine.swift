@@ -1,6 +1,6 @@
 import Foundation
 import SwiftStateTree
-import SwiftStateTurns
+@testable import SwiftStateTurns
 
 /// A flow's request in the probe, as its ask (5d-pre item 4): `probeRun` waits at `gate`, then
 /// returns `value`, or fails with `ProbeFailure` when `fails`. `acts`: before returning it acts
@@ -277,6 +277,14 @@ struct FlowProbeMachine: FlowHost {
     }
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<FlowProbeMachine>) {
+        // #1625: observe the admission decision before flowAbandoned itself
+        // removes the retiring entry. A nil in the live branch also abandons.
+        if why == .keyEnded && turn.core.workers[request] == nil {
+            turn.behavior.board.event("detached")
+        }
+        if why == .noResult && flows.retiring[request] != nil && !turn.core.rt.flowRetiring.contains(request) {
+            turn.behavior.board.event("late nil")
+        }
         let flowOwned = HostCallMeter.$current.withValue(turn.behavior.board.meter) {
             flowAbandoned(request, why, &turn)
         }

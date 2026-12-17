@@ -73,6 +73,8 @@ package struct TurnTestHooks {
     @usableFromInline package var onResumeForTesting: ((InputID) -> Void)?
 
     #if DEBUG
+    /// Counts creation, not the later execution observed by onContinuationJobForTesting.
+    @usableFromInline package var onContinuationLaunchForTesting: (() -> Void)?
     /// Called in a deadline's entry right after it closed `request` with `.deadline`,
     /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
     /// step 1, MF-2).
