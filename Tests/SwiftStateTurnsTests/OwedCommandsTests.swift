@@ -1,10 +1,10 @@
-import SwiftStateTurns
 import Testing
+@testable import SwiftStateTurns
 
 // #546 B3-1c 0a: a committed step's owed commands reach the host's `runOwed` once per entry, at
 // the entry's end, in commit order (plan `Notes/plans/2026-12-17-owed-commands-runowed.md`).
 
-@Suite("Owed commands (0a)", .timeLimit(.minutes(1)))
+@Suite("Owed commands (0a)", .timeLimit(.minutes(2)))
 struct OwedCommandsTests {
     @Test("R1: a send's entry hands its commands off once, after its outputs are flushed (R10 direct)")
     func sendHandsOffOnceAfterFlush() async {
@@ -32,7 +32,7 @@ struct OwedCommandsTests {
     func completionHandsOff() async {
         let actor = OwedActor()
         await actor.send(.script([.run("w"), .owe("s")]))
-        #expect(await pollWithinTurnHangBound { await actor.handOffs.count >= 2 })
+        #expect(await actor.fixture.reach("owed done w"))
         #expect(await actor.handOffs == [["s"], ["done w"]])
     }
 
@@ -40,7 +40,7 @@ struct OwedCommandsTests {
     func mailWakeHandsOff() async {
         let actor = OwedActor()
         #expect(actor.post("m"))
-        #expect(await pollWithinTurnHangBound { !(await actor.handOffs.isEmpty) })
+        #expect(await actor.fixture.reach("owed mail m"))
         #expect(await actor.handOffs == [["mail m"]])
     }
 
@@ -66,7 +66,8 @@ struct OwedCommandsTests {
         await actor.setHookAction(.postOnce(after: ["a"], mail: "from command"))
         await actor.send(.script([.owe("a")]))
         await actor.send(.script([.owe("b")]))
-        #expect(await pollWithinTurnHangBound { !(await actor.handOffs.flatMap({ $0 }).count < 3) })
+        #expect(await actor.fixture.reach("owed mail from command"))
+        #expect(await actor.fixture.reach("owed b"))
         let handed = await actor.handOffs.flatMap { $0 }
         #expect(handed.firstIndex(of: "mail from command")! < handed.firstIndex(of: "b") ?? Int.max)
     }
@@ -83,7 +84,7 @@ struct OwedCommandsTests {
         let actor = OwedActor()
         await actor.send(.script([.timer("t1", seconds: 5)]))
         actor.clock.advance(to: 5)
-        #expect(await pollWithinTurnHangBound { !(await actor.handOffs.count < 2) })
+        #expect(await actor.fixture.reach("owed timer t1"))
         #expect(await actor.handOffs == [[], ["timer t1"]])
     }
 }

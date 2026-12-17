@@ -205,8 +205,6 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var owed: [M.Owed] = []
-    /// Tests: the owed list now (0a R2: a command reading it in its hook sees it empty).
-    package var owedForTesting: [M.Owed] { owed }
     /// The host's `runOwed` is running for this core (a core with no domain binding; a bound
     /// core uses its domain's flag): an entry into the core from a command stops (0a C5).
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

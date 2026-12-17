@@ -126,9 +126,11 @@ actor OwedActor: TurnActor {
     func runOwed(_ owed: [String]) {
         handOffs.append(owed)
         trace.append("owed \(owed)")
+        // An event per command, so a row waits on the command it expects, not on time.
+        for command in owed { fixture.open("owed \(command)") }
         switch hookAction {
         case .none: break
-        case .recordOwedList: seenInHook.append(core.owedForTesting)
+        case .recordOwedList: seenInHook.append(core.owed)
         case .postOnce(let after, let mail):
             if owed == after { _ = post(mail) }
         }
