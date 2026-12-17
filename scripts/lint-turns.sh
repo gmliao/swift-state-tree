@@ -211,7 +211,7 @@ Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 13 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 12 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted); the join flip timeout sleeper became a core timer (#1625 C3), and its fire still runs the timeout chain through the membership queue (startFlipTimeout)
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
 Sources/SwiftStateTurns/TurnDomain.swift 1 continue a bounded batch drain on the domain executor (#1625)

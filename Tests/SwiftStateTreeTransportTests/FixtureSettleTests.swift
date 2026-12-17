@@ -80,8 +80,9 @@ struct FixtureSettleTests {
             for match in source.matches(of: end) { if let name = match.output[1].substring { ended.insert(String(name)) } }
         }
         #expect(!started.isEmpty, "the grep found no started keys: the pattern no longer matches the source")
-        // `.lagTimer` ends, but it is live while its timer runs, like a keeper's loop.
-        let timers: Set<String> = ["lagTimer"]
+        // `.lagTimer` and `.flipTimer` end, but each is live while its timer runs, like a
+        // keeper's loop (#1625 C3: a join's flip timeout waits on the core's clock).
+        let timers: Set<String> = ["lagTimer", "flipTimer"]
         #expect(AdapterMachine.liveAtRestKeyNames == started.subtracting(ended).union(timers),
                 "keys started and never ended: \(started.subtracting(ended).sorted()); the check ignores \(AdapterMachine.liveAtRestKeyNames.sorted())")
         // The names and the predicate agree. A new key can't be left out of the predicate (its
@@ -89,6 +90,7 @@ struct FixtureSettleTests {
         #expect(AdapterMachine.isLiveAtRest(.joinAnswers) && AdapterMachine.isLiveAtRest(.land) && AdapterMachine.isLiveAtRest(.lagTimer))
         #expect(AdapterMachine.isLiveAtRest(.entryRetires) && AdapterMachine.isLiveAtRest(.actionCompletions), "the keys #1623 and #1632 start and never end")
         #expect(!AdapterMachine.isLiveAtRest(.freeze) && !AdapterMachine.isLiveAtRest(.freezeResume(1)) && !AdapterMachine.isLiveAtRest(.inboundDrain(1)))
+        #expect(AdapterMachine.isLiveAtRest(.flipTimer(1)), "a flip timeout waits on the clock, as the lag timer does")
         #expect(!AdapterMachine.isLiveAtRest(.action(1)), "an action in flight (#1632) is work a settle waits for")
     }
 

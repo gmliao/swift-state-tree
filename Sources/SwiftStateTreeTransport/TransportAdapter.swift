@@ -273,12 +273,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     #if DEBUG
     /// Where a commit seam runs in the next flip commit (#546 B3-3d): after its plan is built,
     /// before its flip loop (rows r23k); or after the loop, before the gate check that guards the
-    /// enqueue (row r23i-gate).
-    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue }
+    /// enqueue (row r23i-gate). `beforeFlipTimerArm` runs in the next flip waiter's start instead,
+    /// after it read its timeout's due instant and before the arm reaches the adapter's core
+    /// (#1625 C3): a row moves its clock there to stand for an arm the core takes later than the
+    /// read (a deferred nested entry, #1625 PR B).
+    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue, beforeFlipTimerArm }
 
-    /// Tests only: each runs once, synchronously, at its point in the next flip commit, on the
-    /// adapter's actor. Nothing can await there, so what it does happens inside the commit's
-    /// segment.
+    /// Tests only: each runs once, synchronously, at its point, on the adapter's actor. Nothing
+    /// can await there, so what it does happens inside that segment.
     private var commitSeamsForTesting: [CommitSeamPoint: @Sendable (isolated TransportAdapter) -> Void] = [:]
 
     /// Tests only (#546 B3-3d rows r23g, r23k): the frames handed to the outbound path for each
@@ -731,18 +733,24 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let attemptEnd: JoinAttemptEnd?
         var result: Result<Void, JoinFlipError>?
         var continuation: CheckedContinuation<Void, any Error>?
-        var timeout: Task<Void, Never>?
+        /// The waiter's flip timeout on the adapter's core (#1625 C3): its arm, dropped when the
+        /// waiter resolves. Stored, not a closure: an asserts compiler crashes in SIL
+        /// verification on an actor-isolated closure capturing `unowned self` here (#1673).
+        var timeoutArm: UInt64?
 
         init(ticket: SessionTicket, attemptEnd: JoinAttemptEnd?) {
             self.ticket = ticket
             self.attemptEnd = attemptEnd
         }
 
-        func resolve(_ outcome: Result<Void, JoinFlipError>) {
+        /// Resolves the waiter, on its adapter (`adapter` drops the flip timeout on its core).
+        func resolve(_ outcome: Result<Void, JoinFlipError>, on adapter: isolated TransportAdapter) {
             guard result == nil else { return }
             result = outcome
-            timeout?.cancel()
-            timeout = nil
+            if let arm = timeoutArm {
+                timeoutArm = nil
+                adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
+            }
             attemptEnd?.endFlip(outcome)
             if let continuation {
                 self.continuation = nil
@@ -2025,17 +2033,34 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         joinDeadline ?? JoinTimeoutConfig.currentBudget.map { now + $0 }
     }
 
+    /// The last flip timeout arm's ID (`.flipTimer`, #1625 C3).
+    private var nextFlipTimerArm: UInt64 = 0
+
     private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
-        joinWaiters[sessionID]?.resolve(.failure(.superseded))
+        joinWaiters[sessionID]?.resolve(.failure(.superseded), on: self)
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
         let deadline = Self.flipDeadline(joinDeadline: joinDeadline)
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
-        waiter.timeout = Task { [weak self] in
-            guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
-            await adapter.runFlipTimeout(sessionID: sessionID, ticket: ticket)
-        }
+        // A timer of the adapter's core, on its clock (#1625 C3), due at what is left of the budget
+        // from now, read here once: a nested arm the core takes later doesn't move it. A send, not
+        // `turn.timer`: this runs in the keeper's in-step admission, outside any step of the
+        // adapter's core.
+        let due = coreClock.now + timeout
+        nextFlipTimerArm += 1
+        let arm = nextFlipTimerArm
+        #if DEBUG
+        commitSeamsForTesting.removeValue(forKey: .beforeFlipTimerArm)?(self)
+        #endif
+        coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, due: due))
+        waiter.timeoutArm = arm
+    }
+
+    /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
+    /// the timeout ran before it moved onto the core's clock, through the membership queue.
+    func startFlipTimeout(sessionID: SessionID, ticket: SessionTicket) {
+        Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
     /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
@@ -2194,7 +2219,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "reason": .string("\(reason)"),
             ])
         }
-        waiter.resolve(.failure(reason))
+        waiter.resolve(.failure(reason), on: self)
     }
 
     /// The router answered the flip of `attemptEnd`'s join (#546 B3-3c): its resolved waiter is
@@ -2697,7 +2722,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             _ = took
         }
         // The join's caller gets the join's error; nobody awaits this waiter.
-        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected))
+        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected), on: self)
         sessionTickets.end(joining.ticket)
         membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
         releasePlayerSlotIfUnused(joining.playerID, endingAttemptOf: sessionID)
@@ -5917,7 +5942,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // Before the JoinResponse is enqueued below: once the client holds it, the router
             // must already answer a second join as joined (#867).
             joining.inTurn.attemptEnd?.markFlipped()
-            joinWaiters[flip.sessionID]?.resolve(.success(()))
+            joinWaiters[flip.sessionID]?.resolve(.success(()), on: self)
         }
         #if DEBUG
         if capturesJoinCommits, inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
