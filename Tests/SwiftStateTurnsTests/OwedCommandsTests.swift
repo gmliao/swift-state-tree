@@ -14,6 +14,19 @@ struct OwedCommandsTests {
         #expect(await actor.trace == ["flush n", "owed [\"a\", \"b\"]"])
     }
 
+    /// R14: a machine that keeps `Owed == Never` has no hand-off at all: the core's `owes` is a
+    /// constant false, so every entry's `endEntryIfOpen` returns at its first line. The existing
+    /// suites run on such machines unchanged; the allocation half is SwiftStateTreeAllocationTests
+    /// (release, Linux).
+    @Test("R14: a Never core owes nothing: its hand-off folds away")
+    func neverCoreHasNoHandOff() async {
+        #expect(!TurnCore<DemoMachine>.owes)
+        #expect(TurnCore<OwedMachine>.owes)
+        let actor = DemoActor()
+        await actor.send(.echo(1))
+        #expect(await actor.core.stats.owedRefused == 0)
+    }
+
     @Test("R1: an entry that owes nothing still hands off once, with []")
     func emptyEntryHandsOffEmpty() async {
         let actor = OwedActor()
