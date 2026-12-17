@@ -157,6 +157,31 @@ private struct Fixture {
     /// (before, the bind registered it and its sync request, `.joinSyncRequested`, flipped it).
     let registered: TestGate
     let cursor = RegistrationCursor()
+    let deferrals = DeferralCursor()
+
+    /// The settle over this fixture's keeper and adapter, with the owed calls and the writer
+    /// (#1626 b), not the keeper's alone.
+    var settle: FixtureSettle<HeldEventsTestState> { FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter)) }
+
+    /// Runs the land's next sync after a sync phase that writer back-pressure deferred (#1656,
+    /// option (c)). A join flip that falls in a deferred phase goes out with the land's next
+    /// periodic sync, and nothing retries it sooner (docs/core/runtime.md, Writer Back-Pressure).
+    /// That sync is a sync-only turn of the sync loop; this fixture's loop runs at the hourly
+    /// tick's interval, which no row reaches, so `syncNow()` (one sync-only turn) stands for it.
+    /// A stepped tick doesn't: after a deferred join-only phase no join-only phase runs until a
+    /// sync commits (`periodicJoinSyncAllowed`), and a tick that changes nothing commits none.
+    /// It runs once the fixture settled (the writer drained), once per deferred phase it hasn't
+    /// run for; without a deferral it runs nothing.
+    func syncAfterADeferral() async {
+        for _ in 0 ..< 4 {
+            let settled = await settle.settle()
+            if settled == .ended { return }
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
+            guard deferrals.advance(to: await keeper.inTurnDeferredTurns) else { return }
+            await adapter.syncNow()
+        }
+        Issue.record("the next sync was deferred four times in a row")
+    }
 
     /// Installs the registration hold, and `.joinAnswerStep` held by `gate` when given.
     func installHolds(returned gate: TestGate? = nil) async {
@@ -196,6 +221,16 @@ private struct Fixture {
 
 /// OnJoin sends `.session` "a" and `.player` "b" to the joiner; the player "many" also gets
 /// "c", whose payload is over 8 KiB.
+/// The deferred sync phases a row has run the next sync for (`syncAfterADeferral`).
+private final class DeferralCursor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen = 0
+    /// Records `count`; true when it is past the last count recorded.
+    func advance(to count: Int) -> Bool {
+        lock.withLock { defer { seen = max(seen, count) }; return count > seen }
+    }
+}
+
 private func heldEventsOnJoin(_ state: inout HeldEventsTestState, _ ctx: LandContext) {
     state.joins += 1
     ctx.emitEvent(HeldEventsTestEvent(note: "note-a"), to: .session(ctx.sessionID))
@@ -315,7 +350,8 @@ private func beginTwoJoins(
     if flow {
         // It waits for its tick at the keeper (#954 5c), then the land settles.
         #expect(await fixture.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
-        #expect(await fixture.keeper.testPort.settle(within: testHangBound) == .settled)
+        let settled = await fixture.settle.settle()
+        #expect(settled.isSettled, "the fixture never settled: \(settled)")
     } else {
         await fixture.awaitRegistered(a.0.rawValue)
     }
@@ -328,7 +364,8 @@ private func beginTwoJoins(
     }
     if flow {
         #expect(await fixture.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 2, within: testHangBound))
-        #expect(await fixture.keeper.testPort.settle(within: testHangBound) == .settled)
+        let settled = await fixture.settle.settle()
+        #expect(settled.isSettled, "the fixture never settled: \(settled)")
     } else {
         await fixture.awaitRegistered(b.0.rawValue)
     }
@@ -504,6 +541,7 @@ struct TransportAdapterJoinHeldEventsTests {
         } else {
             await fixture.keeper.stepTickOnce()
         }
+        await fixture.syncAfterADeferral()
         try await joined(lateJoin, "the late join")
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: late) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-late"])
@@ -557,6 +595,7 @@ struct TransportAdapterJoinHeldEventsTests {
         } else {
             await fixture.keeper.stepTickOnce()
         }
+        await fixture.syncAfterADeferral()
         try #require(await fixture.keeper.waitForFailureForTesting(), "the land failed")
         #expect(fixture.keeper.failure?.kind == .eventEncode)
         // No drain wait: the held event is never enqueued, before the failure or after it (the gate).
@@ -576,6 +615,7 @@ struct TransportAdapterJoinHeldEventsTests {
         let ok = Task { try await joinInTurn(fixture, session: sOK, player: PlayerID("ok")) }
         await fixture.awaitRegistered("ok")
         await fixture.keeper.stepTickOnce()
+        await fixture.syncAfterADeferral()
         await #expect(throws: JoinFlipError.eventOverflow) { try await joined(many, "many's join") }
         try await joined(ok, "ok's join")
         await fixture.idle()
