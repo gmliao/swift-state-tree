@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.4 (PR 3's start as one command `.startJoin` with the loss answered through the model, agreeing with 0b rev 0.2; see Rev 6.4 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.5 (Review's must-fix on v6.4: no mail credit on the join; the bound is plain model state, and both outcomes return as answered entries; see Rev 6.5 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -15,7 +15,7 @@ Line references, at `a63677697`:
 ## 0. Core steps
 
 - **0a:** `Notes/plans/2026-12-17-owed-commands-runowed.md` (branch `plan/0a-owed-commands`, rev 0.5 @ `c5c814b5d`, Review's plan GO). One core-owned owed list, and one `runOwed` hand-off at every entry's end. C5:
-  - a command may `post` to its own core, including a credited post reserved in the deciding step, and may post to another member's mailbox (nonisolated, no entry; it steps at that member's next entry);
+  - a command may `post` to its own core (0a C5 also allows a credited post; B3-1c uses none, §2), and may post to another member's mailbox (nonisolated, no entry; it steps at that member's next entry);
   - it may launch a task that submits after the hand-off;
   - it never enters a core of its domain: `send` is an entry, so no `send` either;
   - it never runs another member's turn.
@@ -52,7 +52,7 @@ Line references, at `a63677697`:
 ## 1. The model move (PR 1)
 
 - Decision state moves into the model: the membership set (a plain projection of `MembershipCoordinator`), `joinAttempts`, `joiningSessions`, `pendingFlipTimeouts`, `pendingJoinStarts` (a projection), `routerAnswerOwed` (a projection), `endedSessions`, `connectionGenerations` and `sessionTickets`.
-- Non-plain values stay in host tables keyed by the unique local start key: callbacks, tasks, the `KeeperJoinHandle`, the `JoinAttemptEnd` object, mail credits.
+- Non-plain values stay in host tables keyed by the unique local start key: callbacks, tasks, the `KeeperJoinHandle`, the `JoinAttemptEnd` object. No mail credit is held for a join or a disconnect (§2).
 - **Per-player sync state does not move in B3-1c:** slots' host side, caches, `perPlayerTables`, `initialSyncing`, the sync stream, the pending events. Its writers are of two kinds.
   - The sync phase's own writes, in the keeper's turn through `runSyncPhaseInTurn`, and the adapter's flushes: untouched by B3-1c.
   - The flows' post-commit writes, which move flow by flow, each in its own PR, into that flow's owed commands:
@@ -84,15 +84,25 @@ Line references, at `a63677697`:
   - the start checks (unchanged);
   - the connection ledger, synchronously: `isLiveConnection` (WST:774) for the accepted generation, or for the generation captured below;
   - `isEnded`;
-  - the credit carried from the `prepare` link.
-- **The answer's credit is reserved before the decision**, in a `prepare` link that carries the `MailCredit` as its resolved value. None left: the start is refused `queueFull` before the decision, as today (TA:3184–3187). If the round refuses or settles, the engine drops the value, and an unspent credit gives its slot back (TurnActor:180–190). No host effect runs in the round.
+  - the bound: `startedUnanswered < LandTurnCoreLimits.queueLimit` (1024), else refused `queueFull` (validate).
+- **No mail credit on the join (Review's must-fix on v6.4, the same move as S4).**
+  - A credit can't be carried in the flow: a resolved value is a `FlowValue` (`PlainData & Sendable`; FlowBuilder.swift:329, 341, 382; Flow.swift:1295), and `MailCredit` is a final class (TurnMailbox.swift:261). A model holding an unspent credit would also hold its actor (TurnActor:186), and a replay would record a reference.
+  - A host slot reserved by a prepare worker isn't an option either: a refused or settled round owes nothing, so nothing would release the slot. That is the reservation-with-compensation that rule 7 warns against.
+  - **The bound stays, as plain model state:** `startedUnanswered`, +1 in the start's apply, −1 in the `.joinAnswered` step. The validate refuses `queueFull` at `LandTurnCoreLimits.queueLimit`. This keeps today's backpressure and row r21 (TA:3180–3187, where the credit limit was the bound).
 - It owes ONE command, `.startJoin(startKey, mapping)`, so that the keeper join and the mapping happen both or neither (Review on 0b rev 0.1). Its body, in order:
-  1. **The atomic `advance(to: .keeperStarted)`** (TA:3192, `JoinTimeout.swift:218–225`). It reads the decision of an ender off the actor (a LandRouter ender, or `expire()`); the command itself decides nothing.
-     - **Lost:** the command posts `.joinAnswered(attempt, .staleRefused)` on the SAME answer credit, and does nothing else: no keeper join, no element. The model's `.joinAnswered` step clears the start's record and answers the caller; `staleJoinAttemptsRefused` is counted there (it was counted at TA:3193).
+  1. **The atomic `advance(to: .keeperStarted)`**, done synchronously (TA:3192, `JoinTimeout.swift:218–225`). It reads the decision of an ender off the actor (a LandRouter ender, or `expire()`); the command itself decides nothing. A direct start with no attempt skips this step.
+  2. **Lost:** the command launches one task, which makes the answered entry `await adapter.joinAnswered(attempt, .staleRefused)`. Nothing else happens: no keeper join, no element.
+     - The model's `.joinAnswered` step clears the start's record, decrements `startedUnanswered`, answers the caller, and counts `staleJoinAttemptsRefused` (counted at TA:3193 today).
      - The loss can't be left to the ender's disconnect: several LandRouter enders and `expire()` answer the caller with no adapter input, which would leave a stale started record.
-     - A direct start with no attempt skips this step.
-  2. **Won:** `keeper.makeJoin` (nonisolated, synchronous, LandKeeper.swift:1642; it launches its task and enters no core). The keeper's outcome comes back as the credited `.joinAnswered` post with the attempt's identity (TA:1190): the existing pattern, not a flow wait.
-  3. **The mapping element:** **a writer element only.** It is a new `OutboundElement` case (OW:67) that the writer's single consumer task performs in FIFO order (OW:210–219), by calling the atomic `registerSession(_:for:connectionGeneration:)` (WST:704–706). WebSocketTransport is its own actor, so a synchronous command can't call it. The mapping becomes active when the writer reaches the element: after every element enqueued before it, and before every element enqueued after it.
+  3. **Won:**
+     - `keeper.makeJoin` (nonisolated, synchronous, LandKeeper.swift:1642; it launches its task and enters no core);
+     - then the mapping element (below);
+     - then one task, which awaits the keeper join's outcome and makes the same answered entry, `await adapter.joinAnswered(attempt, outcome)`.
+     
+     PR 3 converts today's credited `awaitJoinAnswer` (TA:3290) to this.
+  4. **C8 of `.startJoin`:** a loss has one await (the `joinAnswered` entry); a win has two, in order (the keeper join's outcome, then the `joinAnswered` entry).
+  
+  **The mapping element:** **a writer element only.** It is a new `OutboundElement` case (OW:67) that the writer's single consumer task performs in FIFO order (OW:210–219), by calling the atomic `registerSession(_:for:connectionGeneration:)` (WST:704–706). WebSocketTransport is its own actor, so a synchronous command can't call it. The mapping becomes active when the writer reaches the element: after every element enqueued before it, and before every element enqueued after it.
 - **Who reads the mapping** (P1): no non-test code sends `.player` to the transport.
   - The adapter expands `.player` through its own membership (TA+Outbound:185–195; TA:4508, 4549), and so does the event pipeline's `.player` target (Pipeline/EventSendingPipeline.swift:116 → TA:4549).
   - Transport-level `.player` routing (WST:512–513) serves only external callers of the public `WebSocketTransport.send(_:to:)`, and already starts at the join end's commit today (TA:2898).
@@ -104,7 +114,7 @@ Line references, at `a63677697`:
   - **Rows:**
     - **J1:** on a ledgerless test transport, a direct join joins and maps, as on main.
     - **J2:** with a ledger that answers `.none`, the join is refused, with no `OnJoin` and no element.
-    - **J9, a lost advance answers through the model:** an ender off the actor ends the attempt between the decision and the command (a hold at the hand-off, then the router's expiry). Then: one `.joinAnswered(.staleRefused)` on the start's credit; the caller is answered once; the start's model record is gone; `staleJoinAttemptsRefused` is 1; no `OnJoin`; no element. Mutant: drop the loss post → the caller hangs and the started record stays (red, caught by the row's bound).
+    - **J9, a lost advance answers through the model (an answered entry, no credit):** an ender off the actor ends the attempt between the decision and the command (a hold at the hand-off, then the router's expiry). Then: one `.joinAnswered(.staleRefused)` entry; the caller is answered once; the start's model record is gone; `staleJoinAttemptsRefused` is 1; no `OnJoin`; no element. Mutant: drop the loss entry → the caller hangs and the started record stays (red, caught by the row's bound).
     - **J3:** with `.live(g)` and a same-ID reconnect before the writer reaches the element, the new connection is not mapped, and the old one's disconnect runs.
     - Mutant: treat `.unknown` as `.none` → J1 red.
 - **A mapping that fails after the commit** (`registerSession` writes nothing): nothing join-specific is undone. The connection's removal is the ordinary disconnect input.
@@ -165,7 +175,7 @@ Line references, at `a63677697`:
   - **D4:** G6's re-read in `.leaveCompleted`'s turn keeps the player's state when another session of the player joined meanwhile.
   - **D5:** a stale `.leaveCompleted` (another ticket) releases nothing.
   - **D6, the actions end before OnLeave:** an s1 action awaiting its slot when s1 disconnects has its key ended (its worker is cancelled, and the action never reaches the keeper) before the keeper's `OnLeave(s1)`. A hold at the keeper's leave entry reads the action's key, and finds it not live. Mutant: the task calls the keeper's leave before `disconnectEnds` → red (the key is live at `OnLeave`).
-  - **D7, a disconnect with the mailbox and its credits exhausted still ends and leaves:** 1024 join attempts park their answers' credits (the keeper's join held), and the mailbox is filled with ordinary mail; then s1 disconnects. It still gets `OnLeave(s1)`, the lanes are released, and a same-ID reconnect afterwards joins. Mutant: return `.leaveCompleted` as credited mail (the v6.1 shape) → the reservation fails, and the lanes are never released (red, the reconnect hangs at its gate).
+  - **D7, a disconnect with the mailbox and its credits exhausted still ends and leaves:** the test holds every mail credit (`reserveMail()` until it returns nil), and the mailbox is filled with ordinary mail; then s1 disconnects. It still gets `OnLeave(s1)`, the lanes are released, and a same-ID reconnect afterwards joins. Mutant: return `.leaveCompleted` as credited mail (the v6.1 shape) → the reservation fails, and the lanes are never released (red, the reconnect hangs at its gate).
 - **Window contracts after the commit:** G6's re-read, now in the completion's turn, and the completion's ticket.
 - **Pin:** `== 2`.
 
@@ -203,7 +213,7 @@ The earlier spec, v5.2, was never committed. These are its rows that (C) keeps, 
 | K2 | 0b | o1's three paths, a duplicate retirement and a generation reuse: exactly one 4017 and one JOIN_DENIED in K1's fixture |
 | K3 | 0b | The membership mark order (`ownEntryLeaves`) under a FIFO retire |
 | K4 | PR 3 | Kick, rebind, the same step's sync, then a drain, cache and slot included, for two kicks in a row |
-| J4 | PR 3 | The join's answer credit: no credit left refuses before the decision (in the `prepare` link); a round that refuses or settles after the reservation releases the credit. A lost advance is J9 |
+| J4 | PR 3 | The bound: with `startedUnanswered` at the limit, a start is refused `queueFull` in its validate, with no command (r21); each `.joinAnswered` (win, loss or failure) decrements it once, so a refused or settled round leaves nothing outstanding. A lost advance is J9 |
 | J5 | PR 3 | The keeper join starts inside the command's synchronous body. Mutant: launch it in a `Task` → a voided join starts (red) |
 | J6 | PR 3 | Two direct joins of one session ID in sequence |
 | J7 | PR 3 | A join outcome for a start that is gone settles everything once |
@@ -236,7 +246,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -277,3 +287,11 @@ Probes: none — rev 6.4 moves PR 3's start into one command and adds J9, from R
 | One command | `.startJoin(startKey, mapping)`: advance first; on a win, `makeJoin`, then the mapping element; both or neither, with no engine commit gate |
 | The loss | A lost advance posts `.joinAnswered(attempt, .staleRefused)` on the start's own credit; the model's step clears the record and answers the caller; `staleJoinAttemptsRefused` moves there; row J9 with the drop-the-post mutant |
 | The credit | Reserved in a pre-decision `prepare` link, carried as its value, released by the engine if the round refuses or settles; J4 restated |
+
+## Rev 6.5 (Review's must-fix on v6.4)
+
+| Point | Change |
+|---|---|
+| No join credit | A credit can't be a flow value (a class, which retains its actor), and a host slot reserved before the decision leaks on refused rounds. The bound becomes the model's `startedUnanswered` (validate refuses `queueFull` at 1024, keeping r21) |
+| Returns | `.startJoin`'s loss and its win's outcome both return through the answered entry `joinAnswered`, from one task; PR 3 converts today's credited `awaitJoinAnswer` (TA:3290); C8 lists the awaits |
+| Rows | J4 restated for the model bound; J9's mutant drops the loss entry; D7's fixture holds the credits directly |
