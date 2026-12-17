@@ -278,12 +278,14 @@ package actor TransportAdapter: TransportDelegate {
     #if DEBUG
     /// Where a commit seam runs in the next flip commit (#546 B3-3d): after its plan is built,
     /// before its flip loop (rows r23k); or after the loop, before the gate check that guards the
-    /// enqueue (row r23i-gate).
-    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue }
+    /// enqueue (row r23i-gate). `beforeFlipTimerArm` runs in the next flip waiter's start instead,
+    /// after it read its timeout's due instant and before the arm reaches the adapter's core
+    /// (#1625 C3): a row moves its clock there to stand for an arm the core takes later than the
+    /// read (a deferred nested entry, #1625 PR B).
+    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue, beforeFlipTimerArm }
 
-    /// Tests only: each runs once, synchronously, at its point in the next flip commit, on the
-    /// adapter's actor. Nothing can await there, so what it does happens inside the commit's
-    /// segment.
+    /// Tests only: each runs once, synchronously, at its point, on the adapter's actor. Nothing
+    /// can await there, so what it does happens inside that segment.
     private var commitSeamsForTesting: [CommitSeamPoint: @Sendable (isolated TransportAdapter) -> Void] = [:]
 
     /// Tests only (#546 B3-3d rows r23g, r23k): the frames handed to the outbound path for each
@@ -2039,20 +2041,23 @@ package actor TransportAdapter: TransportDelegate {
         // any step of the adapter's core.
         nextFlipTimerArm += 1
         let arm = nextFlipTimerArm
+        #if DEBUG
+        commitSeamsForTesting.removeValue(forKey: .beforeFlipTimerArm)?(self)
+        #endif
         coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, after: timeout))
         waiter.cancelTimeout = { [unowned self] in self.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm)) }
     }
 
-    /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
-    /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
-    /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
-    /// adapter's end) does nothing, as an unrun queue item did.
     /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
     /// the timeout ran before it moved onto the core's clock, through the membership queue.
     func startFlipTimeout(sessionID: SessionID, ticket: SessionTicket) {
         Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
+    /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
+    /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
+    /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
+    /// adapter's end) does nothing, as an unrun queue item did.
     private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
         nextFlipTimeoutKey += 1
         let key = nextFlipTimeoutKey

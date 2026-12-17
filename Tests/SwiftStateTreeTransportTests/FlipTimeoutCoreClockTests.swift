@@ -137,6 +137,31 @@ struct FlipTimeoutCoreClockTests {
         await f.keeper.forceShutdown()
     }
 
+    /// Review on #1673: the due instant is read once, when the waiter starts, and the core arms
+    /// that instant. An arm the core takes later (a deferred nested entry, #1625 PR B) must not
+    /// push the deadline by the delay. The seam moves the clock between the read and the arm.
+    @Test("the flip timeout is due at the instant read when the waiter started, however late the core takes the arm")
+    func theDueInstantIsReadOnce() async throws {
+        let f = try await FlipClockFixture()
+        let start = f.clock.now
+        let clock = f.clock
+        await f.adapter.setCommitSeamForTesting(.beforeFlipTimerArm) { _ in clock.move(to: start + .seconds(10)) }
+        let join = f.join(SessionID("s1"), as: PlayerID("p1"))
+        guard await f.armed(from: start) else {
+            Issue.record("the arm wasn't due at the instant read at the waiter's start (a relative arm drifts by the delay)")
+            await f.keeper.forceShutdown()
+            return
+        }
+        f.clock.advance(to: start + f.flipTimeout)
+        guard await withinHangBound({ _ = try? await join.reply }) else {
+            Issue.record("the join never ended")
+            await f.keeper.forceShutdown()
+            return
+        }
+        await #expect(throws: JoinFlipError.timeout) { try await join.reply }
+        await f.keeper.forceShutdown()
+    }
+
     /// Review on K2 (5): the land's end ends the adapter's core, and its timers with it.
     @Test("the land's end leaves no flip timeout to fire")
     func theLandsEndLeavesNoTimeout() async throws {
