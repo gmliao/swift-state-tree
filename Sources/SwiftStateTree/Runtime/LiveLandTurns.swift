@@ -274,6 +274,7 @@ actor LiveLandTurns: TurnActor, DomainMember {
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
                             maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock,
                             mailCreditLimit: LandTurnCoreLimits.mailCreditLimit)
+        core.bind(to: domain)
         self.mailbox = core.mailbox
         // The keeper's credits reserve through this core (#546 B3-3d PR 1a), holding it weakly.
         behavior.flowReads?.credits.bindReserve { [weak self] in self?.reserveMail() }

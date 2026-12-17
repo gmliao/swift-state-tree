@@ -82,7 +82,7 @@ private func noteIn(_ data: Data) -> String? {
     notes.first { data.range(of: Data($0.utf8)) != nil }
 }
 
-private func heldFrameKind(_ data: Data) -> String {
+func heldFrameKind(_ data: Data) -> String {
     let decoder = JSONDecoder()
     if let message = try? decoder.decode(TransportMessage.self, from: data) {
         switch message.kind {
@@ -392,6 +392,48 @@ private func joinMember(_ fixture: Fixture) async throws {
     "Join holds targeted events until its firstSync (#69)", .joinBudgetOff, .timeLimit(.minutes(2))
 )
 struct TransportAdapterJoinHeldEventsTests {
+    @Test("J the original deadline and session survive a held answer with one success pair",
+          arguments: [false, true])
+    func originalAdmission(_ holdAnswer: Bool) async throws {
+        let fixture = await makeFixture(.json)
+        try await joinMember(fixture)
+        let adapter = fixture.adapter, session = SessionID("s1"), client = ClientID("c-s1")
+        let gate = TestGate()
+        defer { gate.open() }
+        if !holdAnswer { gate.open() }
+        await adapter.setJoinFlipHeldForTesting(true)
+        await fixture.installHolds(returned: gate)
+        await adapter.onConnect(sessionID: session, clientID: client)
+        let deadline = ContinuousClock.now + .seconds(120)
+        let join = Task {
+            _ = try await joinSteppingTicksOnTickLand(fixture.keeper) {
+                try await adapter.admitJoin( // keeper-entry: allow the fixture's in-turn admission
+                    playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                    clientID: client, sessionID: session, authInfo: nil,
+                    joinResponse: joinResponseBuilder, joinDeadline: deadline
+                )
+            }
+            try await adapter.awaitJoined(sessionID: session)
+        }
+        try #require(await gate.waitForArrivals(1))
+        let ticket = try #require(await adapter.sessionTicketForTesting(session))
+        if holdAnswer {
+            #expect(await adapter.admissionDeadline(session) == deadline)
+        }
+        #expect(TransportAdapter.flipDeadline(joinDeadline: deadline) == deadline)
+        #expect(await adapter.flipTimeoutForTesting(session) != nil)
+        await fixture.keeper.stepTickOnce() // keeper-entry: allow consume OnJoin while this adapter holds the flip
+        await fixture.idle()
+        #expect(await fixture.sent.kinds(for: session).isEmpty)
+        gate.open()
+        await adapter.setJoinFlipHeldForTesting(false)
+        await fixture.keeper.stepTickOnce() // keeper-entry: allow drive the same admission after releasing its flip
+        try await joined(join, "same admission")
+        await fixture.idle()
+        #expect(await adapter.ticketIsCurrentForTesting(ticket))
+        #expect(await fixture.sent.kinds(for: session) == ["joinResponse", "firstSync", "event:note-a", "event:note-b"])
+    }
+
     @Test("OnJoin's .session and .player events reach the joiner after its firstSync, in order", arguments: HeldEncoding.allCases)
     func onJoinEventsFollowTheFirstSync(encoding: HeldEncoding) async throws {
         let fixture = await makeFixture(encoding)
@@ -815,5 +857,11 @@ private struct CommitLogReentryHandler: LogHandler {
         line: UInt
     ) {
         if message.description == self.message { reentry.fire() }
+    }
+}
+
+private extension TransportAdapter {
+    func admissionDeadline(_ session: SessionID) -> ContinuousClock.Instant? {
+        joinAttempts[session]?.joinDeadline
     }
 }

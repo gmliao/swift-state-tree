@@ -8,6 +8,7 @@
 
 import Foundation
 import SwiftStateTree
+import SwiftStateTurns
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
 /// A fixture's cores and executors, read in one place. `FixtureSettle` (quiescence) builds on it,
@@ -32,14 +33,16 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
         get async {
             let pendingSends = await webSocket?.pendingSendCount ?? 0
             guard let port = adapterPort else {
-                return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0, pendingSends: pendingSends, detachedCloses: 0, deferredRetires: 0)
+                return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0, pendingSends: pendingSends, detachedCloses: 0, deferredRetires: 0,
+                                       deferredBatches: await keeper.domain.deferredWork.count)
             }
             return FixtureInFlight(
                 joinAnswerWork: await port.joinAnswerWorkBusy,
                 outboundElements: port.outboundQueuedElements,
                 pendingSends: pendingSends,
                 detachedCloses: await port.detachedClosesInFlight,
-                deferredRetires: await port.deferredRetiresPending)
+                deferredRetires: await port.deferredRetiresPending,
+                deferredBatches: await keeper.domain.deferredWork.count)
         }
     }
 }
@@ -58,8 +61,10 @@ package struct FixtureInFlight: Equatable, Sendable {
     package let detachedCloses: Int
     /// Retires deferred from inside a keeper step and not yet run (#1623).
     package let deferredRetires: Int
+    package let deferredBatches: Int
     package var isIdle: Bool {
         joinAnswerWork <= 0 && outboundElements == 0 && pendingSends == 0 && detachedCloses == 0 && deferredRetires == 0
+            && deferredBatches == 0
     }
 }
 
@@ -104,7 +109,12 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
     }
 
     private func run(includeKeeper: Bool, bound: Duration) async -> FixtureSettleOutcome {
+        let domain = cores.keeper.domain
         for pass in 1...maxPasses {
+            guard await within(bound, { await domain.waitForDelivery() }) else {
+                return .hung(notIdle: ["deferred batches"])
+            }
+            let generation = await domain.deferredWork.generation
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }
             if let stop = await settleAdapter(bound) { return stop }
             if let port = cores.adapterPort {
@@ -124,6 +134,8 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }
             if let stop = await settleAdapter(bound) { return stop }
             guard await cores.inFlight.isIdle else { continue }
+            // A drained batch may have launched work on an executor we already checked.
+            guard await domain.deferredWork.generation == generation else { continue }
             return .settled(passes: pass)
         }
         return .hung(notIdle: ["no pass stayed quiet (\(maxPasses) passes)"])

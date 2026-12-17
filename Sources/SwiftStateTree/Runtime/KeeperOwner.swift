@@ -104,7 +104,10 @@ extension LiveLandTurns {
         guard !refusesDuringStep("syncTurnNow") else { return .skipped }
         // A released keeper (plan rev 4): the closed answer, as after the drain.
         guard let owner = ownerKeeper else { return .skipped }
-        guard case let .syncTurn(result) = query(.syncTurnNow(attachment: attachment, owner: owner, reason: reason, ticket: ticket)) else {
+        guard let answer = receiveAndQuery(
+            .syncTurnNow(attachment: attachment, owner: owner, reason: reason, ticket: ticket), in: domain
+        ) else { return .skipped }
+        guard case let .syncTurn(result) = answer else {
             preconditionFailure("LiveLandTurns: .syncTurnNow answers .syncTurn")
         }
         return result
@@ -115,7 +118,10 @@ extension LiveLandTurns {
     func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         guard !refusesDuringStep("syncTurnTicket") else { return nil }
         guard let owner = ownerKeeper else { return nil }
-        guard case let .syncTurnTicket(ticket) = query(.syncTurnTicket(attachment: attachment, owner: owner)) else {
+        guard let answer = receiveAndQuery(
+            .syncTurnTicket(attachment: attachment, owner: owner), in: domain
+        ) else { return nil }
+        guard case let .syncTurnTicket(ticket) = answer else {
             preconditionFailure("LiveLandTurns: .syncTurnTicket answers .syncTurnTicket")
         }
         return ticket
@@ -127,7 +133,10 @@ extension LiveLandTurns {
     func settleTurn(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
         guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
-        guard case let .settle(outcome) = query(.settle(attachment: attachment, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
+        guard let answer = receiveAndQuery(
+            .settle(attachment: attachment, owner: owner, generation: fence.generation, deadline: fence.deadline), in: domain
+        ) else { return .closed(store.drainFlag.failure) }
+        guard case let .settle(outcome) = answer else {
             preconditionFailure("LiveLandTurns: .settle answers .settle")
         }
         return outcome
@@ -338,7 +347,10 @@ extension LiveLandTurns {
         try await ensureInitialized()
         let cancelled = Task.isCancelled
         guard isTickless else {
-            guard case let .actionSubmission(result) = query(.admitAction(envelope, caller, enforcingLimits: enforcingLimits, cancelled: cancelled)) else {
+            guard let answer = receiveAndQuery(
+                .admitAction(envelope, caller, enforcingLimits: enforcingLimits, cancelled: cancelled), in: domain
+            ) else { throw LandInputRejection.landClosed }
+            guard case let .actionSubmission(result) = answer else {
                 preconditionFailure("LiveLandTurns: .admitAction answers .actionSubmission")
             }
             return try result.get()
@@ -387,7 +399,10 @@ extension LiveLandTurns {
         try await ensureInitialized()
         let caller = KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket)
         guard isTickless else {
-            guard case let .clientEventQueued(result) = query(.admitClientEvent(event, caller)) else {
+            guard let answer = receiveAndQuery(
+                .admitClientEvent(event, caller), in: domain
+            ) else { throw LandInputRejection.landClosed }
+            guard case let .clientEventQueued(result) = answer else {
                 preconditionFailure("LiveLandTurns: .admitClientEvent answers .clientEventQueued")
             }
             return try result.get()
@@ -415,7 +430,10 @@ extension LiveLandTurns {
             return .refused(.draining)
         }
         guard isTickless else {
-            guard case let .serverInput(outcome) = query(.admitServerInput(input)) else {
+            guard let answer = receiveAndQuery(
+                .admitServerInput(input), in: domain
+            ) else { return .refused(.draining) }
+            guard case let .serverInput(outcome) = answer else {
                 preconditionFailure("LiveLandTurns: .admitServerInput answers .serverInput")
             }
             return outcome

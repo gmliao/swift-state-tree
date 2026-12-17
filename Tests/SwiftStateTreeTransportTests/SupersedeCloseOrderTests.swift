@@ -136,6 +136,7 @@ private actor OrderedCloseRecordingTransport: Transport {
 private actor GatedWriterTransport: Transport {
     var delegate: TransportDelegate?
     private(set) var events: [String] = []
+    private(set) var elements: [[SessionFrame]] = []
     private var heldSessions: Set<SessionID> = []
     private var holdsCloses = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -171,6 +172,7 @@ private actor GatedWriterTransport: Transport {
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
     func sendSessionFrames(_ frames: [SessionFrame]) async {
         if frames.contains(where: { heldSessions.contains($0.sessionID) }) { await wait() }
+        elements.append(frames)
         events += frames.map { "frame \($0.sessionID.rawValue)" }
     }
     func closeSessionAfterQueuedFrames(_ sessionID: SessionID, generation: UInt64?, with close: SessionClose) async {
@@ -324,7 +326,10 @@ struct SupersedeCloseOrderTests {
 
         // A2 supersedes A. The close is a writer element behind the held one: it hasn't reached
         // the transport. (A close sent to the transport around the writer has no element here.)
+        let old = try #require(await adapter.sessionTicketForTesting(a))
         try await join(a2, ca2, generation: 6)
+        #expect(await !adapter.ticketIsCurrentForTesting(old))
+        #expect(await adapter.hasSessionTicketForTesting(a2))
         await adapter.waitForDetachedClosesForTesting()
         #expect(writer.closeOnlyElements == 1, "the close isn't queued in the writer")
         #expect(await !transport.events.contains { $0.hasPrefix("ordered") || $0.hasPrefix("at once") })
@@ -336,6 +341,13 @@ struct SupersedeCloseOrderTests {
         let lastFrame = try #require(events.lastIndex(of: "frame a"))
         let close = try #require(events.firstIndex(of: "ordered a:\(SessionClose.Code.superseded)"), "\(events)")
         #expect(lastFrame < close, "\(events)")
+        let replacement = try #require(events.firstIndex(of: "frame a2"))
+        #expect(close < replacement)
+        let elements = await transport.elements.filter { $0.contains { $0.sessionID == a2 } }
+        #expect(elements.count == 1)
+        let frames = try #require(elements.first).filter { $0.sessionID == a2 }
+        #expect(frames.map(\.connectionGeneration) == [6, 6])
+        #expect(frames.map { heldFrameKind($0.data) } == ["joinResponse", "firstSync"])
         await keeper.forceShutdown()
     }
 
