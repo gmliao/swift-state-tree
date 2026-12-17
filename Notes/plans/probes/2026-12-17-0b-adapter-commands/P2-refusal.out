@@ -1,0 +1,9 @@
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Python 3.13.18
+TransportAdapter.swift:7133-7136 keeper.notePendingFailure synchronous
+LandOutputGate.swift:19-21 lock.withLock synchronous
+SwiftStateTree/Runtime/LandKeeper.swift:445-457 liveTurns.post( synchronous
+SwiftStateTree/Runtime/KeeperCredits.swift:134-155 credit.post( synchronous
+SwiftStateTurns/TurnMailbox.swift:278-281 mailbox.spend synchronous
+SwiftStateTurns/TurnActor.swift:174-179 mailbox.append synchronous
+SwiftStateTurns/TurnActor.swift:190-193 mailbox.reserve synchronous
+Awaited submit rejected. Both mailbox wake sites launch a separate job.
