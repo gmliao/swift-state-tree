@@ -324,6 +324,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         case delivery(AdapterMachine.Output)
         /// A retire found sessions bound to the removed entry, before it ends any (the M11 row).
         case retireMatch(PlayerID, Epoch, [SessionID])
+        /// A session's actions were ended (`.actionsEnd`, the P6b and P12 rows): what the query
+        /// returned (nil when refused), then the session's action index and the action records
+        /// of the session, read right after, before the session's close is enqueued.
+        case actionsEnded(SessionID, cause: String, returned: Int?, index: [UInt64], records: [UInt64])
+        /// A join answer's own-leave mark at work (the P6c row): its notice's retire found it and
+        /// skipped (`byRetire`, `removed` false), or the leave's fallback after delivery removed
+        /// it (`removed`: whether it was still there).
+        case ownLeaveMark(PlayerID, Epoch, byRetire: Bool, removed: Bool)
     }
 
     /// Tests only (#1625 PR C): sees the adapter's deliveries and retire matches, on its actor.
@@ -331,6 +339,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// a mutant's nested retire would otherwise clear into the keeper's step). A delivery's
     /// answer is ignored.
     package var adapterTraceForTesting: ((AdapterTraceEvent) -> Bool)?
+
+    /// `adapterTraceForTesting`'s `.actionsEnded`: the query's count, then both indexes, read in
+    /// the same segment.
+    private func traceActionsEnded(_ sessionID: SessionID, cause: String, _ answer: AdapterMachine.Answer?) {
+        guard let trace = adapterTraceForTesting else { return }
+        var returned: Int?
+        if case .count(let count)? = answer { returned = count }
+        let read = lagRead("traceActionsEnded") { model in
+            (model.actionsBySession[sessionID].map { $0.sorted() } ?? [],
+             model.actions.filter { $0.value.sessionID == sessionID }.keys.sorted())
+        }
+        _ = trace(.actionsEnded(sessionID, cause: cause, returned: returned, index: read?.0 ?? [], records: read?.1 ?? []))
+    }
 
     /// Installs a `commitSeamsForTesting` entry (tests only).
     package func setCommitSeamForTesting(_ point: CommitSeamPoint, _ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
@@ -1602,7 +1623,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         inboundClosedSessions.remove(sessionID)
         sessionTickets.end(SessionLifeKey(sessionID))
         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
-        _ = lagQuery("endActions", .actionsEnd(sessionID))
+        let endedActions = lagQuery("endActions", .actionsEnd(sessionID))
+        #if DEBUG
+        traceActionsEnded(sessionID, cause: "ownState", endedActions)
+        #else
+        _ = endedActions
+        #endif
     }
 
     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
@@ -2419,7 +2445,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
     func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
         // A join answer's own leave of the entry: its decision answered the join already.
-        if ownEntryLeaves.contains(EntryOfPlayer(player: playerID, generation: generation)) { return }
+        if ownEntryLeaves.contains(EntryOfPlayer(player: playerID, generation: generation)) {
+            #if DEBUG
+            _ = adapterTraceForTesting?(.ownLeaveMark(playerID, generation, byRetire: true, removed: false))
+            #endif
+            return
+        }
         // The land's end owns every session's end from its latch on (the teardown's close).
         if landClosingLatch { return }
         // A retire matches only .entry(g). The kick's in-step retirement ends the old
@@ -2481,7 +2512,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         endInboundQueue(old)
         _ = lagQuery("endSyncLag", .lagEnd(old))
         // A superseded session's bounded outbound marker can be evicted before its answer.
-        _ = lagQuery("endActions", .actionsEnd(old))
+        let endedActions = lagQuery("endActions", .actionsEnd(old))
+        #if DEBUG
+        traceActionsEnded(old, cause: "serverClosed", endedActions)
+        #else
+        _ = endedActions
+        #endif
         connectionGenerations.removeValue(forKey: old)
         // The join's JOIN_DENIED and the close as one writer element, so the close can't
         // overtake it (#1443); before the session is marked ended, which drops its frames.
@@ -3653,7 +3689,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ = receiveAndQuery(.takeMailbox, in: domain)
         // Hand protection to the failed session in the same segment that drops the mark.
         afterDelivery { [sessionID = plan.sessionID] adapter in
-            adapter.ownEntryLeaves.remove(own)
+            let removed = adapter.ownEntryLeaves.remove(own) != nil
+            #if DEBUG
+            _ = adapter.adapterTraceForTesting?(.ownLeaveMark(own.player, own.generation, byRetire: false, removed: removed))
+            #else
+            _ = removed
+            #endif
             if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
                 adapter.joiningSessions[sessionID]?.inTurn.failed == true {
                 adapter.joiningSessions[sessionID]?.inTurn.ownLeaveReturned = true

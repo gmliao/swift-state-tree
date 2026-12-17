@@ -2136,7 +2136,59 @@ private extension TransportAdapter {
     }
 }
 
+private extension TransportAdapter {
+    /// P6c's no-notice arm: the removal notice is lost (dropped from the hold) at the same point.
+    func dropOwnLeaveNotice(_ notices: EntryNoticeHold) {
+        beforeOwnLeaveReceiveForTesting = { _ in _ = notices.park.takeAll() }
+    }
+}
+
 extension RoutedJoinSupersededAtFlipTests {
+    /// P6c (own mark, #1625 PR C): a join answer's owed leave, its removal notice's delivery held
+    /// through the explicit take (S-1's placement). With the notice: its retire removes the mark,
+    /// found and skipped by the notice's retire, then removed by the fallback after delivery.
+    /// With the notice lost: only the fallback, which removes it. Mutant: discard the mark before the take; the retire's removal is
+    /// then missing even though the wire output agrees.
+    @Test("P6c: the owed leave's mark stops its notice's retire, and the fallback removes it", arguments: [true, false])
+    func ownLeaveMarkRemoval(_ notice: Bool) async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let trace = BorrowTrace()
+        await adapter.traceBorrows(trace)
+        let leaving = TestGate(), delivery = TestGate(), ended = TestGate()
+        defer { leaving.open(); delivery.open(); ended.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound))
+        let notices = adapter.holdEntryNoticesForTesting()
+        if notice {
+            await adapter.parkOwnLeave(notices, at: delivery)
+        } else {
+            await adapter.dropOwnLeaveNotice(notices)
+            delivery.open()
+        }
+        leaving.open()
+        if notice {
+            try #require(await delivery.waitForArrivals(1))
+            #expect(trace.marks.isEmpty, "the mark was removed before the held delivery: \(trace.marks)")
+            delivery.open()
+        }
+        await adapter.domain.waitForDelivery()
+        try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let expected: [BorrowTrace.Mark] = notice
+            ? [.init(player: "p1", byRetire: true, removed: false), .init(player: "p1", byRetire: false, removed: true)]
+            : [.init(player: "p1", byRetire: false, removed: true)]
+        #expect(trace.marks == expected, "\(trace.marks)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
     @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", arguments: [false, true])
     func deferredOwnLeave(listed: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)

@@ -22,8 +22,10 @@ final class BorrowTrace: Sendable {
     struct Take: Equatable, Sendable { let nested: Bool; let pending: Bool }
     struct Delivery: Equatable, Sendable { let nested: Bool; let output: String }
     struct Match: Equatable, Sendable { let nested: Bool; let player: String; let sessions: [String] }
+    struct Mark: Equatable, Sendable { let player: String; let byRetire: Bool; let removed: Bool }
+    struct End: Equatable, Sendable { let nested: Bool; let session: String; let cause: String; let returned: Int?; let index: [UInt64]; let records: [UInt64] }
 
-    private let state = Mutex<(takes: [Take], deliveries: [Delivery], matches: [Match])>(([], [], []))
+    private let state = Mutex<(takes: [Take], deliveries: [Delivery], matches: [Match], ends: [End], marks: [Mark])>(([], [], [], [], []))
 
     var takes: [Take] { state.withLock { $0.takes } }
     var deliveries: [Delivery] { state.withLock { $0.deliveries } }
@@ -33,6 +35,19 @@ final class BorrowTrace: Sendable {
     func take(_ take: Take) { state.withLock { $0.takes.append(take) } }
     func deliver(_ delivery: Delivery) { state.withLock { $0.deliveries.append(delivery) } }
     func match(_ match: Match) { state.withLock { $0.matches.append(match) } }
+    func end(_ end: End) { state.withLock { $0.ends.append(end) } }
+    func mark(_ mark: Mark) { state.withLock { $0.marks.append(mark) } }
+    /// Each removal of a join answer's own-leave mark, in order.
+    var marks: [Mark] { state.withLock { $0.marks } }
+    /// Each `.actionsEnd` of `session`, with both indexes read right after.
+    func ends(of session: String) -> [End] { state.withLock { $0.ends.filter { $0.session == session } } }
+    /// The server's ends of `session` (a retirement or a supersede: `endServerClosedSession`).
+    func serverEnds(of session: String) -> [End] { ends(of: session).filter { $0.cause == "serverClosed" } }
+    /// Whether every other end of `session` found nothing left: the connection's own disconnect
+    /// after the server's close ends its actions again, idempotently.
+    func laterEndsFoundNothing(_ session: String) -> Bool {
+        ends(of: session).filter { $0.cause != "serverClosed" }.allSatisfy { $0.returned == 0 && $0.index.isEmpty && $0.records.isEmpty }
+    }
 
     /// Mail stepped inside another member's borrow: a check that found mail with budget left.
     var nestedReceipts: Int { takes.filter { $0.nested && $0.pending }.count }
@@ -62,10 +77,21 @@ extension TransportAdapter {
                 case let .retireMatch(player, _, sessions):
                     trace.match(.init(nested: nested, player: player.rawValue, sessions: sessions.map(\.rawValue)))
                     return interceptsMatches
+                case let .actionsEnded(session, cause, returned, index, records):
+                    trace.end(.init(nested: nested, session: session.rawValue, cause: cause, returned: returned, index: index, records: records))
+                    return false
+                case let .ownLeaveMark(player, _, byRetire, removed):
+                    trace.mark(.init(player: player.rawValue, byRetire: byRetire, removed: removed))
+                    return false
                 }
             }
         }
     }
+}
+
+extension TransportAdapter {
+    /// Whether `session`'s end marker is still kept (`endedSessions`).
+    func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { endedSessions.contains(session) }
 }
 
 @Suite("A removal pending through a keeper step's port call is received after the borrow (#1625 PR C)")
@@ -205,6 +231,128 @@ struct NestedEntryRetirementTests {
         #expect(f.keeper.failure == nil, "the land failed: \(String(describing: f.keeper.failure))")
         #expect(f.adapter.nestedOutputCountForTesting.count == 0)
         #expect(f.adapter.nestedOutputCountForTesting.sanctioned == 0)
+    }
+    // MARK: Action observations (P12, P6b)
+
+    /// An awaiting action on `session`, its answer held at `.actionResponse` (its first arrival):
+    /// the resolver ran, the adapter tracks the answer. Returns the hold and the finished count.
+    private func seedHeldAction(_ f: HostRemovalFixture, on session: String) async throws -> (held: TestGate, finished: Int) {
+        let key = HostRemovalActionGates.freshKey()
+        let resolver = HostRemovalActionGates.gate(key)
+        let held = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) { await held.arrive() }.hook)
+        let finished = await f.adapter.actionResponsesFinishedForTesting()
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: HostRemovalPendingAction.self),
+                                      payload: AnyCodable(HostRemovalPendingAction(key: key)))
+        await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "x", action: envelope)), from: SessionID(session))
+        try #require(await withinHangBound { await resolver.waitForArrivals(1) }, "control: the resolver never ran")
+        resolver.open()
+        try #require(await withinHangBound { await held.waitForArrivals(1) }, "control: the answer wasn't held")
+        try #require(await f.adapter.pendingActionCountForTesting(SessionID(session)) == 1, "control: x isn't awaiting on \(session)")
+        return (held, finished)
+    }
+
+    /// No action answer or error frame reached `connection`.
+    private func noAnswer(_ connection: HostRemovalConnection) async -> Bool {
+        for frame in await connection.sent {
+            guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame) else { continue }
+            if case .actionResponse = message.payload { return false }
+            if case .error = message.payload { return false }
+        }
+        return true
+    }
+
+    /// P12, host removal (`keeperRemovalDropsHeldActionAnswer`): with the removal held, x is
+    /// awaiting; the retirement's `.actionsEnd` returns 1 and leaves both indexes empty, once;
+    /// after the late answer's release: one 4018 and no answer for x. The connection's own
+    /// disconnect after the close ends its actions again and finds nothing.
+    /// Mutants: retain x across the end, skip the end, end twice.
+    @Test("P12: a host removal ends the session's actions once, emptying both indexes, before its close")
+    func hostRemovalEndsActionsOnce() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let trace = BorrowTrace()
+        await f.adapter.traceBorrows(trace)
+        let (held, finished) = try await seedHeldAction(f, on: "s1")
+        defer { held.open() }
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        #expect(await f.adapter.pendingActionCountForTesting(SessionID("s1")) == 1, "before the removal's delivery: x is awaiting")
+        #expect(trace.ends(of: "s1").isEmpty)
+        hold.release()
+        await f.takeNotices()
+        #expect(trace.serverEnds(of: "s1") == [.init(nested: false, session: "s1", cause: "serverClosed", returned: 1, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        held.open()
+        try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 1) })
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) })
+        #expect(await connection.closes == [SessionClose.Code.removedByHost])
+        #expect(await noAnswer(connection), "an answer for x reached the retired session")
+        #expect(await f.adapter.actionTablesEmpty())
+        #expect(trace.serverEnds(of: "s1").count == 1, "a second retirement: \(trace.ends(of: "s1"))")
+        #expect(trace.laterEndsFoundNothing("s1"), "\(trace.ends(of: "s1"))")
+    }
+
+    /// P12, supersede (`serverEndTakeover`): a takeover's kick ends the old session inside the
+    /// keeper's borrow, its removal held through the kick. The kick's `.actionsEnd` returns 1 and
+    /// leaves both indexes empty while the removal is still pending; after: one 4017, no 4018,
+    /// no answer for x, and no second end when the removal is received.
+    @Test("P12: a takeover's kick ends the old session's actions once, before its removal is received")
+    func kickEndsActionsOnce() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let trace = BorrowTrace()
+        await f.adapter.traceBorrows(trace)
+        let (held, finished) = try await seedHeldAction(f, on: "s1")
+        defer { held.open() }
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperJoin("p1", client: "c9", session: "s9")
+        #expect(!hold.parked.isEmpty, "control: the kick's removal wasn't held")
+        #expect(trace.ends(of: "s1") == [.init(nested: true, session: "s1", cause: "serverClosed", returned: 1, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        hold.release()
+        await f.takeNotices()
+        held.open()
+        try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 1) })
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) })
+        let closes = await connection.closes
+        #expect(closes == [SessionClose.Code.superseded], "\(closes)")
+        #expect(await noAnswer(connection), "an answer for x reached the superseded session")
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(trace.serverEnds(of: "s1").count == 1, "a second end by the server: \(trace.ends(of: "s1"))")
+        #expect(trace.laterEndsFoundNothing("s1"), "\(trace.ends(of: "s1"))")
+    }
+
+    /// P6b (stale action): x awaiting on s1, its answer held across s1's disconnect. Right after
+    /// the disconnect's `.actionsEnd`, x is in neither index. With s1's end marker evicted, the
+    /// late answer sends nothing; a fresh action on s2 is answered.
+    @Test("P6b: a disconnect drops a held action from both indexes at once; a fresh action still succeeds")
+    func disconnectDropsAHeldAction() async throws {
+        let f = try await HostRemovalFixture()
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        let other = try await f.join("p2", session: "s2", client: "c2")
+        await f.adapter.setEndedSessionCapacityForTesting(1)
+        let trace = BorrowTrace()
+        await f.adapter.traceBorrows(trace)
+        let (held, finished) = try await seedHeldAction(f, on: "s1")
+        defer { held.open() }
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        #expect(trace.ends(of: "s1") == [.init(nested: false, session: "s1", cause: "ownState", returned: 1, index: [], records: [])], "\(trace.ends(of: "s1"))")
+        await f.adapter.endAndCloseSessionForTesting(SessionID("another"), code: 4010)
+        #expect(await !f.adapter.endedSessionsContainForRetireTests(SessionID("s1")), "control: s1's end marker wasn't evicted")
+        held.open()
+        try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 1) })
+        #expect(await f.adapter.actionTablesEmpty())
+        // A fresh action on s2 is answered.
+        let key = HostRemovalActionGates.freshKey()
+        let resolver = HostRemovalActionGates.gate(key)
+        defer { resolver.open() }
+        resolver.open()
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: HostRemovalPendingAction.self),
+                                      payload: AnyCodable(HostRemovalPendingAction(key: key)))
+        await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "y", action: envelope)), from: SessionID("s2"))
+        try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 2) })
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await !noAnswer(other), "s2's fresh action wasn't answered")
+        #expect(trace.ends(of: "s1").count == 1)
     }
 }
 #endif
