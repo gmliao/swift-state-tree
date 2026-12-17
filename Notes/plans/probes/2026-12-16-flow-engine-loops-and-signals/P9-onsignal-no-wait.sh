@@ -9,7 +9,8 @@
 # --skip-build right after this script.
 cd "$(dirname "$0")" || exit 1
 root=$(git rev-parse --show-toplevel)
-echo "# commit $(git rev-parse HEAD) + P9-wait-before-commit.patch · $(swift --version 2>&1 | grep -m1 -i 'swift version')"
+echo "# commit $(git rev-parse HEAD) · $(swift --version 2>&1 | grep -m1 -i 'swift version')"
+echo "# + P9-wait-before-commit.patch"
 git -C "$root" apply "$PWD/P9-wait-before-commit.patch" || exit 1
 trap 'git -C "$root" apply -R "$PWD/P9-wait-before-commit.patch"' EXIT
 log=$(mktemp)
