@@ -1,5 +1,5 @@
 import Foundation
-import SwiftStateTurns
+@testable import SwiftStateTurns
 import Testing
 
 // #1154 (plan D1, D2): a settle wait whose check decides the whole answer in one read, and
@@ -39,7 +39,22 @@ actor SettleActor: TurnActor {
         await parkWorker(key, owner: 1)
     }
 
-    func flush(_ outputs: consuming [String]) {}
+    private(set) var flushedWork: HostWork?
+    func flush(_ outputs: consuming [String]) {
+        if outputs.contains("ran host") {
+            flushedWork = beginHostWork(category: hostCategory)
+        }
+    }
+
+    func acceptDuringRegistration(_ work: HostWork) {
+        core.hooks.onQuiescenceRegistrationForTesting = { [fixture] in
+            work.accepted()
+            fixture.open("accepted")
+        }
+    }
+
+    // Deliver the cancellation hop in a known order relative to the end.
+    func withdrawLastWaiter() { settleCancelled(core.nextQuiescenceWaiter) }
     func go(_ input: CountInput) async { await send(input) }
     func effects() -> Int { pendingWork(.effects) }
     func parked() -> Int { parkedWorkersForTesting }
@@ -279,4 +294,255 @@ struct SettleWaitTests {
 private func answer<T: Sendable>(of task: Task<T, Never>, sourceLocation: SourceLocation = #_sourceLocation) async -> T? {
     guard case let .success(value)? = await firstOrBound(task, sourceLocation: sourceLocation) else { return nil }
     return .some(value)
+}
+
+private let hostCategory = HostWorkCategory()
+private let hostAtRest: @Sendable (TurnSettleView<CountMachine>) -> String? = {
+    $0.hostWork.isAtRest ? "idle" : nil
+}
+
+extension SettleWaitTests {
+    @Test("C1: registration in flush blocks the segment's settle until the host ends")
+    func hostWorkBegunInFlushBlocksSettle() async throws {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        await a.go(.start("k"))
+        let waiter = Task {
+            await a.settle { view in
+                view.untrackedEffects == 1 ? hostAtRest(view) : nil
+            }
+        }
+        defer { waiter.cancel(); f.open("release host") }
+        guard await f.reach("registered #1") else { return }
+        await a.go(.run("host", returns: false, chain: false))
+        #expect(await a.settleWaiters() == 1)
+        let work = try #require(await a.flushedWork)
+        #expect(await a.endHostWork(work))
+        #expect(await answer(of: waiter) == .some("idle"))
+    }
+
+    @Test("C1b: only the owning registration ends, even after endAll")
+    func hostWorkEndIsScopedToItsRegistration() async {
+        let a = SettleActor(fixture: Fixture())
+        let other = SettleActor(fixture: Fixture())
+        await a.go(.start("k"))
+        let old = await a.beginHostWork(category: hostCategory)
+        let sibling = await a.beginHostWork(category: hostCategory)
+        let foreign = await other.beginHostWork(category: hostCategory)
+        #expect(await !a.endHostWork(foreign))
+        #expect(await a.endHostWork(old))
+        #expect(await !a.endHostWork(old))
+        let replacement = await a.beginHostWork(category: hostCategory)
+        #expect(await !a.endHostWork(old))
+        #expect(await a.hostWork.outstanding == 2)
+        await a.go(.endAll)
+        #expect(await a.hostWork.busy == 2)
+        #expect(await a.settle { !$0.isLive("k") ? "ended" : nil } == "ended")
+        #expect(await a.endHostWork(sibling))
+        #expect(await a.endHostWork(replacement))
+        #expect(await other.endHostWork(foreign))
+        #expect(!old.accepted())
+    }
+
+    @Test("C2: a category completion waits for both parked items and ignores other categories")
+    func categoryCompletionIncludesParkedWork() async throws {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let b = HostWorkCategory()
+        let first = await a.beginHostWork(category: b)
+        let second = await a.beginHostWork(category: b)
+        let unrelated = await a.beginHostWork(category: hostCategory)
+        try #require(await a.parkHostWork(first, owner: 1, while: { true }) != nil)
+        try #require(await a.parkHostWork(second, owner: 2, while: { true }) != nil)
+        let snapshot = await a.hostWork
+        #expect(snapshot[b].busy == 0 && snapshot[b].outstanding == 2)
+        try #require(!snapshot[b].isComplete)
+        let waiter = Task { await a.settle { $0.hostWork[b].isComplete ? "done" : nil } }
+        defer { waiter.cancel() }
+        guard await f.reach("registered #1") else { return }
+        await a.endHostWork(first)
+        #expect(await a.settleWaiters() == 1)
+        await a.endHostWork(second)
+        #expect(await answer(of: waiter) == .some("done"))
+        #expect(await a.hostWork[hostCategory].busy == 1)
+        #expect(snapshot[b].outstanding == 2)
+        await a.endHostWork(unrelated)
+    }
+
+    @Test("C2b: receiver acceptance wakes settle without a further input")
+    func receiverOwnershipWakesWithoutAnotherInput() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let work = await a.beginHostWork(category: hostCategory)
+        let waiter = Task { await a.settle(hostAtRest) }
+        defer { waiter.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(work.accepted())
+        #expect(await answer(of: waiter) == .some("idle"))
+        #expect(work.replied())
+        #expect(!work.accepted())
+        #expect(await a.hostWork.busy == 1)
+        #expect(!work.replied())
+        await a.endHostWork(work)
+        let refusal = await a.beginHostWork(category: hostCategory)
+        #expect(refusal.replied())
+        #expect(!refusal.accepted())
+        #expect(await a.hostWork.busy == 1)
+        await a.endHostWork(refusal)
+    }
+
+    @Test("A transfer between the final read and registration cannot lose its wake")
+    func hostWorkAcceptedAtRegistration() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let work = await a.beginHostWork(category: hostCategory)
+        await a.acceptDuringRegistration(work)
+        let waiter = Task { await a.settle(hostAtRest) }
+        defer { waiter.cancel() }
+        guard await f.reach("accepted") else { return }
+        #expect(await answer(of: waiter) == .some("idle"))
+        #expect(await a.settleWaiters() == 0)
+        await a.endHostWork(work)
+    }
+
+    @Test("C2c: a receiver-owned parked item never discounts a sibling", arguments: [false, true])
+    func overlappingExemptionsCountOnce(releaseFirst: Bool) async throws {
+        let a = SettleActor(fixture: Fixture())
+        let work = await a.beginHostWork(category: hostCategory)
+        let sibling = await a.beginHostWork(category: hostCategory)
+        #expect(work.accepted())
+        let token = try #require(await a.parkHostWork(work, owner: 1, while: { true }))
+        #expect(await a.hostWork.busy == 1)
+        if releaseFirst { await a.releaseHostWorkPark(token) } else { work.replied() }
+        #expect(await a.hostWork.busy == 1)
+        if releaseFirst { work.replied() } else { await a.releaseHostWorkPark(token) }
+        #expect(await a.hostWork.busy == 2)
+        await a.endHostWork(work)
+        await a.endHostWork(sibling)
+    }
+
+    @Test("C3: public effects quiescence ignores running and parked host work")
+    func hostWorkNeverCountsAsEffects() async throws {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let work = await a.beginHostWork(category: hostCategory)
+        #expect(await a.hostWork.busy == 1)
+        #expect(await a.hostWork.outstanding == 1)
+        try #require(await a.effects() == 0)
+        #expect(await a.quietOnEffects())
+        try #require(await a.parkHostWork(work, owner: 1, while: { true }) != nil)
+        #expect(await a.hostWork.busy == 0)
+        #expect(await a.hostWork.outstanding == 1)
+        try #require(await a.effects() == 0)
+        #expect(await a.quietOnEffects())
+        await a.go(.run("real", returns: false, chain: false))
+        defer { f.open("release real") }
+        guard await f.reach("entered real") else { return }
+        #expect(await a.effects() == 1)
+        let quiet = Task { await a.quietOnEffects() }
+        defer { quiet.cancel() }
+        guard await f.reach("registered #1") else { return }
+        f.open("release real")
+        #expect(await answer(of: quiet) == .some(true))
+        #expect(await a.hostWork.outstanding == 1)
+        await a.endHostWork(work)
+    }
+
+    @Test("C4: open makes a parked item busy before the worker cleans up")
+    func openedHostParkIsBusyBeforeCleanup() async throws {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let work = await a.beginHostWork(category: hostCategory)
+        let worker = Task {
+            let token = await a.parkHostWork(work, owner: 1, while: { !f.isOpen("gate") })
+            f.open("parked")
+            await f.wait("gate")
+            f.open("past")
+            await f.wait("cleanup")
+            if let token { await a.releaseHostWorkPark(token) }
+        }
+        defer { f.open("gate"); f.open("cleanup") }
+        guard await f.reach("parked") else { return }
+        let held = await a.hostWork
+        #expect(held.busy == 0)
+        f.open("gate")
+        guard await f.reach("past") else { return }
+        let opened = await a.hostWork
+        #expect(opened.busy == 1)
+        #expect(opened.progress > held.progress)
+        f.open("cleanup")
+        await worker.value
+        #expect(await a.hostWork.progress == opened.progress)
+        await a.endHostWork(work)
+    }
+
+    @Test("C4b: late cleanup, early open and owner release are identity scoped")
+    func hostParkReleaseIsIdentityScoped() async throws {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let one = await a.beginHostWork(category: hostCategory)
+        let two = await a.beginHostWork(category: hostCategory)
+        await a.release(owner: 3)
+        #expect(await a.parkHostWork(one, owner: 3, while: { true }) == nil)
+        #expect(await a.parkHostWork(one, owner: 1, while: { false }) == nil)
+        #expect(await a.hostWork.busy == 2)
+        let old = try #require(await a.parkHostWork(one, owner: 1, while: { !f.isOpen("old") }))
+        try #require(await a.parkHostWork(two, owner: 2, while: { true }) != nil)
+        f.open("old")
+        let newer = try #require(await a.parkHostWork(one, owner: 1, while: { true }))
+        #expect(await !a.releaseHostWorkPark(old))
+        #expect(await a.hostWork.busy == 0)
+        await a.release(owner: 2)
+        #expect(await a.hostWork.busy == 1)
+        #expect(await a.releaseHostWorkPark(newer))
+        #expect(await a.hostWork.busy == 2)
+        await a.endHostWork(one)
+        await a.endHostWork(two)
+    }
+
+    @Test("C5: completed work advances progress across two idle reads")
+    func hostWorkProgressDetectsAnIdleRoundTrip() async {
+        let a = SettleActor(fixture: Fixture())
+        let before = await a.hostWork
+        let work = await a.beginHostWork(category: hostCategory)
+        let launched = await a.hostWork
+        #expect(work.accepted())
+        let accepted = await a.hostWork
+        #expect(work.replied())
+        let replied = await a.hostWork
+        await a.endHostWork(work)
+        let after = await a.hostWork
+        #expect(before.isAtRest && after.isAtRest)
+        #expect(after.progress > before.progress)
+        #expect(launched.progress > before.progress && accepted.progress > launched.progress)
+        #expect(replied.progress > accepted.progress && after.progress > replied.progress)
+        #expect(await a.hostWork.progress == after.progress)
+    }
+
+    @Test("C5b: cancellation and end each win once in their delivery order", arguments: [false, true])
+    func hostSettleCancellationHasOneWinner(cancelFirst: Bool) async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let work = await a.beginHostWork(category: hostCategory)
+        let early = Task {
+            await f.wait("start")
+            return await a.settle(hostAtRest)
+        }
+        early.cancel()
+        f.open("start")
+        #expect(await answer(of: early) == .some(nil))
+        let waiter = Task { await a.settle(hostAtRest) }
+        defer { waiter.cancel() }
+        guard await f.reach("registered #1") else { return }
+        if cancelFirst {
+            waiter.cancel()
+            await a.withdrawLastWaiter()
+            #expect(await a.settleWaiters() == 0)
+            #expect(await a.hostWork.outstanding == 1)
+        }
+        await a.endHostWork(work)
+        if !cancelFirst { waiter.cancel() }
+        #expect(await answer(of: waiter) == .some(cancelFirst ? nil : "idle"))
+        #expect(await a.settleWaiters() == 0)
+    }
 }

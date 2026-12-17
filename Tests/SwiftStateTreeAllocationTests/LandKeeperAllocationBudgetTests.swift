@@ -254,3 +254,42 @@ extension LandKeeperAllocationBudgetTests {
         #expect(link.delivery.top == ObjectIdentifier(link))
     }
 }
+
+extension LandKeeperAllocationBudgetTests {
+    @Test("Host work registration, transfer, observation and parks allocate nothing on first use or reuse")
+    func hostWorkAllocations() throws {
+        try #require(allocation_counter_is_available() == 1)
+        let registry = HostWorkRegistry()
+        let a = HostWorkCategory(), b = HostWorkCategory()
+        var control: AllocationCounterBox?
+        for index in 0...Self.countedTurns {
+            try Self.measureHostWork(registry, a, b, index: index, control: &control)
+        }
+        try Self.measureHostWork(registry, a, b, index: -1, control: &control)
+        #expect(control != nil)
+    }
+
+    @inline(never)
+    private static func measureHostWork(
+        _ registry: HostWorkRegistry, _ a: HostWorkCategory, _ b: HostWorkCategory,
+        index: Int, control: inout AllocationCounterBox?
+    ) throws {
+        let armed = allocation_counter_arm()
+        let first = registry.begin(a)
+        let second = registry.begin(b)
+        let accepted = first.accepted()
+        let park = registry.park(second, owner: 1, while: { true })
+        let held = registry.observe()
+        let released = park.map { registry.release($0) }
+        let replied = first.replied()
+        let busy = registry.observe()
+        let ended = registry.end(first) && registry.end(second)
+        if index == -1 { control = AllocationCounterBox() }
+        let count = allocation_counter_disarm()
+        try #require(armed == 0)
+        #expect(count == (index == -1 ? 1 : 0), "host work sample \(index)")
+        #expect(accepted && released == true && replied && ended)
+        #expect(held.outstanding == 2 && held.isAtRest)
+        #expect(busy[a].busy == 1 && busy[b].busy == 1)
+    }
+}

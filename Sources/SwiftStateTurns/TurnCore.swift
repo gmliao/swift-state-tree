@@ -364,6 +364,8 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var nextQuiescenceWaiter: UInt64 = 0
+    let hostWorkRegistry = HostWorkRegistry()
+
     /// `waitForSettle` callers, by id (#1154): each answers when its check has an answer.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
