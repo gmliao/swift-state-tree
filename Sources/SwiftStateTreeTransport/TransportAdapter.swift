@@ -127,7 +127,8 @@ package enum SessionPerPlayerPolicy: Sendable, Equatable {
 }
 
 /// Adapts Transport events to LandKeeper calls.
-package actor TransportAdapter: TransportDelegate {
+package actor TransportAdapter: TransportDelegate, DomainMember {
+    package nonisolated let domain: TurnDomain
 
     private let keeper: any AdapterKeeperPort
 
@@ -173,12 +174,6 @@ package actor TransportAdapter: TransportDelegate {
     /// `json` otherwise (`json` and `opcodeJsonArray` frames carry JSON payloads).
     public nonisolated var payloadEncodingForRecord: RecordPayloadEncoding {
         codec.encoding == .messagepack ? .messagepack : .json
-    }
-
-    /// The keeper's serial executor: the keeper can then call `runSyncPhaseInTurn` synchronously
-    /// inside its own turn (`assumeIsolated`).
-    public nonisolated var unownedExecutor: UnownedSerialExecutor {
-        keeper.unownedExecutor
     }
 
     /// Whether `keeper` is this adapter's keeper (identity).
@@ -1175,6 +1170,7 @@ package actor TransportAdapter: TransportDelegate {
         // A replay runs in a headless reevaluation keeper; no adapter serves one (#612).
         precondition(keeper.isLive, "TransportAdapter binds only a live LandKeeper")
         self.keeper = keeper
+        self.domain = keeper.domain
         self.syncEngine = SyncEngine(for: State.self)
         self.stateType = State.self
         // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
@@ -1191,6 +1187,7 @@ package actor TransportAdapter: TransportDelegate {
             // 1c-2c, plan B9, §R5.2): the bound the intake uses for parked inputs.
             mailCreditLimit: LandTurnCoreLimits.queueLimit
         )
+        core.bind(to: domain)
         self.mailbox = core.mailbox
         self.transport = transport
         // A capability, read once: a custom transport's getter is user code, which the sync
@@ -2362,6 +2359,10 @@ package actor TransportAdapter: TransportDelegate {
     /// return drops the mark after a core entry has taken the mailbox (`leaveForJoinAnswer`),
     /// so both a removal and a snapshot can see the mark before the return.
     private var ownEntryLeaves: Set<EntryOfPlayer> = []
+    #if DEBUG
+    /// One-shot placement of a pending removal after the leave hop, before its explicit receive.
+    var beforeOwnLeaveReceiveForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+    #endif
 
     /// How deep the keeper's in-step port calls are nested on this adapter (#1069): above zero,
     /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
@@ -3650,13 +3651,21 @@ package actor TransportAdapter: TransportDelegate {
         ownEntryLeaves.insert(own)
         let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation)
         // The keeper's step posted the notice before this return (or posted none: a failed
-        // leave, or a notice lost to a full mailbox). A core entry takes the mailbox first, so
-        // all notices already delivered see the mark. Only this return removes it.
-        _ = query(.takeMailbox)
-        ownEntryLeaves.remove(own)
-        if membershipCoordinator.admittedTicket(for: plan.sessionID) == .entry(generation),
-            joiningSessions[plan.sessionID]?.inTurn.failed == true {
-            joiningSessions[plan.sessionID]?.inTurn.ownLeaveReturned = true
+        // leave, or a notice lost to a full mailbox). Keep the mark through
+        // the retirement flush even if the receive delivered into a backlog.
+        #if DEBUG
+        let beforeReceive = beforeOwnLeaveReceiveForTesting
+        beforeOwnLeaveReceiveForTesting = nil
+        beforeReceive?(self)
+        #endif
+        _ = receiveAndQuery(.takeMailbox, in: domain)
+        // Hand protection to the failed session in the same segment that drops the mark.
+        afterDelivery { [sessionID = plan.sessionID] adapter in
+            adapter.ownEntryLeaves.remove(own)
+            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
+                adapter.joiningSessions[sessionID]?.inTurn.failed == true {
+                adapter.joiningSessions[sessionID]?.inTurn.ownLeaveReturned = true
+            }
         }
         guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)
@@ -4680,14 +4689,13 @@ package actor TransportAdapter: TransportDelegate {
     @discardableResult
     func coreSend(_ entry: String, _ input: AdapterMachine.Input) -> Bool {
         guard !refusesNestedCoreEntry(entry, .send) else { return false }
-        send(input)
-        return true
+        return checkedSend(input, in: domain)
     }
 
     /// A lag query on the adapter's core, or nil when `refusesNestedCoreEntry` refused it.
     func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
         guard !refusesNestedCoreEntry(entry, .query) else { return nil }
-        return self.query(query)
+        return checkedQuery(query, in: domain)
     }
 
     /// A read of the adapter's machine, or nil when `refusesNestedCoreEntry` refused it.

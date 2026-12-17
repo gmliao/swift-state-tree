@@ -17,9 +17,9 @@ private final class RecoveryTrace: Sendable {
         observer.withLock { callback in
             callback = { [weak adapter = fixture.adapter, weak live = fixture.keeper.liveTurns] overflow in
                 guard let adapter, let live else { return "fixture gone" }
-                if overflow {
-                    return live.assumeIsolated { $0.core.isStepping } ? "keeper overflow" : "overflow"
-                }
+                let writing = live.assumeIsolated { $0.core.isStepping }
+                if overflow { return writing ? "keeper overflow" : "overflow" }
+                if writing { return "recovered during keeper write" }
                 return adapter.assumeIsolated { adapter in
                     if adapter.core.isStepping { return "recovered during adapter write" }
                     if adapter.sessionsRemovedByHost != 0 { return "recovered after retirement" }
@@ -62,13 +62,13 @@ private extension TransportAdapter {
         }
     }
 
-    /// The selected mail has left the mailbox but hasn't stepped yet. Fill behind
+    /// The watermark selected the mail but it has not stepped yet. Fill behind
     /// it and refuse a notice, so that this exact mail must publish recovery first.
     func overflowOnNextTake() {
-        core.onMailTaken = { [weak self] _, _, _ in
+        core.hooks.onMailboxCheckForTesting = { [weak self] in
             guard let self else { return }
             self.assumeIsolated { adapter in
-                adapter.core.onMailTaken = nil
+                adapter.core.hooks.onMailboxCheckForTesting = nil
                 adapter.fillNoticeMailbox()
                 adapter.entryNoticeSink.post(.removed(PlayerID("lost"), Epoch(rawValue: 1)))
             }

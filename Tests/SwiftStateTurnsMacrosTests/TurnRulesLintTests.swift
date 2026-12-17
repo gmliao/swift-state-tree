@@ -68,7 +68,7 @@
 //                    are compared as spelled, by last component. No allow marker covers it.
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
-//   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
+//   unchecked-state  every stored var in a listed class carries `@exclusivity(unchecked)` under
 //                    exactly `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` (#621), unless it is
 //                    the first member of an `#if DEBUG` clause (debug builds keep the checks).
 //   table-key        one key type per `GenerationTable` (#1198): under Sources/ and Examples/,
@@ -120,7 +120,7 @@ enum TurnRulesLint {
         Listed(path: "Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift", count: 1, reason: "a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)"),
         Listed(path: "Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift", count: 1, reason: "a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift", count: 5, reason: "the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)"),
-        Listed(path: "Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift", count: 2, reason: "an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A) or, with no port, in the turn (#1090)"),
+        Listed(path: "Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift", count: 3, reason: "one reverse admission during an adapter step (#1625 S2), and twice an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A) or, with no port, in the turn (#1090)"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift", count: 3, reason: "a tick handler (#1089 r1, MF-1), a sync plan (#1095) or the hash of a map key in the table writes of the commit (#1101, #1105) call the facade during the step, which refuses it and ends the land"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterSyncLagTests.swift", count: 1, reason: "a log handler run by the sync commit calls the facade, which refuses it after the commit (#1105)"),
         Listed(path: "Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift", count: 1, reason: "a log handler run by the sync commit (the joining-event drop line, the error line of the lifecycle log) calls the facade, which refuses it after the commit (#1105)"),
@@ -149,12 +149,24 @@ enum TurnRulesLint {
         Listed(path: "Tests/SwiftStateTreeTransportTests/AdapterRecoveryTests.swift", count: 3, reason: "the recovery reporter samples the adapter and keeper cores synchronously on the shared executor the tests verify (#1625 P9)"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperDomainTests.swift", count: 1, reason: "the keeper's domain members, its core and a forwarder share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)"),
         Listed(path: "Tests/SwiftStateTurnsTests/DomainMemberTests.swift", count: 3, reason: "the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)"),
+        Listed(path: "Tests/SwiftStateTurnsTests/NestedEntryTests.swift", count: 1, reason: "the nested entry tests synchronously enter a sibling on the same domain executor from a held step (#1625)"),
+        Listed(path: "Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift", count: 1, reason: "a sibling on the same domain injects a current-incarnation completion after detach and before cancellation (#1625 A3)"),
         Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor"),
         Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
 
-    /// The file whose stored vars the unchecked-state rule reads.
-    static let turnCorePath = "Sources/SwiftStateTurns/TurnCore.swift"
+    /// Both readers use the same class-to-file list. An unreadable or malformed list fails closed.
+    static let uncheckedClasses: [String: String] = {
+        let url = turnRulesRoot.appendingPathComponent("scripts/turns-unchecked-state.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        var paths: [String: String] = [:]
+        for row in text.split(whereSeparator: \.isNewline) {
+            let fields = row.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard fields.count == 2, paths[fields[0]] == nil else { return [:] }
+            paths[fields[0]] = fields[1]
+        }
+        return paths
+    }()
 
     /// The rules an allow marker may name.
     static let markerRules: Set<String> = ["plain-data", "let-core", "machine-file", "isolated"]
@@ -213,6 +225,7 @@ enum TurnRulesLint {
     struct Facts: Sendable {
         var markers: [Int: Marker] = [:]
         var assumeIsolatedLines: [Int] = []
+        var rawCrossings: [Int] = []
         var taskLines: [Int] = []
         var unsafeLines: [Int] = []
         /// `nonisolated(unsafe)` and `@unchecked Sendable` inside a flow worker's body (flow-act).
@@ -225,8 +238,8 @@ enum TurnRulesLint {
         var takesTurn = false
         var types: [TypeFact] = []
         var candidates: [Candidate] = []
-        /// One entry per class named TurnCore: its findings and its count of stored vars.
-        var turnCores: [(findings: [Located], stored: Int)] = []
+        /// One entry per listed class declaration: its findings and its count of stored vars.
+        var checkedClasses: [(name: String, findings: [Located], stored: Int)] = []
         /// The first line of unexpected nodes, or line 1 when only `hasError` knows of the recovery, or nil.
         var parseErrorLine: Int?
         /// The `GenerationTable`s the file's bindings build: each one's key type and its
@@ -363,6 +376,13 @@ enum TurnRulesLint {
                 }
             }
 
+            // A synchronous boundary must use the checked package wrapper.
+            // This checks direct calls in the closure, not indirect helper bodies.
+            if path.hasPrefix("Sources/") {
+                for line in facts.rawCrossings {
+                    out.append("\(path):\(line): [raw-crossing] use the checked turn entry inside assumeIsolated")
+                }
+            }
             // isolated: unmarked calls per file, against the list.
             let calls = facts.assumeIsolatedLines.filter { !facts.allows($0, "isolated") }.count
             if calls > 0 { isolatedCounts[path] = calls }
@@ -460,15 +480,23 @@ enum TurnRulesLint {
             }
         }
 
-        // unchecked-state, over TurnCore.swift.
-        if let core = files[turnCorePath] {
-            let runs = core.turnCores
-            if runs.reduce(0, { $0 + $1.stored }) == 0 {
-                out.append("\(turnCorePath): [unchecked-state] no stored var of TurnCore found: the rule matches nothing")
+        if uncheckedClasses.isEmpty {
+            out.append("scripts/turns-unchecked-state.txt: [unchecked-state] missing, empty or malformed class list")
+        }
+        for (name, path) in uncheckedClasses {
+            guard let file = files[path] else {
+                out.append("\(path): [unchecked-state] not found: the rule checks \(name)'s stored vars there")
+                continue
             }
-            for run in runs { for item in run.findings { out.append("\(turnCorePath):\(item.line): \(item.message)") } }
-        } else {
-            out.append("\(turnCorePath): [unchecked-state] not found: the rule checks TurnCore's stored vars there")
+            let runs = file.checkedClasses.filter { $0.name == name }
+            if runs.isEmpty {
+                out.append("\(path): [unchecked-state] \(name) not found")
+            } else if runs.allSatisfy({ $0.stored == 0 }) {
+                out.append("\(path): [unchecked-state] no stored var of \(name) found: the rule matches nothing")
+            }
+            for run in runs {
+                for item in run.findings { out.append("\(path):\(item.line): \(item.message)") }
+            }
         }
         return out.sorted()
     }
@@ -484,7 +512,9 @@ enum TurnRulesLint {
 
     static let uncheckedOutside = "[unchecked-state] @exclusivity(unchecked) outside #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED: debug builds and that flag keep the checks"
     static let uncheckedInline = "[unchecked-state] @exclusivity(unchecked) on a line of its own only, under #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED: inline it is unchecked in debug builds too"
-    static let uncheckedMissing = "[unchecked-state] a stored var of TurnCore without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
+    static func uncheckedMissing(_ name: String) -> String {
+        "[unchecked-state] a stored var of \(name) without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
+    }
 }
 
 private final class FactsVisitor: SyntaxVisitor {
@@ -555,8 +585,51 @@ private final class FactsVisitor: SyntaxVisitor {
         expression.as(DeclReferenceExprSyntax.self)?.baseName.text == "Task"
     }
 
+    private func unwrapped(_ expression: ExprSyntax) -> ExprSyntax {
+        var result = expression
+        while let tuple = result.as(TupleExprSyntax.self), tuple.elements.count == 1,
+              let item = tuple.elements.first, item.label == nil, item.trailingComma == nil {
+            result = item.expression
+        }
+        return result
+    }
+
+    /// Match the receiver against the isolated parameter, not every method
+    /// with the same spelling called by the boundary.
+    private func crossesBoundary(_ node: FunctionCallExprSyntax) -> Bool {
+        guard let member = unwrapped(node.calledExpression).as(MemberAccessExprSyntax.self),
+              ["query", "send", "submit"].contains(member.declName.baseName.text),
+              let base = member.base,
+              let receiver = unwrapped(base).as(DeclReferenceExprSyntax.self)?.baseName.text else { return false }
+        var parent = node.parent
+        while let current = parent {
+            parent = current.parent
+            guard let closure = current.as(ClosureExprSyntax.self) else { continue }
+            let name: String
+            switch closure.signature?.parameterClause {
+            case .simpleInput(let names):
+                name = names.first?.name.text ?? "_"
+            case .parameterClause(let clause):
+                guard let first = clause.parameters.first else { continue }
+                name = (first.secondName ?? first.firstName).text
+            case nil:
+                name = "$0"
+            }
+            guard name == receiver else { continue }
+            // A trailing closure is a direct child. A parenthesized argument
+            // sits under its labeled expression and the argument list.
+            let owner = current.parent?.is(LabeledExprSyntax.self) == true
+                ? current.parent?.parent?.parent : current.parent
+            guard let call = owner?.as(FunctionCallExprSyntax.self),
+                  let method = unwrapped(call.calledExpression).as(MemberAccessExprSyntax.self) else { return false }
+            return method.declName.baseName.text == "assumeIsolated"
+        }
+        return false
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         if isTask(node.calledExpression) { facts.taskLines.append(line(node.calledExpression)) }
+        if crossesBoundary(node) { facts.rawCrossings.append(line(node)) }
         return .visitChildren
     }
 
@@ -855,7 +928,7 @@ private final class FactsVisitor: SyntaxVisitor {
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
         record(node.name.text, .other, node.inheritanceClause, at: node.name)
-        if node.name.text == "TurnCore" { checkTurnCore(node) }
+        if TurnRulesLint.uncheckedClasses[node.name.text] != nil { checkUncheckedState(node) }
         return .visitChildren
     }
 
@@ -996,7 +1069,7 @@ private final class FactsVisitor: SyntaxVisitor {
         return false
     }
 
-    private func checkTurnCore(_ node: ClassDeclSyntax) {
+    private func checkUncheckedState(_ node: ClassDeclSyntax) {
         var findings: [TurnRulesLint.Located] = []
         var stored = 0
 
@@ -1027,11 +1100,11 @@ private final class FactsVisitor: SyntaxVisitor {
             for binding in variable.bindings where isStored(binding) {
                 stored += 1
                 if !guarded && !inline && !isDebugOnly(variable) {
-                    findings.append(.init(line: line(variable.bindingSpecifier), message: TurnRulesLint.uncheckedMissing))
+                    findings.append(.init(line: line(variable.bindingSpecifier), message: TurnRulesLint.uncheckedMissing(node.name.text)))
                 }
             }
         }
-        facts.turnCores.append((findings, stored))
+        facts.checkedClasses.append((node.name.text, findings, stored))
     }
 
     /// Whether `variable` is the first member of an `#if DEBUG` clause: it exists in debug builds
@@ -1140,6 +1213,32 @@ func scriptRows(_ name: String, in script: String) -> (rows: [TurnRulesLint.List
 
 @Suite("Turn rules (lint on SwiftSyntax)")
 struct TurnRulesLintTests {
+    @Test("S1 direct sibling entries must use checked wrappers even in listed boundaries")
+    func rawCrossing() {
+        let path = "Sources/Probe.swift"
+        let boundary = TurnRulesLint.Listed(path: path, count: 1, reason: "test peer")
+        let cases: [(String, Bool)] = [
+            ("{ sibling in sibling.query(value) }", true),
+            ("{ sibling in (sibling.query)(value) }", true),
+            ("{ sibling in (((sibling).submit))(value) }", true),
+            ("{ ($0.send)(value) }", true),
+            ("({ (peer: isolated Peer) in (peer.send)(value) })", true),
+            ("{ sibling in logger.send(value) }", false),
+            ("{ sibling in sibling.logger.send(value) }", false),
+            ("{ sibling in sibling.checkedQuery(value, in: domain) }", false),
+            ("{ $0.receiveAndQuery(value, in: domain) }", false),
+            ("{ $0.coreSend(label, value) }", false),
+        ]
+        for (body, blocked) in cases {
+            let source = "peer.assumeIsolated \(body)"
+            let messages = TurnRulesLint.report([path: TurnRulesLint.facts(in: source)],
+                                               allowMarkers: [], isolatedBoundaries: [boundary])
+            #expect(!messages.contains { $0.contains("[isolated]") }, "boundary not counted: \(source)")
+            let rejected = messages.contains { $0.contains("[raw-crossing]") }
+            #expect(rejected == blocked, "\(source): \(messages)")
+        }
+    }
+
     @Test("The repository: no finding under Sources, Tests, Examples and Benchmarks")
     func repository() async throws {
         // The trees scripts/lint-turns.sh and check-turns-generic-machines.py read too.
@@ -1147,7 +1246,7 @@ struct TurnRulesLintTests {
         // A path change that finds nothing would pass vacuously; these must be read.
         #expect(files.count > 300, "found \(files.count) Swift files under \(turnRulesRoot.path)")
         // The adopter probe's machines pin the Benchmarks/ scope.
-        for needed in [TurnRulesLint.turnCorePath, "Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift"] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
+        for needed in Array(TurnRulesLint.uncheckedClasses.values) + ["Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift"] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
             try #require(files.contains(needed), "\(needed) not found under \(turnRulesRoot.path)")
         }
         let report = TurnRulesLint.report(try await factsOf(files, under: turnRulesRoot))

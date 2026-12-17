@@ -2841,3 +2841,116 @@ private final class ProbeMailPoster: @unchecked Sendable {
     }
     func post(_ mail: ProbeMail) { _ = actor?.post(mail) }
 }
+
+// #1625. The worker is held outside the actor. A completion is injected on
+// the real current incarnation in the synchronous gap before deferred cancel.
+private actor DeliveryFlowHost: TurnActor, DomainMember {
+    let core: TurnCore<FlowProbeMachine>
+    nonisolated let domain: TurnDomain
+    nonisolated let mailbox: TurnMailbox<ProbeMail>?
+    nonisolated let events: Fixture
+
+    init(domain: TurnDomain, events: Fixture, flow: FlowDefinition<FlowProbeMachine>) {
+        self.domain = domain
+        self.events = events
+        let board = ProbeBoard()
+        board.takesFailureMail = true
+        board.onEvent { events.openCounted($0) }
+        let behavior = ProbeBehavior(definitions: [flow], board: board, fixture: events)
+        let core = TurnCore(machine: FlowProbeMachine(rules: .all, mutations: []), behavior: behavior,
+                            queueLimit: 8, maxReleasesPerBatch: 8, clock: TestClock(fixture: events))
+        core.bind(to: domain)
+        core.hooks.onResumeForTesting = { _ in events.record("resume flow") }
+        self.core = core
+        mailbox = core.mailbox
+    }
+
+    @concurrent nonisolated func perform(_ effect: FlowProbeMachine.Effect) async -> FlowProbeMachine.Input? {
+        events.open("worker")
+        await events.wait("return")
+        return nil
+    }
+
+    func flush(_ outputs: consuming [Int]) {}
+
+    func inject(nested: Bool, nilInput: Bool) {
+        guard let (id, seam) = core.read({ $0.flows.inFlight.first }), let task = core.workers[id] else {
+            Issue.record("expected an open flow request and worker")
+            return
+        }
+        let foreign = core.stats.foreignCompletions
+        send(.end)
+        #expect(core.workers[id] == nil)
+        #expect(task.isCancelled == !nested)
+        #expect(core.rt.open[id] == nil)
+        #expect(core.rt.flowRetiring.contains(id))
+        #expect(events.count(of: "detached") == 1)
+        let input: FlowProbeMachine.Input? = nilInput ? nil : .result(seam, .success(7))
+        complete(id, input, incarnation: core.incarnation)
+        #expect(core.stats.foreignCompletions == foreign)
+        #expect(events.count(of: "late") == (nilInput ? 0 : 1))
+        #expect(events.count(of: "result") == 0)
+        #expect(events.count(of: "late nil") == (nilInput ? 1 : 0))
+        #expect(core.rt.flowRetiring.isEmpty)
+        let model = core.read { $0 }
+        #expect(model.flows.retiring.isEmpty)
+        #expect(model.flows.lateUnmatched == 0)
+        #expect(model.committed.isEmpty)
+        if nested {
+            #expect(events.trace.isEmpty)
+            afterDelivery { _ in #expect(task.isCancelled) }
+        }
+    }
+
+    var failure: String? { core.read { $0.flows.landFailure } }
+}
+
+@Suite("Nested flow completion and final check (#1625)")
+struct NestedFlowDeliveryTests {
+    @Test("A3 closed requests retire their input or nil before cancellation", arguments: [false, true], [false, true])
+    func closedCompletion(nested: Bool, nilInput: Bool) async throws {
+        let d = TurnDomain(), f = Fixture()
+        let a = NestedSibling(d, f)
+        let b = DeliveryFlowHost(domain: d, events: f, flow: joinFlow(gate: false))
+        let call = Task { try await b.sendAndWait(.begin(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        defer { f.open("return") }
+        try #require(await f.reach("worker"))
+        if nested {
+            await a.outer {
+                b.assumeIsolated { $0.inject(nested: true, nilInput: nilInput) }
+            }
+        } else {
+            await b.inject(nested: false, nilInput: nilInput)
+        }
+        #expect(outcome(await boundedResult(call)) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(f.trace == (nested ? ["A", "resume flow"] : ["resume flow"]))
+    }
+
+    @Test("P3 a failed outer final check still publishes the sibling's output and reply", arguments: [false, true])
+    func outerRefusal(_ fail: Bool) async throws {
+        let d = TurnDomain(), f = Fixture()
+        let b = NestedSibling(d, f)
+        let commit: FlowLink<FlowProbeMachine> = .validate("commit", supersedes: nil, acquires: nil, decision: FlowDecision(
+            validate: { _, value in .accept(value) },
+            apply: { _, value, _ in StepHooks.duringStep?(); return value }))
+        let a = DeliveryFlowHost(domain: d, events: f, flow: definition([intake(), commit], commitLink: 1))
+        await b.send(.control([.start(0), .start(1), .hold(gate: "held")]))
+        defer { f.open("finish") }
+        let call = Task { try await b.sendAndWait(.tokened("live", WithdrawToken()), cancellation: .ignoresCancel) }
+        try #require(await f.reach("park #1"))
+        let result = await boundedResult {
+            try await StepHooks.$duringStep.withValue({
+                b.enter { $0.send(.control([.note("B"), .end(1)])) }
+                if fail { _ = a.post(.fail("outer")) }
+                #expect(f.trace.isEmpty)
+            }) {
+                try await a.sendAndWait(.begin(definition: 0, value: 7), cancellation: .ignoresCancel)
+            }
+        }
+        #expect(((try? result.get()) == 7) == !fail)
+        #expect(await a.failure == (fail ? "outer" : nil))
+        #expect(outcome(await boundedResult(call)) == "success 7")
+        #expect(f.trace == ["resume flow", "B", "resume B"])
+        #expect(await d.deferredWork.count == 0)
+    }
+}

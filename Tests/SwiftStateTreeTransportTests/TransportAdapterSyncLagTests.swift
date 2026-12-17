@@ -957,6 +957,40 @@ struct TransportAdapterSyncLagTests {
         #expect(await f.adapter.syncLagDroppedAcks == 1, "the superseded session's ack")
     }
 
+    @Test("L a lag close excludes its session before the close task returns")
+    func closeExcludesPeer() async throws {
+        let f = try await makeFixture(keeperTransport: true)
+        let second = SessionID("sess-lag-2"), secondClient = ClientID("cli-lag-2")
+        await f.adapter.onConnect(sessionID: second, clientID: secondClient)
+        try await simulateRouterJoin(
+            adapter: f.adapter, keeper: f.keeper, sessionID: second, clientID: secondClient, playerID: PlayerID("player-lag-2")
+        )
+        let latest = try #require(try await f.stateFrames().last).seq
+        await f.ack(latest)
+        await f.ack(latest, from: second)
+        // A frame the first session never acks: it goes silent past the ack timeout, while the
+        // second keeps acking.
+        try await f.bump()
+        let unacked = try #require(try await f.stateFrames().last).seq
+        await f.ack(unacked, from: second)
+        f.clock.advance(10.5)
+        await f.ack(unacked, from: second)
+        let close = TestGate()
+        defer { close.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.syncLagClose) { await close.arrive() })
+        try await f.bump()
+        try #require(await close.waitForArrivals(1))
+        #expect(await f.adapter.joinEndStateForTesting(f.sessionID).ended)
+        #expect(await !f.adapter.joinEndStateForTesting(second).ended)
+        #expect(await f.transport.recipients == [second])
+        let updates = try await f.stateFrames()
+        #expect(updates.count == 1)
+        let update = try #require(updates.first)
+        #expect(update.seq > unacked)
+        close.open()
+        await f.keeper.forceShutdown()
+    }
+
     /// #1105: a log handler is user code. One that calls the keeper's facade while the lag close
     /// it reports is logged must run after the sync commit, so the commit is whole: the phase's
     /// frames go out to the other session, then the refusal fails the land.

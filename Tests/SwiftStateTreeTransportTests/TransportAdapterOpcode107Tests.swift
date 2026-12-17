@@ -27,6 +27,7 @@ struct Opcode107MessageEvent: ServerEventPayload {
 actor Opcode107RecordingTransport: Transport {
     var delegate: TransportDelegate?
     private var sentMessages: [Data] = []
+    private(set) var recipients: [SessionID] = []
 
     func setDelegate(_ delegate: TransportDelegate?) {
         self.delegate = delegate
@@ -36,6 +37,7 @@ actor Opcode107RecordingTransport: Transport {
     func stop() async throws { }
 
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {
+        if case .session(let session) = target { recipients.append(session) }
         sentMessages.append(message)
     }
 
@@ -44,6 +46,7 @@ actor Opcode107RecordingTransport: Transport {
     }
 
     func clearMessages() async {
+        recipients.removeAll()
         sentMessages.removeAll()
     }
 

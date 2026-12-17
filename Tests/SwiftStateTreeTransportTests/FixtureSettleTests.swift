@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+@testable import SwiftStateTurns
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -92,6 +93,83 @@ struct FixtureSettleTests {
         #expect(AdapterMachine.isLiveAtRest(.flipTimer(1)), "a flip timeout waits on the clock, as the lag timer does")
         #expect(!AdapterMachine.isLiveAtRest(.action(1)), "an action in flight (#1632) is work a settle waits for")
     }
+
+    #if DEBUG
+    @Test("G a staged output and its callback recheck the gate at delivery", arguments: [false, true])
+    func stagedGate(_ close: Bool) async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        let domain = land.keeper.domain, gate = TestGate()
+        defer { gate.open() }
+        await land.adapter.waitForOutboundIdleForTesting()
+        let before = await land.transport.sends
+        let dropped = await land.adapter.framesDroppedLandFailed
+        await domain.holdNextDequeueForTesting { await gate.arrive() }
+        await domain.enqueueForSettle {}
+        try #require(await gate.waitForArrivals(1))
+        await land.adapter.runInCoreSegmentForTesting { adapter in
+            adapter.enqueueOutbound(Data([1]), to: UntypedPayloadLand.session)
+            adapter.afterDelivery { $0.enqueueOutbound(Data([2]), to: UntypedPayloadLand.session) }
+        }
+        #expect(await domain.deferredWork.count == 2)
+        if close { land.adapter.closeOutputs(for: notedFailure) }
+        gate.open()
+        await domain.waitForDelivery()
+        await land.adapter.waitForOutboundIdleForTesting()
+        #expect(await land.transport.sends == before + (close ? 0 : 2))
+        #expect(await land.adapter.framesDroppedLandFailed == dropped + (close ? 2 : 0))
+        await land.keeper.forceShutdown()
+    }
+
+    @Test("M2 a batch arriving after the wait and draining after markers forces a quiet pass")
+    func drainAcrossSample() async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(),
+                                                   transport: UntypedPayloadTransport())
+        let domain = harness.keeper.domain
+        let gate = TestGate(), log = EventLog()
+        defer { gate.open() }
+        var settle = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        settle.afterDeliveryWait = {
+            await domain.holdNextDequeueForTesting { await gate.arrive() }
+            await domain.enqueueHeldBatch { log.append("delivery") }
+            #expect(await gate.waitForArrivals(1))
+        }
+        settle.afterMarkers = {
+            #expect(log.events.isEmpty)
+            // This batch appends no successor. Only completion can advance it.
+            let queued = await domain.deferredWork
+            #expect(queued.count == 1)
+            gate.open()
+            await domain.waitForDelivery()
+            #expect(await domain.deferredWork.generation == queued.generation &+ 1)
+        }
+        let result = await settle.settle()
+        #expect(result == .settled(passes: 2))
+        #expect(log.events == ["delivery"])
+    }
+
+    @Test("A dequeued domain batch stays in flight until delivery and downstream work")
+    func domainDeliveryInFlight() async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(),
+                                                   transport: UntypedPayloadTransport())
+        let cores = FixtureCores(keeper: harness.keeper, adapter: harness.adapter)
+        let domain = harness.keeper.domain
+        let gate = TestGate()
+        defer { gate.open() }
+        let log = EventLog()
+        await domain.holdNextDequeueForTesting { await gate.arrive() }
+        await domain.enqueueForSettle { log.append("downstream") }
+        try #require(await gate.waitForArrivals(1))
+        #expect(await cores.inFlight.deferredBatches == 1)
+        let stalled = await FixtureSettle(cores).settle(within: .milliseconds(300))
+        #expect(stalled == .hung(notIdle: ["deferred batches"]))
+        #expect(log.events.isEmpty)
+        gate.open()
+        let quiet = await FixtureSettle(cores).settle()
+        #expect(quiet.isSettled)
+        #expect(log.events == ["downstream"])
+        #expect(await cores.inFlight.isIdle)
+    }
+    #endif
 
     @Test("a fixture at rest after a join settles")
     func aFixtureAtRestSettles() async throws {
@@ -258,3 +336,17 @@ struct FixtureSettleTests {
         #expect(after.isSettled, "\(after)")
     }
 }
+
+#if DEBUG
+private extension TurnDomain {
+    func enqueueHeldBatch(_ action: @escaping @Sendable () -> Void) {
+        delivery.append(action)
+        delivery.drain(on: self)
+    }
+
+    func enqueueForSettle(_ action: @escaping @Sendable () -> Void) {
+        delivery.append { self.delivery.append(action) }
+        delivery.drain(on: self)
+    }
+}
+#endif

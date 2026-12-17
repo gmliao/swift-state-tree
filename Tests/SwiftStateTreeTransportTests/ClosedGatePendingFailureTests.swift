@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTurns
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -652,3 +653,47 @@ struct ClosedGatePendingFailureTests {
         #expect(await land.transport.sends == sentBefore, "no frame of the failing pass goes out")
     }
 }
+
+#if DEBUG
+private extension LiveLandTurns {
+    func observeReverseTake(_ log: EventLog) {
+        core.hooks.onMailboxCheckForTesting = { log.append("before admission") }
+    }
+}
+
+private extension TransportAdapter {
+    func reverseTicket(_ owner: LandKeeper<UntypedPayloadState>, live: LiveLandTurns, note: String, log: EventLog) {
+        let attachment = keeperAttachment
+        flowBehavior.setNestedEntryProbe {
+            owner.assumeIsolated { keeper in // lint-allow: turns-isolated: a real adapter write calls the keeper's admission synchronously (#1625 S2)
+                if note == "before" { _ = live.post(.landFailure(notedFailure)) }
+                let admitted = keeper.syncTurnTicket(attachment: attachment) != nil
+                log.append(admitted ? "accepted" : "refused")
+                if note == "after" {
+                    _ = live.post(.landFailure(notedFailure))
+                    let again = keeper.syncTurnTicket(attachment: attachment)
+                    log.append(again == nil ? "refused" : "accepted")
+                }
+            }
+        }
+        defer { flowBehavior.setNestedEntryProbe(nil) }
+        send(.nestedEntryProbe(emits: false))
+    }
+}
+
+extension ClosedGatePendingFailureTests {
+    @Test("S2 reverse admission explicitly receives failure before the keeper gate",
+          arguments: ["before", "none", "after"])
+    func reverseAdmission(_ note: String) async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        let live = try #require(land.keeper.liveTurns)
+        let log = EventLog()
+        await live.observeReverseTake(log)
+        await land.adapter.reverseTicket(land.keeper, live: live, note: note, log: log)
+        let accepted = note == "before" ? [] : ["accepted"]
+        let refusal = note == "none" ? [] : ["before admission", "refused"]
+        #expect(log.events == accepted + refusal)
+        await land.keeper.forceShutdown()
+    }
+}
+#endif
