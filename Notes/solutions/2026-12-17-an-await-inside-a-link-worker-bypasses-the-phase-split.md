@@ -35,8 +35,8 @@ Rule 6 (`Notes/design/handler-principles.md`) splits a flow into phases: what a 
 ## Fix
 
 `LinkWorkerAwaitLintTests` (SwiftSyntax) finds every link worker in `Sources/` and every await inside it, including `for await`, `async let` and awaits in nested closures. Each await must be one of two kinds:
-- **Sanctioned**, keyed by callee and permanent. This is a framework port or resolver whose result comes back as the worker's result: the keeper join's and leave's resolvers, the drain's handler resolvers, and the teardown's ports. #1616 later describes each of these as a request. A test hold point (`holds.at`: no state, no effect, a no-op outside tests) is sanctioned too.
-- **Interim**, frozen per site by (file, link label, callee), with its issue and the B3-1c PR that removes it. These are the adapter's `interimAct`, `mapSession`, `unregisterSession` and `keeperLeave` calls, which #546 B3-1c PRs 2–5 empty.
+- **Sanctioned**, keyed by (path, callee) and permanent, so the same local spelling in another flow isn't sanctioned. This is a framework port or resolver whose result comes back as the worker's result: the keeper join's and leave's resolvers, the drain's handler resolvers, and the teardown's ports. #1616 later describes each of these as a request.
+- **Interim**, frozen per site by (file, link label, callee), with its issue and the B3-1c PR that removes it. These are the adapter's `interimAct`, `mapSession`, `unregisterSession`, `keeperLeave` and `holds.at` calls, which #546 B3-1c PRs 2–5 empty.
 
 The interim list uses `==` semantics, as `ActFreezeLint` does: a new await fails, and so does a stale entry. A worker passed by name outside the engine fails too, because the lint can't read its awaits.
 
