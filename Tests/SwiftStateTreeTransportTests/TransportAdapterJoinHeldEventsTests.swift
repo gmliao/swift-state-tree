@@ -219,8 +219,6 @@ private struct Fixture {
     }
 }
 
-/// OnJoin sends `.session` "a" and `.player` "b" to the joiner; the player "many" also gets
-/// "c", whose payload is over 8 KiB.
 /// The deferred sync phases a row has run the next sync for (`syncAfterADeferral`).
 private final class DeferralCursor: @unchecked Sendable {
     private let lock = NSLock()
@@ -231,6 +229,8 @@ private final class DeferralCursor: @unchecked Sendable {
     }
 }
 
+/// OnJoin sends `.session` "a" and `.player` "b" to the joiner; the player "many" also gets
+/// "c", whose payload is over 8 KiB.
 private func heldEventsOnJoin(_ state: inout HeldEventsTestState, _ ctx: LandContext) {
     state.joins += 1
     ctx.emitEvent(HeldEventsTestEvent(note: "note-a"), to: .session(ctx.sessionID))
