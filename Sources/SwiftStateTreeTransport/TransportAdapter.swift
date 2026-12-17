@@ -313,6 +313,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         return dropsNextWriterElementForTesting
     }
 
+    /// Tests only (#1625 PR C): nested entries into the adapter's core whose step emitted an
+    /// output. None does today (a census over the Transport, NIO, SwiftStateTree and Testing
+    /// tests: zero); `note()` stops a debug build at the first, unless a test seam sanctioned it.
+    package nonisolated let nestedOutputCountForTesting = NestedOutputCount()
+
     /// What `adapterTraceForTesting` sees (#1625 PR C rows).
     package enum AdapterTraceEvent {
         /// An output the adapter's `flush` delivers, before it runs (the M10 delivery row).
@@ -1202,6 +1207,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             mailCreditLimit: LandTurnCoreLimits.queueLimit
         )
         core.bind(to: domain)
+        #if DEBUG
+        let nestedOutputs = nestedOutputCountForTesting
+        core.hooks.onNestedOutputForTesting = { nestedOutputs.note() }
+        #endif
         self.mailbox = core.mailbox
         self.transport = transport
         // A capability, read once: a custom transport's getter is user code, which the sync

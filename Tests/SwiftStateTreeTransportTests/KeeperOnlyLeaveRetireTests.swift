@@ -15,7 +15,7 @@ import SwiftStateTurns
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-private enum HostRemovalActionGates {
+enum HostRemovalActionGates {
     private static let keys = KeyedGates(firstKey: 80_000) { TestGate() }
     static func freshKey() -> Int { keys.freshKey() }
     static func gate(_ key: Int) -> TestGate { keys.gate(key) }

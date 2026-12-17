@@ -1,6 +1,7 @@
 import Foundation
 import SwiftStateTree
 import SwiftStateTurns
+import Synchronization
 
 /// `TransportAdapter` on the turn core (#546 B1; plan
 /// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3): a `TurnActor` on the keeper's
@@ -125,3 +126,40 @@ extension TransportAdapter: TurnActor {
         _ = try? await sendAndWait(.awaitIdle, cancellation: .cancelsCall)
     }
 }
+
+#if DEBUG
+/// The adapter's nested-output count (`TransportAdapter.nestedOutputCountForTesting`, #1625 PR C).
+///
+/// The rule: a nested entry into the adapter's core (a keeper step's port call) emits no output.
+/// Its outputs would be delivered only after the keeper's borrow, behind the domain's backlog,
+/// so a post-check command emitted there runs late (B3-1c Q7). An apply that must act after its
+/// check emits a `FlowOwed` command or returns its result to the caller (o1) instead.
+package final class NestedOutputCount: Sendable {
+    private let state = Mutex<(count: Int, sanctioned: Int, sanctioning: Bool)>((0, 0, false))
+
+    package init() {}
+
+    /// Nested entries that emitted an output, unsanctioned.
+    package var count: Int { state.withLock { $0.count } }
+    /// The same, under a test seam's sanction (`sanction(_:)`).
+    package var sanctioned: Int { state.withLock { $0.sanctioned } }
+
+    func note() {
+        let unsanctioned: Bool = state.withLock {
+            if $0.sanctioning { $0.sanctioned += 1; return false }
+            $0.count += 1
+            return true
+        }
+        if unsanctioned {
+            assertionFailure("#1625 PR C: a nested entry into the adapter's core emitted an output; it is delivered only after the keeper's borrow, late under backlog (B3-1c Q7). Emit a FlowOwed command or return the result (o1) instead.")
+        }
+    }
+
+    /// Runs `body` with nested outputs sanctioned: a test seam that builds one on purpose.
+    func sanction(_ body: () -> Void) {
+        state.withLock { $0.sanctioning = true }
+        defer { state.withLock { $0.sanctioning = false } }
+        body()
+    }
+}
+#endif

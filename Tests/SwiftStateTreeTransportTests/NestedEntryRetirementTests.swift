@@ -166,6 +166,45 @@ struct NestedEntryRetirementTests {
         #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
         #expect(await other.closes == [SessionClose.Code.removedByHost])
         #expect(f.keeper.failure == nil, "the land failed: \(String(describing: f.keeper.failure))")
+        // The detector saw the constructed output, under its seam's sanction, and nothing else.
+        #expect(f.adapter.nestedOutputCountForTesting.sanctioned == 1)
+        #expect(f.adapter.nestedOutputCountForTesting.count == 0)
+    }
+
+    /// The standing check (#1625 PR C, Review on K4): no nested entry into the adapter's core
+    /// emits an output, over a representative set of keeper-step port calls: joins (in-step
+    /// admission and the flip commit), a takeover's kick, a host removal and its retire, a
+    /// disconnect and an action. A debug build stops at the first one (`NestedOutputCount`);
+    /// this row names the rule where it is run.
+    @Test("No nested entry into the adapter's core emits an output (join, kick, removal, disconnect, action)")
+    func noNestedEntryEmitsAnOutput() async throws {
+        let f = try await HostRemovalFixture(recording: true)
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        let other = try await f.join("p2", session: "s2", client: "c2")
+        // An action answered on s2.
+        let key = HostRemovalActionGates.freshKey()
+        let resolver = HostRemovalActionGates.gate(key)
+        defer { resolver.open() }
+        let before = await f.adapter.actionResponsesFinishedForTesting()
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: HostRemovalPendingAction.self),
+                                      payload: AnyCodable(HostRemovalPendingAction(key: key)))
+        await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "A", action: envelope)), from: SessionID("s2"))
+        try #require(await withinHangBound { await resolver.waitForArrivals(1) })
+        resolver.open()
+        try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(before + 1) })
+        // A takeover of p1: the keeper's kick.
+        try await f.keeperJoin("p1", client: "c9", session: "s9")
+        // A host removal of p2, and its retire.
+        try await f.keeperLeave("p2", client: "c2", session: "s2")
+        await f.takeNotices()
+        #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
+        // A disconnect.
+        _ = try await f.join("p3", session: "s3", client: "c3")
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s3")) })
+        await f.takeNotices()
+        #expect(f.keeper.failure == nil, "the land failed: \(String(describing: f.keeper.failure))")
+        #expect(f.adapter.nestedOutputCountForTesting.count == 0)
+        #expect(f.adapter.nestedOutputCountForTesting.sanctioned == 0)
     }
 }
 #endif
