@@ -1026,7 +1026,8 @@ extension FlowHost {
         _ start: FlowSignalStart<Self, Origin, Call, Signal>, instance: FlowInstanceID, _ signal: Signal,
         _ frame: inout Frame, _ turn: inout Turn<Self>
     ) -> FlowEntryResult {
-        if !halted(resume: false) { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
+        // A failed or ended core reads no definition (D48): the entry below returns at once.
+        if !halted(resume: false), !turn.core.rt.ended { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
         return flowSignal([instance], signal, definition: start.start.index, &frame, &turn)
     }
 
@@ -1036,7 +1037,8 @@ extension FlowHost {
         _ start: FlowSignalStart<Self, Origin, Call, Signal>, group: String, _ signal: Signal,
         _ frame: inout Frame, _ turn: inout Turn<Self>
     ) -> FlowEntryResult {
-        if !halted(resume: false) { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
+        // A failed or ended core reads no definition (D48): the entry below returns at once.
+        if !halted(resume: false), !turn.core.rt.ended { checkStart(start.start.index, start.start.name, start.start.owner, turn.behavior) }
         return flowSignal(definition: start.start.index, group: group, signal, &frame, &turn)
     }
 }

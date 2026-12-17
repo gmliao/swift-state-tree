@@ -843,8 +843,9 @@ package struct FlowEntryResult: Sendable {
     /// nil from the other entries.
     package var begun: FlowInstanceID?
     /// #1637 PR 1b: the instances a signal reached, in instance order: queued, or run (its
-    /// seams and the step's bound passed). Not an instance the bound, a seam or a refusal ended
-    /// instead; empty from the other entries. A step that settles keeps what it queued (the
+    /// seams and the step's bound passed, its round not refused). Not an instance the bound, a
+    /// seam or a refused round ended instead, nor one the entry refused; empty from the other
+    /// entries. A step that settles keeps what it queued (the
     /// land's end drops it, counted).
     package var signalled: [FlowInstanceID] = []
     package init(handoffs: [FlowHandoff] = [], begun: FlowInstanceID? = nil, signalled: [FlowInstanceID] = []) {
@@ -1053,6 +1054,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let refusalAfterEnqueue = FlowMutations(rawValue: 1 << 55)
     /// #1637 PR 1b M9: a run after the answering run of a sequence gets a token.
     package static let tokenAfterAnswer = FlowMutations(rawValue: 1 << 56)
+    /// #1637 PR 1b M10: a later run of a sequence reads the supersede seam (an instance that
+    /// claimed earlier in the step supersedes itself).
+    package static let sequenceReadsSupersede = FlowMutations(rawValue: 1 << 57)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1550,8 +1554,10 @@ package struct FlowSeamPassage: Sendable, Hashable {
         /// A gate's wait that timed out, in its hook's step or at the resume that found it. The
         /// checks are handed the timeout at both, so a timeout nothing overrides is `.failure`.
         case waitExpired
-        /// #1637 PR 1b: a signal run now at a step link.
+        /// #1637 PR 1b: a signal run now at a step link, or a later queued signal of a step's sequence.
         case signal
+        /// #1637 PR 1b: a step's own wake after the queued signals of its sequence ran.
+        case ownWakeAfterSignals
     }
 
     /// What the seam checks answered. A failure carries no error: the witness holds no value.
@@ -1943,9 +1949,9 @@ extension FlowHost {
     /// #1637 PR 1b: a signal to every live instance of `definition` in `group`, in instance
     /// order, in one step. The definition is named by its index, never its name: two definitions
     /// that group by the same string don't share a namespace.
-    @discardableResult
     /// An empty group reaches nobody and counts nothing. An index outside the host's
     /// definitions is refused and counted.
+    @discardableResult
     package mutating func flowSignal(definition: Int, group: String, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
         // Fail-stop and an ended core first: they read no definition (D48).
@@ -2030,8 +2036,9 @@ extension FlowHost {
                 exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
                 continue
             }
-            signalled.append(id)
-            if runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn) == .opened {
+            let outcome = runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn)
+            if outcome != .refused { signalled.append(id) }
+            if outcome == .opened {
                 advance(&record, id, wake: .first, &frame, &staging, &turn)
             }
         }
@@ -2855,7 +2862,7 @@ extension FlowHost {
         }
         // The own wake's body runs with an empty queue (a signal is never the own wake).
         assert(record.signals.isEmpty, "#1637 flow engine: a step's own wake ran with \(record.signals.count) signal(s) queued")
-        if ran > 0, !nextRunPasses(&record, id, .signal, &staging, &turn) { return false }
+        if ran > 0, !nextRunPasses(&record, id, .ownWakeAfterSignals, charges: true, &staging, &turn) { return false }
         return runStepRound(&record, id, woke, body, &frame, &staging, &turn) == .opened
     }
 
@@ -2864,7 +2871,9 @@ extension FlowHost {
                                    _ body: FlowStepBody<Self>, _ ran: inout Int, _ frame: inout Frame,
                                    _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> FlowRoundOutcome {
         while !record.signals.isEmpty {
-            if ran > 0, !nextRunPasses(&record, id, .signal, &staging, &turn) { return .refused }
+            // Every queued run passes its seams: the first one too, since a run on the link
+            // before (an `.open` that carried the queue) may have moved them in this segment.
+            if !nextRunPasses(&record, id, .signal, charges: ran > 0, &staging, &turn) { return .refused }
             let signal = record.signals.removeFirst()
             ran += 1
             let outcome = runStepRound(&record, id, .signal(signal), body, &frame, &staging, &turn)
@@ -2873,15 +2882,42 @@ extension FlowHost {
         return .continues
     }
 
-    /// A later run of a sequence: charged against the step's `maxRuns`, and its seams (a moved
-    /// generation, the drain, a supersede, the caller's cancel) read again, since the previous
-    /// run's model writes may have moved them. False: the instance ended here.
+    /// A run of a sequence after the step's entry: the seams an earlier run in this segment can
+    /// move read again (a moved generation and the drain, which the model it wrote holds; the
+    /// caller's cancel, set from another thread), and, with `charges`, one more run against the
+    /// step's `maxRuns` (the sequence's first run is charged by the loop). No supersede: only
+    /// another instance's claim moves it, at that instance's commit, never within this step's
+    /// sequence (and a claim this instance staged earlier in the step isn't on the table yet).
+    /// False: the instance ended here.
     mutating func nextRunPasses(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ entry: FlowSeamPassage.Entry,
-                                _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
-        if let kind = seamExit(record, id, entry, failure: nil, &turn) {
+                                charges: Bool, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
+        let kind: FlowExitKind?
+        if let stale = staleGeneration(record, turn.behavior) {
+            kind = .framework(stale)
+        } else if !record.passesDrainSeams, flowIsDraining(turn.behavior) {
+            kind = .drain
+        } else if mutant(.sequenceReadsSupersede), let scope = record.scope, flows.latest[scope] != id {
+            kind = .superseded
+        } else if callerCancelled(record, &turn) {
+            kind = .cancelled
+        } else {
+            kind = nil
+        }
+        #if DEBUG
+        let verdict: FlowSeamPassage.Verdict = switch kind {
+        case nil: .pass
+        case .drain: .drain
+        case .superseded: .superseded
+        case .cancelled: .cancelled
+        case .failure, .done, .framework: .failure
+        }
+        flows.noteSeam(FlowSeamPassage(instance: id, link: record.link, entry: entry, verdict: verdict))
+        #endif
+        if let kind {
             exit(record, id, kind, &staging, &turn)
             return false
         }
+        guard charges else { return true }
         guard case .step(_, let maxRuns, _, _, _, _) = Self.flowDefinitions(turn.behavior)[record.definition].links[record.link] else { return true }
         record.runs += 1
         if let maxRuns, record.runs > maxRuns {
