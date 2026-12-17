@@ -244,6 +244,7 @@ enum KeeperInput: Sendable {
     /// the call's flag. It only wakes a join parked on its player's leave, which the flag then
     /// voids; every other pre-insert step reads the flag itself. A `.control` input.
     case joinCallerCancelled
+    case listEntries
     /// Drafts submitted by the adapter when it clears a session's sync stream.
     case syncStreamDraft([SyncStreamDraft], outsideTurn: Bool)
 
@@ -358,7 +359,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .loopsDue, .loopTickEnded, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .listEntries,
         .syncStreamDraft,
         .initialize,
         .shutdown, .drainStart,
@@ -414,7 +415,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, attachTransport, detachTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, listEntries, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, attachTransport, detachTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -437,6 +438,7 @@ extension KeeperInput {
         case .awaitActionJobs: .awaitActionJobs
         case .endCoreForTesting: .endCoreForTesting
         case .joinCallerCancelled: .joinCallerCancelled
+        case .listEntries: .listEntries
         case .syncStreamDraft: .syncStreamDraft
         case .flowStep: .flowStep
         case .actionResolved: .actionResolved
@@ -722,6 +724,7 @@ enum KeeperMail: Sendable {
     /// standing void credit, at most one outstanding. Its consumer re-arms the credit and queues
     /// `.joinCallerCancelled`, whose scan ends each flagged join's instance (§R6.9).
     case joinVoided
+    case relistEntries
     /// The first failure of a kind reported to a started keeper (§R6.10), posted through that
     /// kind's credit, which a full mailbox can't refuse. Taken as its kind: a claimed submit as
     /// `.landFailureSubmitted` (queued behind `.land`), a claimed note as `.landFailure` (noted,
@@ -758,7 +761,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .attachTransport, .detachTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .listEntries, .awaitInitialized, .drainStart, .initialize, .attachTransport, .detachTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -830,7 +833,7 @@ extension KeeperModel {
             inputDrainStep(behavior, store, &turn, endsTickWork: false)
         case .startLand:
             _ = turn.start(.land)
-            // The keeper's three credits, void, note and submit (§R5.3, §R6.1): reserved here,
+            // The keeper's four credits, void, relist, note and submit (§R5.3, §R6.1): reserved here,
             // not at init, so a keeper that never starts holds none.
             behavior.flowReads?.credits.arm()
             if let failure = failureSubmittedBeforeStart {
@@ -1013,6 +1016,10 @@ extension KeeperModel {
             } else if parkPlainWait(caller, on: .initialized, behavior, store, &turn) {
                 store.testHooks.initializationArrivals += 1
             }
+        case .listEntries:
+            // A failure take can run midway through an insert. Only this input reads the
+            // complete player map and its generation watermark together.
+            behavior.entryNotices.post(.listed(players.mapValues { $0.generation }, mark: entryGenerations.lastIssued))
         case .joinCallerCancelled:
             // D39: the engine ends each flagged join's instance through its own seam exit.
             let flagged = flows.records.sorted { $0.key.raw < $1.key.raw }.compactMap(\.value.caller).filter { flowCallerFlag($0, behavior) }
@@ -1292,6 +1299,9 @@ extension KeeperModel {
                 landFailureCheckStarted = true
                 turn.run(.landFailureCheck(failure))
             }
+        case .relistEntries:
+            turn.behavior.flowReads?.credits.relistTaken()
+            _ = turn.queue(.listEntries, behind: .land)
         case .joinVoided:
             // Re-arm and clear first (§R5.3), then the scan's input (§R6.9). A void credit
             // exists only after `.startLand`, so `.land` was started; after its end the queue
@@ -1317,6 +1327,9 @@ extension KeeperModel {
                 reads.credits.holdsForTesting.claimTaken?(kind, .inStepTake)
                 if kind == .note { reads.notedFailure.note(failure) }
                 _ = turn.queue(.landFailure(failure), behind: .land)
+            case .relistEntries:
+                reads.credits.relistTaken()
+                _ = turn.queue(.listEntries, behind: .land)
             case .joinVoided:
                 reads.credits.voidTaken(by: .inStepTake)
                 _ = turn.queue(.joinCallerCancelled, behind: .land)

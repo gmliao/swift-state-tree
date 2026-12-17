@@ -355,13 +355,10 @@ private struct RecoveryHandler: LogHandler {
     }
 }
 
-@Suite("#1069: a lost removal notice retires nothing (Known limit)", .timeLimit(.minutes(2)))
+@Suite("#1622: relist after a lost removal notice", .timeLimit(.minutes(2)))
 struct KeeperOnlyLeaveLostNoticeTests {
-    /// Review S2: a removal notice refused by a full mailbox is never re-derived, so its session
-    /// stays bound (#1069's bug, for that session). This pins today's outcome; the relist
-    /// follow-up flips it.
-    @Test("A removal notice refused by a full mailbox: the binding survives, no 4018, and the sink recovers once")
-    func lostRemovalNoticeRetiresNothing() async throws {
+    @Test("T1: recovery retires the lost removal exactly once with 4018")
+    func lostRemovalNoticeIsRetiredAfterTheRelist() async throws {
         let recoveries = RecoveryCount()
         let logger = Logger(label: "notice") { _ in RecoveryHandler(count: recoveries) }
         let f = try await HostRemovalFixture(logger: logger)
@@ -377,9 +374,39 @@ struct KeeperOnlyLeaveLostNoticeTests {
         await f.takeNotices()
         #expect(sink.phase == .live, "the sink didn't recover")
         #expect(recoveries.arrivalCount == 1)
-        #expect(await f.isJoined("s1"), "a lost notice retired the session: the Known limit moved, update the row and the docs")
-        #expect(await f.adapter.sessionsRemovedByHost == 0)
-        #expect(await connection.closes.isEmpty)
+        try await expectRetired(f, connection)
+    }
+
+    @Test("T2: the relist leaves a player in the snapshot and its frames alone")
+    func listedPlayerStaysBound() async throws {
+        let f = try await HostRemovalFixture()
+        let old = try await f.join("p1", session: "s1", client: "c1")
+        let live = try await f.join("p2", session: "s2", client: "c2")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        // OnLeave broadcasts the new leave count before the lost notice is released.
+        try await settle(f)
+        let frames = await live.sent
+        let refused = await f.keeper.fillThenRelease(f.adapter, hold)
+        try #require(refused.phase == .overflowed)
+        await f.takeNotices()
+        try await expectRetired(f, old)
+        #expect(await f.isJoined("s2"))
+        #expect(await live.closes.isEmpty)
+        #expect(await live.sent == frames)
+    }
+
+    private func settle(_ f: HostRemovalFixture) async throws {
+        let cores = FixtureCores(keeper: f.keeper, adapter: f.adapter, webSocket: f.transport)
+        let result = await FixtureSettle(cores).settle()
+        try #require(result.isSettled, "fixture failed to settle: \(result)")
+    }
+
+    private func expectRetired(_ f: HostRemovalFixture, _ connection: HostRemovalConnection) async throws {
+        try await settle(f)
+        #expect(await !f.isJoined("s1"))
+        #expect(await f.adapter.sessionsRemovedByHost == 1)
+        #expect(await connection.closes == [SessionClose.Code.removedByHost])
     }
 }
 
