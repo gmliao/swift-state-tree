@@ -1,0 +1,38 @@
+# commit 7d3cf8020adb740cc4d2a066e8330b75758eb2b9 · source census (git grep / git show), no toolchain
+$ every continuation site and Task-value await in the host files Review named (TurnActor, LiveLandTurns, TransportAdapter*), with its enclosing declaration
+Sources/SwiftStateTurns/TurnActor.swift:64  return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<M.Re  <- 58:     @inlinable public func sendAndWait(_ input: M.Input, cancellation: CallerCancellation) async throws ->
+Sources/SwiftStateTurns/TurnActor.swift:95  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<M.Reply, an  <- 58:     @inlinable public func sendAndWait(_ input: M.Input, cancellation: CallerCancellation) async throws ->
+Sources/SwiftStateTurns/TurnActor.swift:1021  await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in  <- 1010:     public func waitForQuiescence(_ kinds: TurnWork = .followUps, of key: M.Key? = nil, atMost: Int = 0)
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:350  await task.value  <- 347:     func waitForTeardownTasksForTesting() async {
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:482  await task.value  <- 402:     @concurrent nonisolated func perform(_ effect: KeeperEffect) async -> KeeperInput? {
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:551  resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel()   <- 528:             Task { () -> Result<LandContext, any Error> in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1842  await withCheckedContinuation { detachedClosesIdleWaiters.append($0) }  <- 1840:     func waitForDetachedClosesIdle() async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1871  await task.value  <- 1869:     package func waitForDetachedClosesForTesting() async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2219  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any E  <- 2210:     public func awaitJoined(sessionID: SessionID) async throws {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2366  await withCheckedContinuation { deferredRetiresIdleWaiters.append($0) }  <- 2364:     func waitForDeferredRetiresRun() async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3043  return try await completion.value  <- 2959:     func admitJoin(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3248  return try await withCheckedThrowingContinuation { continuation in  <- 3226:         let completion = Task { () async throws -> JoinResult? in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3728  await withCheckedContinuation { answerWorkAtRestWaiters.append($0) }  <- 3726:     func waitForJoinAnswerWorkAtRest() async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3734  await withCheckedContinuation { joinAnswerOwedIdleWaiters.append($0) }  <- 3732:     func waitForJoinAnswerOwedIdleForTesting() async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7021  await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in  <- 7014:     func waitForActionResponsesFinishedForTesting(_ count: Int, registered: @escaping @Sendable () async
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7032  await acknowledgement?.value  <- 7030:             Task { await self.cancelActionResponsesFinishedWaiter(id) }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:298  if await completes(by: deadline, { await task.value }) { return !Task.isCancelled }  <- 295:         let task = Task { await operation() }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:300  await task.value  <- 295:         let task = Task { await operation() }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:310  await withCheckedContinuation { (result: CheckedContinuation<Bool, Never>) in  <- 309:     private static func completes(by deadline: ContinuousClock.Instant, _ operation: @escaping @Sendable 
+$ continuations created outside any actor in SwiftStateTree/Runtime that an entry resumes
+112:final class KeeperJoinIntake: @unchecked Sendable {
+117:    func fire() {
+127:    func wait() async {
+128:        await withCheckedContinuation { continuation in
+151:    package func waitForIntake() async { await intake.wait() }
+3922:    mutating func joinFlowBegin(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ call: KeeperJoinCall, caller: InputID) {
+3932:        call.intake?.fire()
+$ callers of waitForIntake() in Sources (none) and Tests
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:1
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1
+Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift
+Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
+Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift
+Tests/SwiftStateTreeTests/PrologueR2RowsTests.swift
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift
+Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift

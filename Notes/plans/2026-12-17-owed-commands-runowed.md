@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.2 (Review's rulings on rev 0.1 folded in, each probed; see Rev 0.2 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.3 (Review's GO on rev 0.2, with its H5 should probed and folded in; see Rev 0.2 and Rev 0.3 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -104,10 +104,19 @@ The order class is what `binding.defersDelivery` reads at the hand-off, not `nes
   - O1's batch rerun (TA:1358).
 
   Only o1's close (0b) may rely on "before the outputs". Every other command type, in its own PR, declares the host state it touches, and that state must be disjoint from its step's outputs.
-- **What can observe host state before the hook** (Review's should 1, reworded after P3):
-  - A caller resumed in `drainProducts` waits for the actor. `sendAndWait`'s continuation is made inside the actor-isolated method (TA:58–64, P5), so its resumption runs on the actor after the entry, hook included (P3 case 1).
-  - A worker that `drainProducts` launched onto the global executor (an effect's `@concurrent` work, a gate) can run while the hook still waits. It can then observe non-isolated host state: the outbound writer's queue, lock-protected tables (P3 case 2).
-  - So each 0b command type declares whether it touches non-isolated host state, and if it does, which launched work could observe it first. o1's close is a writer enqueue, and 0b names its observer order.
+- **What can observe host state before the hook** (Review's should 1 on rev 0.1, reworded after P3; Review's should on rev 0.2, probed by P3 case 3 and P6):
+  - **Case 1: callers awaiting the host's isolated methods, from any executor, wait for the hook.** A continuation created inside an actor-isolated method resumes there, so the resumed task first finishes that method on the host's executor, after the entry and its hook, and only then returns to its caller. This holds for a caller on the domain's shared executor (P3 case 1), and equally for a caller isolated to an actor outside the domain: a router, NIO, a test task (P3 case 3). `sendAndWait`'s continuation is made inside the isolated method (TA:58–64, P5). P6 finds the same for every waiter in `TurnActor` and `TransportAdapter`:
+    - `waitForQuiescence`, `awaitJoined`;
+    - the adapter's idle and at-rest waiters;
+    - the join completion's answer continuation, in a `Task {}` that inherits the adapter's isolation.
+    
+    Waiters created outside isolation but resumed only after an isolated continuation also land after the hook: `TransportAdapter.completes(by:)`, `admitJoin`'s `completion.value`, `KeeperJoinHandle.outcome()`.
+  - **Case 2: work that resumes on its own executor while the hook waits.** It can observe non-isolated host state first (the outbound writer's queue, lock-protected tables), never actor-isolated host state:
+    - a worker that `drainProducts` launched onto the global executor: an effect's `@concurrent` work, a gate (P3 case 2);
+    - a waiter whose continuation is created OUTSIDE the host's isolation and resumed from inside an entry. P6 finds one: `KeeperJoinIntake` (`KeeperJoinHandle.waitForIntake()`). Its continuation is created in nonisolated `wait()` and resumed by `call.intake?.fire()` inside the keeper's `.join` step (KeeperMachine.swift:3932). Its awaiters are tests only, and the keeper's core owes nothing (`Owed == Never`), so no hook runs there today.
+    
+    A new host API with such a waiter belongs in this class, and its PR says so.
+  - So each 0b command type declares whether it touches non-isolated host state, and if it does, which case-2 work could observe it first. o1's close is a writer enqueue, and 0b names its observer order.
 - In every case the hand-off runs before the entry returns, so before the caller's next decision and before anything that needs the actor.
 
 **O1 (decided, Review on rev 0.1):** a deferred batch closure reruns a segment, inside the domain's drain: TA:1358, `if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }`. Steps there can commit commands outside any entry. The closure is treated as an entry for H1/H2: its rerun becomes `endEntry()` without the mailbox part, so it hands off at the closure's end, after the batch's publishes and the rerun. Its class is deferred (`draining` is true, P5): the rerun's own products go back to the FIFO, and the hook runs before they are published. R13 checks this as R7 does. The hook runs inside the drain with `top == nil` (P5), which C5's domain check must allow for.
@@ -152,7 +161,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | R7 `nestedQueryBeforeBatches` | Delivery limit 1, FIFO prefilled. A nested checked query's commands run before any batch or other job (the hook's record precedes the FIFO's next publish) |
 | R8 `checkedQueryRefusalNoHandOff` | `acceptsEntry` false: no `beginEntry`, no hook call |
 | R9 `commandEntryTraps` | DEBUG exit tests: a command that calls `send` or `query` on (a) its own core, (b) the outer core of a nested entry, (c) another member of its domain, (d) the core whose drain is running O1's hand-off (`top == nil`) |
-| R10 `orderDirect` / `orderDeferred` | C8's two classes. Direct: the hook sees the step's outputs already flushed (a recording `flush`). Deferred (nested, and a send made during a drain): the hook runs before the FIFO publishes them. Plus P3's two observers: a resumed `sendAndWait` caller's first read sees the hook's write; a launched `@concurrent` worker may read before it (the row asserts only the first) |
+| R10 `orderDirect` / `orderDeferred` | C8's two classes. Direct: the hook sees the step's outputs already flushed (a recording `flush`). Deferred (nested, and a send made during a drain): the hook runs before the FIFO publishes them. Plus P3's observers: a resumed `sendAndWait` caller's first read sees the hook's write, both from the domain's executor and from an actor outside the domain; a launched `@concurrent` worker may read before it (the row asserts only the first two) |
 | R11 `replayStagesSame` | A recorded flow core replayed: the replay actor's `runOwed` receives the same lists in the same entries, and no transport call is made |
 | R12 `preconditionAtEntry` | An entry begun with a non-empty list (forced by mutant M1) stops at `beginEntry`'s precondition. Release exit row on the cloud worker or CI |
 | R13 `deferredBatchRerunHandsOff` | O1: a deferred batch whose publish wakes a queued send that owes. The closure's hand-off carries it, after the batch's publishes. As R7 does, the hook's record precedes the FIFO's next publish, which carries the rerun's own outputs |
@@ -202,7 +211,13 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.md`](probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.md) and [output](probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.out): one release frees N instances. The owed list is in commit order (oldest caller first), and each resume is its own step. Verified at `c272b9698`, 3 runs. That the N steps share the release entry's segment is a code read (TA:1108–1135: a released queued input steps in the same `runSegment` up to `maxReleasesPerBatch`, and the rest in a continuation); R3 pins it.
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P2-entry-census.md`](probes/2026-12-17-owed-commands-runowed/P2-entry-census.md) and [output](probes/2026-12-17-owed-commands-runowed/P2-entry-census.out): the 11 entry functions and their epilogue shapes, the deferred batch rerun (TA:1358, O1), and that `flowTakeOwed` has no `Sources` caller. Verified at `7d3cf8020` (source census).
-- [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.swift`](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.swift) and [output](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.out): within one actor entry, a caller resumed from an actor-isolated `withCheckedContinuation` doesn't run before the entry ends (the 5 s bound passes, and its read sees "after hook"). A `Task.detached` worker launched in the entry reads the non-isolated marker before the stand-in hook. A standalone model of the shapes; R10 checks the core.
+- [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.swift`](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.swift) and [output](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.out) (rev 0.3 adds case 3), within one actor entry:
+  - a caller resumed from an actor-isolated `withCheckedContinuation` doesn't run before the entry ends: the 5 s bound passes, and its read sees "after hook";
+  - so does a caller isolated to a separate actor (case 3);
+  - a `Task.detached` worker launched in the entry reads the non-isolated marker before the stand-in hook.
+
+  A standalone model of the shapes; R10 checks the core.
+- [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P6-waiter-isolation-census.md`](probes/2026-12-17-owed-commands-runowed/P6-waiter-isolation-census.md) and [output](probes/2026-12-17-owed-commands-runowed/P6-waiter-isolation-census.out): every continuation site and `Task` value await in `TurnActor`, `LiveLandTurns` and `TransportAdapter*`, with its enclosing declaration, plus the keeper's join-intake signal. One waiter is created outside isolation and resumed mid-entry: `KeeperJoinIntake`, whose awaiters are tests only. Source census at `7d3cf8020`.
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P4-empty-handoff-storage.swift`](probes/2026-12-17-owed-commands-runowed/P4-empty-handoff-storage.swift) and [output](probes/2026-12-17-owed-commands-runowed/P4-empty-handoff-storage.out): over 1M hand-offs with nothing owed, the swapped-in `[]`, the taken list and a fresh `[]` share Swift's static empty storage; a non-empty take has its own (control). Storage identity, not an allocation count: R15 counts.
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P5-drain-and-entry-census.md`](probes/2026-12-17-owed-commands-runowed/P5-drain-and-entry-census.md) and [output](probes/2026-12-17-owed-commands-runowed/P5-drain-and-entry-census.out), source census at `7d3cf8020`:
   - the drain starts only with `top == nil`, and sets `draining`;
@@ -226,3 +241,10 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | Small: R1's kinds vs the 11 functions | — | H1's table maps each kind to its function |
 | Small: `refusedOwed`'s release crash | — | Named as intended in H3 |
 | Deferred: o1's observer order | — | Left to 0b, which H5 requires |
+
+## Rev 0.3 (Review's GO on rev 0.2, one should)
+
+| Should | Probe | Result |
+|---|---|---|
+| Case 1 is "callers on the domain's executor"; a caller isolated to an actor outside the domain resumes on its own executor and belongs in case 2 | P3 case 3 | Refuted, as Code-3 predicted and Review then expected. The out-of-domain caller's continuation is made inside the host's isolated method, so it resumes through the host's executor, after the hook (P3 case 3: false, and its read sees "after hook"). Case 1 now reads "callers awaiting the host's isolated methods, from any executor" |
+| The exception is a waiter whose continuation is created outside the host's isolation; census the host APIs | P6 | One found: `KeeperJoinIntake` (`waitForIntake()`), resumed inside the keeper's `.join` step; its awaiters are tests only. Named in H5's case 2, with the rule for new host APIs |

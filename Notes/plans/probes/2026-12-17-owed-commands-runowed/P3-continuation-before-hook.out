@@ -2,3 +2,5 @@
 1. resumed caller observed the marker before the hook: false
 1. the caller's read, after it resumed: after hook; its isolated read: after hook
 2. launched worker observed the marker before the hook: true (it read: before hook)
+3. out-of-domain caller observed the marker before the hook: false
+3. the out-of-domain caller's read, after it resumed: after hook
