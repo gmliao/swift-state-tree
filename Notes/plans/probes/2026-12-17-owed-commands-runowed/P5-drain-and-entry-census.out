@@ -1,0 +1,28 @@
+# commit 7d3cf8020adb740cc4d2a066e8330b75758eb2b9 · source census (git show | grep), no toolchain
+$ TurnDomain.swift: the drain guard, nested, defersDelivery, the push and pop of top
+61:    @usableFromInline var draining = false
+97:        guard top == nil, !draining, !scheduled else { return }
+98:        draining = true
+117:        draining = false
+148:    @inlinable var nested: Bool {
+149:        if let top = delivery.top { return top != ObjectIdentifier(self) }
+153:    @inlinable var defersDelivery: Bool {
+154:        delivery.top != nil || delivery.draining || delivery.scheduled || (!ownsDrain && !delivery.queue.isEmpty)
+161:        delivery.top = ObjectIdentifier(self)
+166:        delivery.top = previous
+$ TurnActor.swift: the deferred flag in drainProducts and the batch rerun
+1211:        let deferred = binding?.defersDelivery == true
+1358:                if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }
+$ TurnActor.swift: timerWoke takes the first due entry's mailbox, fireDeadline(taken:) skips its own beginEntry
+622:    @inlinable func timerWokeJob(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) async -> TurnInstant? {
+641:    @inlinable func timerWoke(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) -> TurnInstant? {
+686:                    takenFor = head.order
+705:            fireDeadline(entry, generation: generation, taken: taken && index == 0 && entry.order == takenFor)
+746:    @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: SleeperGeneration, taken: Bool) {
+748:        if !taken {
+$ TurnActor.swift: sendAndWait's continuation is made inside the actor-isolated method
+58:    @inlinable public func sendAndWait(_ input: M.Input, cancellation: CallerCancellation) async throws -> M.Reply {
+64:            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<M.Reply, any Error>) in
+$ TurnCore.swift: the exclusivity guard on stored vars
+116:    // release build with `-Xswiftc -DTURNS_EXCLUSIVITY_CHECKED`. Every stored var carries the
+119:    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

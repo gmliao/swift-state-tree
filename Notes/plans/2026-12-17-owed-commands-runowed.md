@@ -1,6 +1,6 @@
 # Owed commands: one core list, one host hook at every entry's end (#546 B3-1c step 0a)
 
-Status: open · revision 0.1 (draft for Review) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
+Status: open · revision 0.2 (Review's rulings on rev 0.1 folded in, each probed; see Rev 0.2 below) · design baseline `7d3cf8020` (#1671, #1625 PR B's head). This plan changes documentation only. Implementation starts after #1671 merges. Rebase the line references below onto that merge before the first commit. The line numbers are PR B head's: `TA` = `Sources/SwiftStateTurns/TurnActor.swift`, `TC` = `TurnCore.swift`, `FL` = `Flow.swift`, `TD` = `TurnDomain.swift`.
 
 ## Decision and scope
 
@@ -42,58 +42,80 @@ One PR for 0a: everything in it is one core facility, and the parts can't be rev
 ### C2. Storage
 - One list, `TurnCore.owed: [M.Owed]`, in commit order.
 - It is empty at every entry boundary. `beginEntry` (TA:190) checks this with an unconditional precondition, and a DEBUG build first prints the list and the entry kind.
+- `owed`, `runningOwed` and `entryOpen` are stored vars of `TurnCore` with the core's exclusivity guard (`#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` `@exclusivity(unchecked)`, TC:116–119; P5), like every other stored var there. PR B r5's lint-turns rule for unchecked state already covers `TurnCore`'s stored vars.
 - A recorded or replayed core never needs the list in its record: the list is empty at each boundary the record cuts at.
 - Deleted: `FlowTable.owed` (FL:1126) with its `PlainDataCheck` line (FL:3576), and `flowTakeOwed` (FL:1635).
 
-**O2 (for Review):** the spec said "model state". This plan puts the list on the core instead. A non-flow machine then needs no protocol field, and because the list is empty at every boundary, the choice has no effect on replay. If Review wants it in the model, the change is one stored property behind a `TurnMachine` requirement with a default.
+**O2 (decided, Review on rev 0.1):** the list lives on the core, not in the model as the spec had it. A non-flow machine needs no protocol field, and because the list is empty at every boundary, the choice has no effect on replay.
 
 ### H1/H2. One hand-off per entry
 - `TurnActor` gains `func runOwed(_ owed: [M.Owed])`. Its default implementation, for `M.Owed == Never`, is never called (C10).
 - Every entry ends through one new inlinable `endEntry()`. It runs today's epilogue (`if core.rt.dirty { runSegment() }`), then the hand-off: swap the list out, set `core.runningOwed`, call `runOwed(taken)`, clear the flag.
 - The take is swap-then-invoke, so a take from inside the hook would see `[]`; the C5 trap forbids that call anyway.
 - The hook runs once per entry, even with `[]`: a refused send, a stale completion, an empty mailbox wake. One call carries everything committed in the entry's segment, including mail stepped by `takeMailBeforeStep` and queued resumes released in the segment.
-- The 11 entry functions (P2):
-  - `query` (TA:121);
-  - `receiveAndQuery` (TA:159);
-  - `mailboxWoke` (TA:300);
-  - `finishReplay` (TA:397);
-  - `callerCancelled` (TA:417, two exits);
-  - `submit` (TA:458);
-  - `complete` (TA:539, two begins);
-  - `timerWoke` (TA:641);
-  - `fireDeadline` (TA:746, two exits);
-  - `continueBatch` (TA:872, two begins);
-  - `gateReturned` (TA:952).
+- An entry is a span from `beginEntry` to its hand-off. Entries are not functions: `timerWoke` (TA:641) begins the entry of its first due deadline, by taking the mailbox for it (TA:686), and `fireDeadline(taken: true)` (TA:705, 746–748) continues that entry without a `beginEntry` of its own (P5). The 11 functions that begin entries (P2) and the entries they make:
+
+| Function | Entries | R1 kinds |
+|---|---|---|
+| `query` (TA:121) | one, only when not in a segment (`!core.inSegment`) | query |
+| `receiveAndQuery` (TA:159) | one | receiveAndQuery |
+| `mailboxWoke` (TA:300) | one | mailbox wake (a post's, `remainder: false`), remainder wake (`remainder: true`) |
+| `finishReplay` (TA:397) | one | finishReplay |
+| `callerCancelled` (TA:417) | one | caller cancel |
+| `submit` (TA:458) | one | send, refused send (`admit` → `refuse`, TA:480–512) |
+| `complete` (TA:539) | one | completion (live or stale) |
+| `timerWoke` (TA:641) | begins the first due deadline's entry; ends it itself when no due deadline consumes the take | timer wake with no live head left after the take |
+| `fireDeadline` (TA:746) | one per due deadline (continuing the take for the first) | timer, deadline |
+| `continueBatch` (TA:872) | one | continuation |
+| `gateReturned` (TA:952) | one | gate return |
+
 - Their epilogues come in three shapes: conditional, unconditional `runSegment()` (TA:615, 801, 898, 986), and the query's `!core.inSegment` form (TA:125). All three become `endEntry()`. The query's in-segment case (a collaborator's query from a `flush`) is not an entry: its commands stay in the list for the enclosing entry's hand-off.
-- Pairing:
-  - `scripts/lint-turns.sh` gains a rule: in `TurnActor.swift`, every function that calls `beginEntry(` reaches `endEntry(` on every return. Checked as: each `beginEntry(` site has an `endEntry(` in the same function body, and no `return` follows a `beginEntry(` without one (allowlist with reasons).
-  - A DEBUG `entryOpen` flag: `beginEntry` asserts it is clear and sets it; `endEntry` clears it.
+- **Pairing is structural** (Review's should 2, adopted with a change):
+  - `beginEntry` sets `core.entryOpen`, and `endEntry` clears it. A DEBUG assert in `beginEntry` checks it was clear.
+  - Every entry function's first statement after `let core = self.core` is `defer { endEntryIfOpen() }`. This runs `endEntry()` only when `core.entryOpen` is set.
+  - A plain function-scope `defer { endEntry() }` would be wrong in two places:
+    - `beginEntry` sits inside a branch in `complete`, `fireDeadline`, `callerCancelled` and `continueBatch`;
+    - `timerWoke` opens the entry that `fireDeadline(taken: true)` closes (P5).
+  - `query` and `receiveAndQuery` use a local flag instead (`let began = !core.inSegment`), because a query can run inside its own core's segment while that core's entry is open. There, `endEntryIfOpen` would end the enclosing entry early.
+  - `timerWoke` ends an unconsumed take before calling a `fireDeadline(taken: false)` that will begin its own entry. This happens when the mail the take stepped closed the head it was taken for (TA:705's `entry.order == takenFor` is false), and the `entryOpen` assert enforces it. Its own `defer` ends a take that no due deadline consumed.
+  - Order against the existing `defer`s is kept. `callerCancelled` removes its cancel flag in a `defer` (TA:420). The new `defer` is declared after it, so it runs first, as today's `runSegment` does, before the flag goes.
+  - Return values: no entry function computes its return value from state that the moved epilogue writes:
+    - `query`/`receiveAndQuery` compute the answer before the epilogue, as today;
+    - `timerWoke`'s return (TA:707–728) reads the deadline heap after its `fireDeadline` entries have already ended, and a command can't arm a deadline (C5).
+  - `callerCancelled`'s last path (TA:449–453) gains an epilogue it lacks today: `if dirty { runSegment() }` after the resume, then the hand-off. A row covers it (R1, caller cancel).
+  - Lint: `scripts/lint-turns.sh` checks that every function in `TurnActor.swift` that calls `beginEntry(` starts with `defer { endEntryIfOpen() }`, or, for the two queries, with the `began` form.
 
 ### H3. Nested sends can't owe
 A `submit` on a core whose binding is nested (`binding.nested`) has its step's products deferred to the domain FIFO. Its commands would run before outputs that a later batch publishes, and no row can pin that order. So:
 - if the list is non-empty when such an entry ends, a DEBUG build asserts;
 - every build then drops the commands, counts them (`counters.owedRefused`), and calls `TurnActor.refusedOwed(_ dropped: [M.Owed])`.
 
-The default `refusedOwed` is a `preconditionFailure`. A host that owes overrides it, and the adapter (0b) fails its land there. All of B3-1c's nested writes are checked queries (`checkedQuery`, TA:153), which do hand off (H4).
+The default `refusedOwed` is a `preconditionFailure`, in release builds too: a host that owes and forgot to override it crashes, by design. A dropped command is a lost decision, and silence would hide it. A host that owes overrides it, and the adapter (0b) fails its land there. All of B3-1c's nested writes are checked queries (`checkedQuery`, TA:153), which do hand off (H4).
 
 ### H4. A nested entry hands off at its own end
 A nested `query`/`checkedQuery` runs its own `endEntry()`, so its commands run before the call returns to the outer core's step. An outer step that later refuses or settles can't drop them. A refused `checkedQuery` (`acceptsEntry` false, TA:132–151) is not an entry: no `beginEntry`, and no hand-off.
 
 ### H5/C8. Order
-- **Non-nested entry:** the hand-off runs after `runSegment` returns. The segment's outputs are flushed, replies published and effects launched (`drainProducts`, not deferred) before any command runs.
-- **Nested entry:** the products went to the domain FIFO (`binding.delivery.append`, TA:1353), so the hand-off runs before they are published, and outside any batch. Only o1's close (0b) may rely on "before the outputs". Every other command type, in its own PR, declares the host state it touches, and that state must be disjoint from its step's outputs.
-- In every case the hand-off runs before the entry returns. So it runs before the caller's next decision, before any actor hop, and before any resumed continuation (continuations resume in `drainProducts`, or in the deferred batch after it).
+The order class is what `binding.defersDelivery` reads at the hand-off, not `nested`. `nested` is false during a drain: the drain starts only with `top == nil` (TD:97), and `nested` reads `top` (TD:148–149). `defersDelivery` is true then (TD:153–154: `draining`) (P5).
+- **Direct** (no binding, or `defersDelivery` false): the hand-off runs after `runSegment` returns. The segment's outputs are flushed, replies resumed and effects launched (`drainProducts`, TA:1208) before any command runs.
+- **Deferred** (`defersDelivery` true): the segment's products went to the domain FIFO (TA:1353), so the hand-off runs before they are published. This covers:
+  - nested entries;
+  - entries made while the domain drains or has a drain scheduled;
+  - O1's batch rerun (TA:1358).
 
-**O1 (for Review):** a deferred batch closure reruns a segment: TA:1358, `if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }`, inside the domain's drain. Steps there (queued sends that the batch's publishes made) can commit commands outside any entry. Then the next `beginEntry` precondition fires.
+  Only o1's close (0b) may rely on "before the outputs". Every other command type, in its own PR, declares the host state it touches, and that state must be disjoint from its step's outputs.
+- **What can observe host state before the hook** (Review's should 1, reworded after P3):
+  - A caller resumed in `drainProducts` waits for the actor. `sendAndWait`'s continuation is made inside the actor-isolated method (TA:58–64, P5), so its resumption runs on the actor after the entry, hook included (P3 case 1).
+  - A worker that `drainProducts` launched onto the global executor (an effect's `@concurrent` work, a gate) can run while the hook still waits. It can then observe non-isolated host state: the outbound writer's queue, lock-protected tables (P3 case 2).
+  - So each 0b command type declares whether it touches non-isolated host state, and if it does, which launched work could observe it first. o1's close is a writer enqueue, and 0b names its observer order.
+- In every case the hand-off runs before the entry returns, so before the caller's next decision and before anything that needs the actor.
 
-Recommendation: treat that closure as an entry for H1/H2. Replace its rerun with `endEntry()` minus the mailbox part, so it hands off at the closure's end, after the batch's publishes and the rerun.
-
-That runs the hook inside a DomainDelivery drain. H1's "outside any batch" then means only "never appended to the FIFO". The alternative is a DEBUG trap plus a refusal for owes committed there (as H3). That forbids a path B3-1c may need: a membership step reached through a deferred reply. Status: assumption from the code read (P2), so row R13 pins it either way.
+**O1 (decided, Review on rev 0.1):** a deferred batch closure reruns a segment, inside the domain's drain: TA:1358, `if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }`. Steps there can commit commands outside any entry. The closure is treated as an entry for H1/H2: its rerun becomes `endEntry()` without the mailbox part, so it hands off at the closure's end, after the batch's publishes and the rerun. Its class is deferred (`draining` is true, P5): the rerun's own products go back to the FIFO, and the hook runs before they are published. R13 checks this as R7 does. The hook runs inside the drain with `top == nil` (P5), which C5's domain check must allow for.
 
 ### C5. A command decides nothing
 - The hook runs host code only.
-- A DEBUG check in `beginEntry` (`!core.runningOwed`) traps a command that enters its own core.
-- A DEBUG domain check (the binding's `top`, TD:59) traps a command that enters the active or the outer core.
+- A command enters no core of its domain. The hand-off sets a domain-level `runningOwed` (a field of `DomainDelivery`, set and cleared around `runOwed`). For a core with no binding, the core's own `runningOwed` is used. Every member's `beginEntry` and `submit` check it in DEBUG.
+- The check doesn't read `top`. During O1's hand-off `top` is nil (P5), so a `top`-based check would miss a command entering the core that drains. R9 covers its own core, an outer core, another member, and the drain case.
 - A command may enqueue writer elements. It must not await (`runOwed` is synchronous, and the type checker enforces it).
 
 ### C6. Refusal and failure
@@ -110,6 +132,7 @@ The list stages the same way on replay. The replay keeper's actor implements its
   - the release allocation test is unchanged;
   - the PR shows the specialized `endEntry` folding;
   - a KeeperStepBench clean-answer A/B (the #1675 workload) on the measurement host.
+- An owing core pays one `runOwed` call per entry, `[]` included. With nothing owed, the hand-off swaps in `[]` and passes the taken `[]`. Both use Swift's static empty-array storage, so this allocates nothing (P4, 1M entries). R15 pins it on an owing core in `SwiftStateTreeAllocationTests`. The per-entry call's time is measured by 0b's A/B, the join-churn workload of #1675, because the adapter is the first owing core.
 
 ### 0b outline (not in this PR)
 `AdapterMachine.Owed` is a plain enum of B3-1c's command types. `TransportAdapter.runOwed` switches over them. `refusedOwed` posts the land failure. The first case is o1's close, a JOIN_DENIED plus 4017 writer element, with spec v5.2 §3's conditions. Each later case ships with the B3-1c PR that needs it, with its C8 declaration.
@@ -120,7 +143,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 
 | Row | Observation |
 |---|---|
-| R1 `handOffOncePerEntry` (parameterized over the 11 entry kinds) | Exactly one `runOwed` call per entry, `[]` included: query, receiveAndQuery, send, refused send, mailbox wake, remainder wake, completion, timer, deadline, continuation, gate return, caller cancel, finishReplay |
+| R1 `handOffOncePerEntry` (parameterized over the kinds in H1's table) | Exactly one `runOwed` call per entry, `[]` included, for each kind mapped to its function in H1's table: query, receiveAndQuery, send, refused send (`.closed`/`.withdrawn`/`.queueFull`), mailbox wake, remainder wake, completion (live and stale), timer, deadline, a timer wake whose take no deadline consumes, continuation, gate return, caller cancel (each exit, the new epilogue included), finishReplay |
 | R2 `secondTakeIsEmpty` | A command that reads the list in its hook sees `[]` (the read is debug-only; the self-entry trap is R9) |
 | R3 `oneReleaseResumesInOrder` | One `flowRelease` frees N parked instances. The N resumes run in N steps (P1). Within `maxReleasesPerBatch` they all run in the release entry's segment, and that entry's one `runOwed` carries all N in commit order (oldest caller first). With the budget set to 1 and N = 3, the release entry carries one, and each continuation entry carries the next, in order |
 | R4 `settledAndFailStoppedDrop` | A step round whose final check fails, a settled step and a fail-stopped step: their owes never reach the hook |
@@ -128,12 +151,14 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | R6 `nestedSendRefused` | A nested-bound send that owes, with the delivery limit set to 1: the DEBUG trap is an exit test (cloud worker or CI); in release, the commands are dropped, `owedRefused` is counted, and `refusedOwed` is called once |
 | R7 `nestedQueryBeforeBatches` | Delivery limit 1, FIFO prefilled. A nested checked query's commands run before any batch or other job (the hook's record precedes the FIFO's next publish) |
 | R8 `checkedQueryRefusalNoHandOff` | `acceptsEntry` false: no `beginEntry`, no hook call |
-| R9 `selfEntryTraps` | A command that calls `send` or `query` on its own core: a DEBUG exit test |
-| R10 `orderNonNested` / `orderNested` | C8's two orders. Non-nested: the hook sees the step's outputs already flushed (a recording `flush`). Nested: the hook runs before the FIFO publishes them |
+| R9 `commandEntryTraps` | DEBUG exit tests: a command that calls `send` or `query` on (a) its own core, (b) the outer core of a nested entry, (c) another member of its domain, (d) the core whose drain is running O1's hand-off (`top == nil`) |
+| R10 `orderDirect` / `orderDeferred` | C8's two classes. Direct: the hook sees the step's outputs already flushed (a recording `flush`). Deferred (nested, and a send made during a drain): the hook runs before the FIFO publishes them. Plus P3's two observers: a resumed `sendAndWait` caller's first read sees the hook's write; a launched `@concurrent` worker may read before it (the row asserts only the first) |
 | R11 `replayStagesSame` | A recorded flow core replayed: the replay actor's `runOwed` receives the same lists in the same entries, and no transport call is made |
 | R12 `preconditionAtEntry` | An entry begun with a non-empty list (forced by mutant M1) stops at `beginEntry`'s precondition. Release exit row on the cloud worker or CI |
-| R13 `deferredBatchRerunHandsOff` | O1: a deferred batch whose publish wakes a queued send that owes. With the recommendation, the closure's hand-off carries it, after the publishes. With the alternative, R6's refusal applies. Pinned either way |
+| R13 `deferredBatchRerunHandsOff` | O1: a deferred batch whose publish wakes a queued send that owes. The closure's hand-off carries it, after the batch's publishes. As R7 does, the hook's record precedes the FIFO's next publish, which carries the rerun's own outputs |
 | R14 `neverCoreUnchanged` | A `Never` core: the hook is never called. `SwiftStateTreeAllocationTests` (release, Linux) is unchanged |
+| R15 `emptyHandOffAllocatesNothing` (`SwiftStateTreeAllocationTests`, release, Linux) | An owing core's entry with nothing owed: exact allocation count equal to the same entry on a `Never` core (P4) |
+| R16 `timerTakeUnconsumed` | Mail stepped by `timerWoke`'s take closes the head it was taken for: the take's entry hands off once, before the next deadline's own entry begins. With no due deadline left, `timerWoke`'s `defer` hands it off |
 | Existing | The `FlowStepLinkTests` rows that read `flows.owed` (`keep owe`, `round 2/3 owe`, `wait owe`, `owe 1`/`owe <value>`) move to the probe actor's recorded hand-offs, with the same expectations |
 
 ## Mutants (source mutants, listed in the PR body with their red rows)
@@ -149,6 +174,10 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 | M7 the take reads without clearing | R2, R12 |
 | M8 the deferred batch's rerun keeps the old form | R13 |
 | M9 the continuation's hand-off merged into the release entry | R3 (budget 1) |
+| M10 the order class read from `nested` instead of `defersDelivery` | R13, R10-deferred (drain send) |
+| M11 C5's check reads `top` instead of the domain's `runningOwed` | R9 (d) |
+| M12 `timerWoke` doesn't end an unconsumed take | R16 (the `entryOpen` assert) |
+| M13 `callerCancelled`'s new `defer` declared before the flag's | R1, caller cancel (the flag is gone at the hand-off) |
 
 ## MUST NOT
 
@@ -173,4 +202,27 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.md`](probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.md) and [output](probes/2026-12-17-owed-commands-runowed/P1-two-flow-releases.out): one release frees N instances. The owed list is in commit order (oldest caller first), and each resume is its own step. Verified at `c272b9698`, 3 runs. That the N steps share the release entry's segment is a code read (TA:1108–1135: a released queued input steps in the same `runSegment` up to `maxReleasesPerBatch`, and the rest in a continuation); R3 pins it.
 - [`Notes/plans/probes/2026-12-17-owed-commands-runowed/P2-entry-census.md`](probes/2026-12-17-owed-commands-runowed/P2-entry-census.md) and [output](probes/2026-12-17-owed-commands-runowed/P2-entry-census.out): the 11 entry functions and their epilogue shapes, the deferred batch rerun (TA:1358, O1), and that `flowTakeOwed` has no `Sources` caller. Verified at `7d3cf8020` (source census).
-- Assumption, pinned by rows rather than probed: that a delivery batch's rerun can commit owes (O1, R13).
+- [`P3-continuation-before-hook.swift`](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.swift) and [output](probes/2026-12-17-owed-commands-runowed/P3-continuation-before-hook.out): within one actor entry, a caller resumed from an actor-isolated `withCheckedContinuation` doesn't run before the entry ends (the 5 s bound passes, and its read sees "after hook"). A `Task.detached` worker launched in the entry reads the non-isolated marker before the stand-in hook. A standalone model of the shapes; R10 checks the core.
+- [`P4-empty-handoff-storage.swift`](probes/2026-12-17-owed-commands-runowed/P4-empty-handoff-storage.swift) and [output](probes/2026-12-17-owed-commands-runowed/P4-empty-handoff-storage.out): over 1M hand-offs with nothing owed, the swapped-in `[]`, the taken list and a fresh `[]` share Swift's static empty storage; a non-empty take has its own (control). Storage identity, not an allocation count: R15 counts.
+- [`P5-drain-and-entry-census.md`](probes/2026-12-17-owed-commands-runowed/P5-drain-and-entry-census.md) and [output](probes/2026-12-17-owed-commands-runowed/P5-drain-and-entry-census.out), source census at `7d3cf8020`:
+  - the drain starts only with `top == nil`, and sets `draining`;
+  - `nested` reads `top`, while `defersDelivery` includes `draining`;
+  - `drainProducts` defers on `defersDelivery`, and the batch rerun is at TA:1358;
+  - `timerWoke`'s take is consumed by `fireDeadline(taken:)`;
+  - `sendAndWait`'s continuation is made in the isolated method;
+  - `TurnCore`'s stored vars carry the exclusivity guard.
+- Assumption, pinned by R13 rather than probed by execution: that a step in the batch rerun can commit an owed command.
+
+## Rev 0.2 (Review on rev 0.1, each ruling probed)
+
+| Ruling | Probe | Result |
+|---|---|---|
+| O1 (a): the batch rerun's order is that of a nested entry | P5 | Confirmed: `draining` makes `defersDelivery` true, so the rerun's outputs go back to the FIFO. Rev 0.2 generalizes this: the order class is `defersDelivery` at the hand-off, because `nested` is false during a drain, so a send made during a drain is in the same class (M10) |
+| O1 (b): the hook runs inside a drain with `top == nil` | P5 | Confirmed. C5 uses a domain-level `runningOwed`, and R9 (d) covers the drain case |
+| O2: the list on the core, with the exclusivity guard | P5 | Confirmed: TC:116–119's guard applies to every stored var, and PR B r5's lint covers `TurnCore`'s |
+| Should 1: a continuation on another executor can run concurrently with the hook | P3 | Partly refuted. A `sendAndWait` caller's continuation resumes on the actor, after the hook. A launched worker can run concurrently and read non-isolated state first. H5 is reworded on that basis, and 0b declares per command |
+| Should 2: structural pairing with `defer` | P5 (code) | Adopted with a change. Entries aren't functions (`timerWoke` opens the entry that `fireDeadline(taken: true)` ends), and four functions begin entries inside a branch. So the `defer` reads `core.entryOpen`, the queries use a local `began`, `timerWoke` ends an unconsumed take (R16, M12), and the existing `defer` order is kept (M13) |
+| Should 3: an owing core's cost, and `[]` must not allocate | P4 | Confirmed for storage identity; R15 counts allocations. 0b's join-churn A/B measures the per-entry hook |
+| Small: R1's kinds vs the 11 functions | — | H1's table maps each kind to its function |
+| Small: `refusedOwed`'s release crash | — | Named as intended in H3 |
+| Deferred: o1's observer order | — | Left to 0b, which H5 requires |

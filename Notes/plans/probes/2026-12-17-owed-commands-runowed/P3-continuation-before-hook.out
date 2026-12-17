@@ -1,0 +1,4 @@
+# commit 7d3cf8020adb740cc4d2a066e8330b75758eb2b9 · Swift version 6.4.3 (swift-6.4.3-RELEASE), swiftc -O -parse-as-library, keeper-step-gate image
+1. resumed caller observed the marker before the hook: false
+1. the caller's read, after it resumed: after hook; its isolated read: after hook
+2. launched worker observed the marker before the hook: true (it read: before hook)
