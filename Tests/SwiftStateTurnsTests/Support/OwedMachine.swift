@@ -180,7 +180,12 @@ actor OwedMember: TurnActor, DomainMember {
 
     func flush(_ outputs: consuming [String]) {
         let batch: [String] = outputs
-        for label in batch { trace.append("flush \(label)") }
+        for label in batch {
+            trace.append("flush \(label)")
+            // R13: a published output whose flush sends to this member again: inside the
+            // deferred batch it queues, and the batch closure reruns the segment.
+            if label == "resend" { send(.script([.owe("rerun"), .note("after")])) }
+        }
     }
 
     func runOwed(_ owed: [String]) {

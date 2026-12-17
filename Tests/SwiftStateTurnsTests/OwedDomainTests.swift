@@ -17,6 +17,27 @@ struct OwedDomainTests {
         #expect(await b.trace == ["owed [\"q\"]", "flush n"], "the nested entry's outputs were published before its hand-off")
     }
 
+    /// O1: the deferred batch's rerun is an entry for the hand-off. A nested entry's output is
+    /// published by the domain's FIFO; its flush sends to the same member, which queues inside
+    /// the batch; the closure reruns the segment, and the rerun's step owes. The closure hands
+    /// that off after the batch's publishes and before the rerun's own (deferred) outputs.
+    /// Mutant M8 (the rerun keeps the old form) leaves "rerun" in the list.
+    @Test("R13: a deferred batch's rerun hands its commands off in the batch closure, before the rerun's outputs")
+    func deferredBatchRerunHandsOff() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain), b = OwedMember(domain)
+        await a.outer {
+            b.enter { member in _ = member.query([.note("resend")]) }
+        }
+        #expect(await b.fixture.reach("owed rerun"))
+        let trace = await b.trace
+        let resend = trace.firstIndex(of: "flush resend"), rerun = trace.firstIndex(of: "owed [\"rerun\"]"), after = trace.firstIndex(of: "flush after")
+        #expect(resend != nil && rerun != nil && after != nil, "\(trace)")
+        if let resend, let rerun, let after {
+            #expect(resend < rerun && rerun < after, "the rerun's hand-off is out of order: \(trace)")
+        }
+    }
+
     @Test("R9 (e): a command posts mail to another member's mailbox: no trap; it steps at that member's next entry")
     func commandPostsToAnotherMember() async {
         let domain = TurnDomain()
