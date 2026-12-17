@@ -43,7 +43,7 @@ Grouping the hot state into one struct, with one access per step and per read, w
 - A first fix used a second flag, `inRead`, cleared in `read`'s `defer`. A read nested inside another read cleared it on return, so a send from the outer body stepped unguarded. Two booleans for one borrow state invite that. A count with one rule doesn't.
 - The core can't stop adopter code it runs during its own accesses: the key type's `==` and `hash(into:)`, and the deinits of inputs and keys it drops. The docs make that a requirement on adopters (no call back into the actor from them), tested with the checked build.
 - On the Mac, the turn side's `read1` went from 237 to 142 instructions per call (direct: 135) and `emit` from 2538 to 1629.
-- `scripts/lint-turns.sh` (rule `unchecked-state`) fails when a stored var of `TurnCore` lacks the attribute under that exact condition.
+- Both readers of `unchecked-state` use [one list of classes and defining files](../../scripts/turns-unchecked-state.txt). They fail if a listed class disappears or a stored var lacks the exact guard. #1671 extended coverage from `TurnCore` to `DomainDelivery` and `DomainBinding` after profiles showed new access costs in specialized queries. The domain executor serializes their accesses. Queue mutation ends before invoking a batch, and each member has its own stack link. Add a class to the list only after checking its isolation and reentry paths.
 
 ## Prevention
 

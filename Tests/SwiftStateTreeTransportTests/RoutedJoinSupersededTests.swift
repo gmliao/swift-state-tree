@@ -12,6 +12,7 @@
 import Foundation
 import Synchronization
 import Testing
+@testable import SwiftStateTurns
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
@@ -2051,3 +2052,63 @@ private extension TransportAdapter {
         endSessionTicketsForTeardown()
     }
 }
+
+#if DEBUG
+private extension TransportAdapter {
+    // Test framework milestone: migrate this placement to the controlled scheduler.
+    func parkOwnLeave(_ notices: EntryNoticeHold, at gate: TestGate, listed: Bool) {
+        beforeOwnLeaveReceiveForTesting = { adapter in
+            let domain = adapter.domain
+            domain.preconditionIsolated()
+            let delivery = domain.delivery
+            delivery.hold = { await gate.arrive() }
+            delivery.append {}
+            delivery.drain(on: domain)
+            #expect(delivery.scheduled)
+            // No hop between posting the notice and the explicit receive.
+            if listed {
+                let parked = notices.park.takeAll()
+                guard parked.count == 1, case .removed(_, let generation) = parked[0] else {
+                    Issue.record("Expected one parked entry removal")
+                    return
+                }
+                notices.sink.post(.listed([:], mark: generation))
+            } else {
+                #expect(notices.release() == 1)
+            }
+        }
+    }
+}
+
+extension RoutedJoinSupersededAtFlipTests {
+    @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", arguments: [false, true])
+    func deferredOwnLeave(listed: Bool) async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let leaving = TestGate(), delivery = TestGate(), ended = TestGate()
+        defer { leaving.open(); delivery.open(); ended.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound))
+        let notices = adapter.holdEntryNoticesForTesting()
+        await adapter.parkOwnLeave(notices, at: delivery, listed: listed)
+        leaving.open()
+        try #require(await delivery.waitForArrivals(1))
+        #expect(await adapter.domain.deferredWork.count >= 2)
+        delivery.open()
+        await adapter.domain.waitForDelivery()
+        try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"])
+        let retired = await adapter.sessionsRemovedByHost
+        #expect(retired == 0)
+    }
+}
+#endif

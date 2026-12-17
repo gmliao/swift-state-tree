@@ -343,6 +343,7 @@ package struct MailRecordEntry<Mail: Sendable>: Sendable {
 /// A replay that doesn't match its record.
 @usableFromInline
 package enum TurnReplayDivergence: Error, Equatable, Sendable {
+    case nestedEntry
     /// Step n dispatched while an entry for an earlier place was still staged: a step took
     /// fewer times than recorded, or a check stepped less mail.
     case unconsumed(MailRecordKey)

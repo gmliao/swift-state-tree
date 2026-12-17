@@ -467,6 +467,7 @@ extension TransportAdapterActionJobTests {
             try await f.join(SessionID("replacement"), c1, as: "p1")
             #expect(await f.adapter.hasEndMarker(s1))
             await f.adapter.endAndCloseSessionForTesting(SessionID("another"), code: 4010)
+            #expect(await f.adapter.actionTablesEmpty(), "the old answer is still held outside the actor")
             #expect(await !f.adapter.hasEndMarker(s1), "the superseded session's marker was evicted")
         }
         held.open()

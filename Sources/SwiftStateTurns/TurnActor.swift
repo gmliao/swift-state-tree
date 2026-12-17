@@ -46,6 +46,13 @@ extension TurnActor where M.Mail == Never {
     @inlinable public nonisolated var mailbox: TurnMailbox<Never>? { nil }
 }
 
+/// Only the synchronous continuation of acceptsEntry may use a checked entry.
+/// An explicit receive also takes mail when nested under another member.
+@usableFromInline
+enum TurnEntry {
+    case ordinary, checked, explicitReceive
+}
+
 extension TurnActor {
     /// Submits `input`. Steps now when the core is idle; queued when a step or batch runs.
     /// Refused (closed, withdrawn, over the queue limit), it is dropped and counted.
@@ -119,11 +126,76 @@ extension TurnActor {
     /// step: a recorded core's queries replay in the same order. A read that must not count
     /// goes through `read`.
     @inlinable public func query(_ query: M.Query) -> M.Answer {
+        self.query(query, entry: .ordinary)
+    }
+
+    @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
         let core = self.core
-        if !core.inSegment { beginEntry() }
+        if !core.inSegment { beginEntry(entry) }
         let answer = core.stepAnswer(query)
         if !core.inSegment, core.rt.dirty { runSegment() }
         return answer
+    }
+
+    /// Crossing into an attached core is checked before touching its mail or ordinal.
+    /// The caller maps refusal to its own result rather than fabricating an M.Answer.
+    @inlinable package func acceptsEntry(in domain: TurnDomain, diagnoseOnly: Bool = false) -> Bool {
+        guard let binding = core.binding, binding.domain === domain else {
+            if !diagnoseOnly { assertionFailure("Unbound or foreign turn domain") }
+            return false
+        }
+        domain.preconditionIsolated()
+        guard binding.nested, TurnCore<M>.usesMailbox else { return true }
+        if core.mailReplay != nil {
+            core.onReplayDivergence?(.nestedEntry)
+            return false
+        }
+        if binding.recordingInvalid || core.onMailTaken != nil {
+            binding.recordingInvalid = true
+            core.onMailTaken = nil
+            return false
+        }
+        return true
+    }
+
+    /// A recorded mailbox cannot express a nested entry in the current format.
+    package var recordingInvalid: Bool { core.binding?.recordingInvalid == true }
+
+    @inlinable package func checkedQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+        guard acceptsEntry(in: domain) else { return nil }
+        return query(request, entry: .checked)
+    }
+
+    @inlinable package func checkedSend(_ input: M.Input, in domain: TurnDomain) -> Bool {
+        guard acceptsEntry(in: domain) else { return false }
+        submit(input, caller: nil, entry: .checked)
+        return true
+    }
+
+    /// The mailbox fence is explicit. Its effects still observe domain delivery order.
+    @inlinable package func receiveAndQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+        guard acceptsEntry(in: domain), !core.isStepping else { return nil }
+        // A same-core callback between steps shares the existing receive span.
+        // A sibling cannot open a second span on this already active segment.
+        if core.inSegment {
+            guard core.binding?.nested != true else {
+                assertionFailure("A nested explicit receive cannot enter a running segment")
+                return nil
+            }
+            return query(request)
+        }
+        beginEntry(.explicitReceive)
+        let answer = core.stepAnswer(request)
+        if core.rt.dirty { runSegment() }
+        return answer
+    }
+
+    /// Keep host cleanup behind the effects of an explicit receive, including
+    /// when an earlier drain has handed its tail to a continuation.
+    @inlinable package func afterDelivery(_ body: @escaping (isolated Self) -> Void) {
+        if let binding = core.binding, binding.defersDelivery {
+            binding.delivery.append { body(self) }
+        } else { body(self) }
     }
 
     // MARK: Entries
@@ -132,9 +204,15 @@ extension TurnActor {
     /// the mailbox first (`takeMailBeforeStep`), under a fresh mailbox budget, so the entry's own checks
     /// read the state after the mail. Every entry that calls it ends through the segment
     /// epilogue (`if core.rt.dirty { runSegment() }`), its stale returns included.
-    @inlinable func beginEntry() {
+    @inline(__always)
+    @inlinable func beginEntry(_ entry: TurnEntry = .ordinary) {
         let core = self.core
         core.cachedNow = nil
+        if let binding = core.binding {
+            // Checked crossings already validated identity and isolation in acceptsEntry.
+            if entry == .ordinary { binding.domain.preconditionIsolated() }
+            if binding.nested && entry != .explicitReceive { return }
+        }
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
             #if DEBUG
             // No span is open between entries, so none owes the mailbox's close (#1093).
@@ -396,7 +474,9 @@ extension TurnActor {
 
     /// `readControl`: what `sendAndWait(.cancelsCall)` read from `inputPolicy(for:)` before it
     /// submitted; debug builds check that the policy still says the same after the mailbox.
-    @inlinable func submit(_ input: M.Input, caller: InputID?, readControl: Bool? = nil) {
+    @inlinable func submit(
+        _ input: M.Input, caller: InputID?, readControl: Bool? = nil, entry: TurnEntry = .ordinary
+    ) {
         let core = self.core
         if core.borrows < 0 || core.inSegment {
             core.queued.push((input, caller, core.scopeEndClock))
@@ -405,7 +485,7 @@ extension TurnActor {
             core.rt.dirty = true
             return
         }
-        beginEntry()
+        beginEntry(entry)
         #if DEBUG
         if TurnCore<M>.usesMailbox, let readControl {
             let isControl: Bool
@@ -464,7 +544,15 @@ extension TurnActor {
             return
         }
         if let waiter = core.waiters.removeValue(forKey: caller) {
-            waiter.resume(throwing: error)
+            if let binding = core.binding, binding.defersDelivery {
+                binding.delivery.append {
+                    core.hooks.onResumeForTesting?(caller)
+                    waiter.resume(throwing: error)
+                }
+            } else {
+                core.hooks.onResumeForTesting?(caller)
+                waiter.resume(throwing: error)
+            }
         }
     }
 
@@ -836,6 +924,15 @@ extension TurnActor {
         let core = self.core
         if core.continuationScheduled { return }
         core.continuationScheduled = true
+        if let binding = core.binding, binding.defersDelivery {
+            binding.delivery.append { self.launchContinuation() }
+        } else { launchContinuation() }
+    }
+
+    @inlinable func launchContinuation() {
+        #if DEBUG
+        core.hooks.onContinuationLaunchForTesting?()
+        #endif
         core.counters.continuationJobs += 1
         Task { await self.ownJob(.continuation) }
     }
@@ -988,7 +1085,7 @@ extension TurnActor {
     /// Not recursive. After every step: outputs are flushed, replies published and effects
     /// launched, before the next step. Then one step at a time: an abandoned request, a queued
     /// send, a released queued input (at most `maxReleasesPerBatch` per batch).
-    @inlinable func runSegment() {
+    @inlinable func runSegment(skipReceive: Bool = false) {
         let core = self.core
         if core.inSegment { return }
         #if !DEBUG && !TURNS_UNSPECIALIZED_CHECK_OFF
@@ -1002,6 +1099,7 @@ extension TurnActor {
         core.inSegment = true
         defer { core.inSegment = false }
         if _isDebugAssertConfiguration() { core.segmentsEnteredForTesting &+= 1 }
+        let receives = !skipReceive && core.binding?.nested != true
         var budget = core.maxReleasesPerBatch
         var released = 0
         // Set once a releasable key is left at the cap: releases stop, due follow-ups still step.
@@ -1010,13 +1108,17 @@ extension TurnActor {
             drainProducts()
             // The mailbox before every step, a capped segment's included; a check that stepped a
             // mail comes round again, so a mail its step posted is checked before the next.
-            if TurnCore<M>.usesMailbox, let mailbox = core.mailbox,
+            if TurnCore<M>.usesMailbox, receives, let mailbox = core.mailbox,
                core.mailReplay != nil ? takeStaged() : (!mailbox.isEmpty && takeMail(mailbox)) { continue }
             if !core.rt.abandoned.isEmpty {
                 let (id, why) = core.rt.abandoned.removeFirst()
-                // Cancel its worker first, once: a cancel, a deadline, `end`, `endAll` or a supersede.
-                // A worker not launched yet has no handle; `launch` cancels it then.
-                core.workers.removeValue(forKey: id)?.cancel()
+                // The request is already closed. Detach before the decision so
+                // another query sees abandonment. Cancel before its products.
+                if let worker = core.workers.removeValue(forKey: id) {
+                    if let binding = core.binding, binding.defersDelivery {
+                        binding.delivery.append { worker.cancel() }
+                    } else { worker.cancel() }
+                }
                 core.stepAbandoned(id, why)
                 continue
             }
@@ -1076,48 +1178,71 @@ extension TurnActor {
         // span that removed none keeps the spent-budget test: only a spent budget leaves mail
         // with no wake then, and the test keeps the lock off an entry that spent none. A replay
         // never removes physical mail, so it keeps that test too.
-        var mailLeft = false
-        if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
-            #if DEBUG
-            core.hooks.onBeforeCloseCheckForTesting?()
-            #endif
-            if core.tookMailThisSpan {
-                core.tookMailThisSpan = false
-                mailLeft = mailbox.closeCheck()
-            } else {
-                mailLeft = core.mailBudget == 0 && !mailbox.isEmpty
-            }
+        if TurnCore<M>.usesMailbox, receives || core.tookMailThisSpan { closeReceive() }
+        if !core.quiescenceWaiters.isEmpty || !core.settleWaiters.isEmpty {
+            if let binding = core.binding, binding.defersDelivery {
+                binding.delivery.append { self.finishWaiters() }
+            } else { finishWaiters() }
         }
-        #if DEBUG
-        if TurnCore<M>.usesMailbox, let mailbox = core.mailbox, mailbox.checkingForTesting {
-            assertionFailure("TurnActor: a segment ended with the mailbox's close owed (#1093)")
-        }
-        #endif
-        if TurnCore<M>.usesMailbox, mailLeft, !core.mailboxWakeScheduled {
-            core.mailboxWakeScheduled = true
-            let hold = core.hooks.onRemainderWakeForTesting?()
-            Task {
-                await hold?()
-                await self.ownJob(.remainderWake)
-            }
-        }
-        // Checked here, not in the call: an empty check inline costs a load, a call per segment
-        // costs the whole frame.
-        if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
-        if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
         // A replay's served `now` ends with the segment it stands for.
         if TurnCore<M>.usesMailbox { core.productsNow = nil }
         core.rt.dirty = false
     }
 
+    @inlinable func finishWaiters() {
+        if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
+        if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
+    }
+
+    @inlinable func closeReceive() {
+        let core = self.core
+        guard let mailbox = core.mailbox else { return }
+        #if DEBUG
+        core.hooks.onBeforeCloseCheckForTesting?()
+        #endif
+        let mailLeft: Bool
+        if core.tookMailThisSpan {
+            core.tookMailThisSpan = false
+            mailLeft = mailbox.closeCheck()
+        } else {
+            mailLeft = core.mailBudget == 0 && !mailbox.isEmpty
+        }
+        #if DEBUG
+        assert(!mailbox.checkingForTesting, "TurnActor: mailbox close owed (#1093)")
+        #endif
+        if mailLeft, !core.mailboxWakeScheduled {
+            core.mailboxWakeScheduled = true
+            if let binding = core.binding, binding.defersDelivery {
+                binding.delivery.append { self.launchRemainder() }
+            } else { launchRemainder() }
+        }
+    }
+
+    @inlinable func launchRemainder() {
+        let hold = core.hooks.onRemainderWakeForTesting?()
+        Task {
+            await hold?()
+            await self.ownJob(.remainderWake)
+        }
+    }
+
     @inlinable func drainProducts() {
         let core = self.core
+        let binding = core.binding
+        let deferred = binding?.defersDelivery == true
+        // Separate the effects from the decisions (claiming a waiter, ending a
+        // barrier, detaching a worker). Only a deferred batch allocates storage.
+        var batch: [() -> Void] = []
+        let ownsDrain = binding?.ownsDrain == true
+        let rootPosition = binding?.rootPosition
+        binding?.rootPosition = nil
         while true {
             var progressed = false
             if !core.rt.outputs.isEmpty {
                 var outputs: [M.Output] = []
                 swap(&outputs, &core.rt.outputs)
-                flush(outputs)
+                if deferred { batch.append { [outputs] in self.flush(outputs) } }
+                else { flush(outputs) }
                 progressed = true
             }
             if !core.rt.replies.isEmpty {
@@ -1126,8 +1251,15 @@ extension TurnActor {
                 for (caller, result) in replies {
                     if TurnCore<M>.usesBarriers, claimForBarrier(caller, result) { continue }
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.hooks.onResumeForTesting?(caller)
-                        waiter.resume(with: result)
+                        if deferred {
+                            batch.append {
+                                core.hooks.onResumeForTesting?(caller)
+                                waiter.resume(with: result)
+                            }
+                        } else {
+                            core.hooks.onResumeForTesting?(caller)
+                            waiter.resume(with: result)
+                        }
                     }
                 }
                 progressed = true
@@ -1139,8 +1271,15 @@ extension TurnActor {
                 for (caller, result) in released {
                     core.rt.releasing.remove(caller)
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.hooks.onResumeForTesting?(caller)
-                        waiter.resume(with: result)
+                        if deferred {
+                            batch.append {
+                                core.hooks.onResumeForTesting?(caller)
+                                waiter.resume(with: result)
+                            }
+                        } else {
+                            core.hooks.onResumeForTesting?(caller)
+                            waiter.resume(with: result)
+                        }
                     }
                 }
                 progressed = true
@@ -1161,7 +1300,8 @@ extension TurnActor {
                 swap(&withdrawn, &core.rt.withdrawn)
                 for caller in withdrawn {
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        waiter.resume(throwing: TurnError.withdrawn)
+                        if deferred { batch.append { waiter.resume(throwing: TurnError.withdrawn) } }
+                        else { waiter.resume(throwing: TurnError.withdrawn) }
                     }
                 }
                 progressed = true
@@ -1170,7 +1310,8 @@ extension TurnActor {
                 core.rt.closing = false
                 for caller in core.rt.dropAllParked() {
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        waiter.resume(throwing: TurnError.closed)
+                        if deferred { batch.append { waiter.resume(throwing: TurnError.closed) } }
+                        else { waiter.resume(throwing: TurnError.closed) }
                     }
                 }
                 progressed = true
@@ -1178,7 +1319,13 @@ extension TurnActor {
             if !core.rt.keyTimers.staged.isEmpty {
                 // One replaced or dropped in the step that armed it isn't armed.
                 for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
-                    armDeadline(timer.instant, timer: timer.ticket)
+                    if deferred {
+                        batch.append {
+                            if core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
+                                self.armDeadline(timer.instant, timer: timer.ticket)
+                            }
+                        }
+                    } else { armDeadline(timer.instant, timer: timer.ticket) }
                 }
                 progressed = true
             }
@@ -1186,8 +1333,16 @@ extension TurnActor {
                 // One whose wait ended in the step that armed it isn't armed.
                 for timer in core.rt.barrierTimers.takeStaged() {
                     guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
-                    core.rt.barrierWaiters[caller]?.armed = true
-                    armDeadline(timer.instant, timeout: timer.ticket)
+                    if deferred {
+                        batch.append {
+                            guard core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) == caller else { return }
+                            core.rt.barrierWaiters[caller]?.armed = true
+                            self.armDeadline(timer.instant, timeout: timer.ticket)
+                        }
+                    } else {
+                        core.rt.barrierWaiters[caller]?.armed = true
+                        armDeadline(timer.instant, timeout: timer.ticket)
+                    }
                 }
                 progressed = true
             }
@@ -1196,7 +1351,11 @@ extension TurnActor {
                 swap(&gates, &core.rt.followUpGates)
                 // A gate whose follow-up closed in the step that armed it isn't launched.
                 for gate in gates {
-                    if let id = gate.request, core.rt.followUpIDs[id] != nil { launchGate(gate) }
+                    if deferred {
+                        batch.append {
+                            if let id = gate.request, core.rt.followUpIDs[id] != nil { self.launchGate(gate) }
+                        }
+                    } else if let id = gate.request, core.rt.followUpIDs[id] != nil { launchGate(gate) }
                 }
                 progressed = true
             }
@@ -1204,11 +1363,25 @@ extension TurnActor {
                 var effects: [PendingEffect<M>] = []
                 swap(&effects, &core.rt.effects)
                 for effect in effects {
-                    launch(effect)
+                    if deferred { batch.append { self.launch(effect) } }
+                    else { launch(effect) }
                 }
                 progressed = true
             }
             if !progressed { break }
+        }
+        if !batch.isEmpty, let binding {
+            binding.delivery.append(at: rootPosition) { [batch] in
+                let inside = core.inSegment
+                core.inSegment = true
+                for publish in batch { publish() }
+                core.inSegment = inside
+                if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }
+            }
+        }
+        if ownsDrain, let binding {
+            binding.ownsDrain = true
+            binding.finish()
         }
     }
 
