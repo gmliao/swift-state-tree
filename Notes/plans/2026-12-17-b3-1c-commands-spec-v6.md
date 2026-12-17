@@ -24,6 +24,11 @@ Line references, at `a63677697`:
   2. o1's close, the JOIN_DENIED plus 4017 writer element: the apply decides it, the command only enqueues it, and it has one entry in #1625's outer-operations table.
   
   Each later kind ships with its PR, with its C8 declaration (0a H5): the host state it touches, whether that state is non-isolated, and which case-2 work could observe it first.
+- **How a flow's deciding round owes.** Today only a step link's round can owe: `FlowStepNext.owes` (#1637 1a, FlowStep.swift:191–241), which the engine stages at its commit. 0a moves that staging onto `turn.owe` (0a plan § The flow engine). The four deciding rounds here are validate/apply rounds, which have no owe path. Two of v6's owes don't need the engine at all: the disconnect's `.disconnectEnds` mail step and the lag pass are machine steps that call `turn.owe` directly. The first flow PR (PR 2) takes one of two shapes:
+  - (a) make each deciding round a step link that exits with its owes (no carried value, so it reads what it needs from the model);
+  - (b) give a validate/apply round an `owes` result, staged at the same commit point, so it is dropped on a refused or settled step as a step round's is (0a R4).
+  
+  This waits on the maintainer's keep-or-slim decision on `.step` (#1637). Flow signals (#1637 1b) are not used anywhere in B3-1c.
 - **Hidden entries in today's helpers.** A command calls no helper that enters a core. Today several do:
   - `JoinWaiter.resolve` sends `.cancelFlipTimeout` through `coreSend` (PR B's TA:752);
   - a session's close runs `lagQuery(.lagEnd)` and `lagQuery(.actionsEnd)` (TA:2489–2491), and so does `endSessionOwnState` (TA:1584–1585).
