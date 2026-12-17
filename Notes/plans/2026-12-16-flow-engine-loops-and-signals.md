@@ -540,7 +540,7 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 - a step request that the host performs instead of a worker (§4.1's status);
 - 0c's step commit mark (§3.6).
 
-None of M1, M2 and M4 moves, so the step link (1a) and signals (1b) have no production consumer yet. Whether to keep them for one is the maintainer's call when #1637 closes.
+None of M1, M2 and M4 moves, so the step link (1a) and signals (1b) have no production consumer yet. They are kept (maintainer, 2026-12-17, #1637 comment), to be re-checked at the pre-release cleanup; the deferred extensions stay unbuilt until a consumer asks.
 
 ## 7. The checklist's rows
 
@@ -724,3 +724,5 @@ P1683 control set=cancel: answer=cancelled log=["set cancel"] exits=["f1 cancell
 P1683 control set=drain: answer=landShuttingDown log=["set drain"] exits=["f1 drain"]
 ✔ Test run with 2 tests in 1 suite passed after 0.004 seconds.
 ```
+
+Probes: none — rev 0.5 records the maintainer's keep decision for the step link and signals (#1637 comment); no claim needs a probe.
