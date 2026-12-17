@@ -1,10 +1,16 @@
 // #1625 P9. Machine code includes helpers reached through extensions and stored
 // function references. The adapter's flush is outside the machine.
+// Limits of syntax-based resolution
+// - Protocol witnesses and generic receivers are not resolved.
+// - Key paths are not followed.
+// - A port reached through a closure stored in another type can escape detection.
 import Foundation
 import SwiftParser
 import SwiftSyntax
 import Testing
 
+/// Checks resolved adapter helpers and synchronous flow links. The limits
+/// above apply to both roots and the references followed from them.
 private enum MachinePortLint {
     // Explicit read contracts. Unknown members of a port are rejected even when
     // the method is only extracted here and called elsewhere.
@@ -20,6 +26,31 @@ private enum MachinePortLint {
         let name: String
         let path: String
         let syntax: Syntax
+        var captures: [String: String] = [:]
+    }
+
+    /// Collect the synchronous selectors and link bodies only. In particular
+    /// a worker's run closure and everything nested in it execute outside the step.
+    private final class Links: SyntaxVisitor {
+        var roots: [(String, ClosureExprSyntax)] = []
+
+        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+            guard let member = node.calledExpression.as(MemberAccessExprSyntax.self) else { return .visitChildren }
+            let method = member.declName.baseName.text
+            guard ["validate", "apply", "gate", "prepare"].contains(method) else { return .visitChildren }
+            if let first = node.trailingClosure { roots.append((method, first)) }
+            for argument in node.arguments {
+                guard let closure = argument.expression.as(ClosureExprSyntax.self) else { continue }
+                let label = argument.label?.text ?? method
+                if label != "run" { roots.append((label, closure)) }
+            }
+            for argument in node.additionalTrailingClosures where argument.label.text != "run" {
+                roots.append((argument.label.text, argument.closure))
+            }
+            return .visitChildren
+        }
+
+        override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
     }
 
     private final class Index: SyntaxVisitor {
@@ -56,6 +87,19 @@ private enum MachinePortLint {
 
         override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
             let type = owner(Syntax(node))
+            if type == "AdapterFlowBehavior", node.modifiers.contains(where: { $0.name.text == "static" }),
+               let block = node.body {
+                let links = Links(viewMode: .sourceAccurate)
+                links.walk(block)
+                var captures: [String: String] = [:]
+                for parameter in node.signature.parameterClause.parameters {
+                    captures[(parameter.secondName ?? parameter.firstName).text] = typeName(parameter.type)
+                }
+                for (label, closure) in links.roots {
+                    bodies.append(Body(owner: type, name: node.name.text + "." + label, path: path,
+                                       syntax: Syntax(closure), captures: captures))
+                }
+            }
             if let result = node.signature.returnClause?.type {
                 properties[type, default: [:]][node.name.text] = typeName(result)
             }
@@ -87,7 +131,12 @@ private enum MachinePortLint {
     }
 
     private static func typeName(_ type: TypeSyntax) -> String {
-        type.tokens(viewMode: .sourceAccurate).compactMap { token -> String? in
+        if let array = type.as(ArrayTypeSyntax.self) { return "[" + typeName(array.element) + "]" }
+        if let identifier = type.as(IdentifierTypeSyntax.self), identifier.name.text == "Array",
+           let element = identifier.genericArgumentClause?.arguments.first {
+            return "[" + element.argument.trimmedDescription + "]"
+        }
+        return type.tokens(viewMode: .sourceAccurate).compactMap { token -> String? in
             if case .identifier(let name) = token.tokenKind { return name }
             return nil
         }.last ?? ""
@@ -105,10 +154,14 @@ private enum MachinePortLint {
             self.byName = byName
             self.index = index
             self.body = body
+            self.types = body.captures
             super.init(viewMode: .sourceAccurate)
         }
 
         func receiver(_ expression: ExprSyntax) -> String? {
+            if let array = expression.as(ArrayExprSyntax.self), let first = array.elements.first {
+                return receiver(first.expression).map { "[" + $0 + "]" }
+            }
             if let optional = expression.as(OptionalChainingExprSyntax.self) { return receiver(optional.expression) }
             if let force = expression.as(ForceUnwrapExprSyntax.self) { return receiver(force.expression) }
             if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1,
@@ -129,6 +182,122 @@ private enum MachinePortLint {
             }
             if name.first?.isUppercase == true { return index.resolve(name) }
             return nil
+        }
+
+        // A guard's bindings survive on the success path. Its else block and
+        // an if's alternative see the names from before the condition.
+        override func visit(_ node: GuardStmtSyntax) -> SyntaxVisitorContinueKind {
+            let outer = types
+            walk(node.conditions)
+            let success = types
+            types = outer
+            walk(node.body)
+            types = success
+            return .skipChildren
+        }
+
+        override func visit(_ node: IfExprSyntax) -> SyntaxVisitorContinueKind {
+            let outer = types
+            walk(node.conditions)
+            walk(node.body)
+            types = outer
+            if let alternative = node.elseBody { walk(alternative) }
+            return .skipChildren
+        }
+
+        override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
+            let outer = types
+            walk(node.conditions)
+            walk(node.body)
+            types = outer
+            return .skipChildren
+        }
+
+        override func visit(_ node: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
+            let outer = types
+            walk(node.statements)
+            types = outer
+            return .skipChildren
+        }
+
+        override func visit(_ node: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
+            let name = node.pattern.trimmedDescription
+            let value = node.initializer?.value
+            if let value { walk(value) }
+            types[name] = node.typeAnnotation.map { typeName($0.type) }
+                ?? value.flatMap(receiver) ?? (value == nil ? types[name] : nil) ?? ""
+            return .skipChildren
+        }
+
+        // Infer the element from the sequence being traversed. A reduction
+        // passes the accumulator first, whereas a comparator takes two elements.
+        func arguments(of closure: ClosureExprSyntax) -> [String] {
+            let parent = closure.parent
+            let call = parent?.as(FunctionCallExprSyntax.self)
+                ?? parent?.as(LabeledExprSyntax.self)?.parent?.parent?.as(FunctionCallExprSyntax.self)
+            guard let call, let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+                  let base = member.base else { return [] }
+            let sequence = receiver(base) ?? ""
+            let element = sequence.hasPrefix("[") && sequence.hasSuffix("]")
+                ? String(sequence.dropFirst().dropLast()) : sequence
+            switch member.declName.baseName.text {
+            case "reduce":
+                return [call.arguments.first.flatMap { receiver($0.expression) } ?? "", element]
+            case "sorted", "sort", "min", "max":
+                return [element, element]
+            case "forEach", "map", "compactMap", "flatMap", "filter", "first", "last", "contains", "allSatisfy":
+                return [element]
+            default: return []
+            }
+        }
+
+        override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+            let outer = types
+            let inferred = arguments(of: node)
+            func argument(_ i: Int) -> String { i < inferred.count ? inferred[i] : "" }
+            if let captures = node.signature?.capture { walk(captures) }
+            switch node.signature?.parameterClause {
+            case .simpleInput(let parameters):
+                for (i, parameter) in parameters.enumerated() {
+                    types[parameter.name.text] = argument(i)
+                }
+            case .parameterClause(let clause):
+                for (i, parameter) in clause.parameters.enumerated() {
+                    let name = (parameter.secondName ?? parameter.firstName).text
+                    types[name] = parameter.type.map(typeName) ?? argument(i)
+                }
+            case nil:
+                types["$0"] = argument(0)
+                types["$1"] = argument(1)
+            }
+            walk(node.statements)
+            types = outer
+            return .skipChildren
+        }
+
+        private func permitsProbe(_ node: MemberAccessExprSyntax) -> Bool {
+            guard index.resolve(body.owner) == "AdapterMachine", body.name == "handle",
+                  node.trimmedDescription == debugProbe,
+                  let call = node.parent?.as(FunctionCallExprSyntax.self),
+                  call.calledExpression.id == node.id, call.arguments.isEmpty else { return false }
+            var scope = node.parent
+            var debug = false
+            var probeCase = false
+            while let current = scope, current.id != body.syntax.id {
+                if let clause = current.as(IfConfigClauseSyntax.self),
+                   clause.poundKeyword.text == "#if", clause.condition?.trimmedDescription == "DEBUG" {
+                    debug = true
+                }
+                if let arm = current.as(SwitchCaseSyntax.self) {
+                    guard let label = arm.label.as(SwitchCaseLabelSyntax.self), label.caseItems.count == 1,
+                          let pattern = label.caseItems.first?.pattern else { return false }
+                    let tokens = pattern.tokens(viewMode: .sourceAccurate).map(\.text)
+                    guard tokens.starts(with: [".", "nestedEntryProbe"]) else { return false }
+                    probeCase = true
+                }
+                scope = current.parent
+            }
+            return debug && probeCase
         }
 
         override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
@@ -163,10 +332,7 @@ private enum MachinePortLint {
             let name = node.declName.baseName.text
             let type = receiver(base)
             if name == "runNestedEntryProbe" {
-                if index.resolve(body.owner) != "AdapterMachine" || body.name != "handle"
-                    || node.trimmedDescription != debugProbe {
-                    effects.insert(name)
-                }
+                if !permitsProbe(node) { effects.insert(name) }
                 return .skipChildren
             }
             if let type, let allowed = reads[type], !allowed.contains(name) {
@@ -191,6 +357,7 @@ private enum MachinePortLint {
         let byName = Dictionary(grouping: index.bodies.indices, by: { index.bodies[$0].name })
         var pending = index.bodies.indices.filter { index.resolve(index.bodies[$0].owner) == "AdapterMachine" }
         if pending.isEmpty { return ["missing AdapterMachine roots"] }
+        pending += index.bodies.indices.filter { index.bodies[$0].syntax.is(ClosureExprSyntax.self) }
         var parents = [Int: Int]()
         var visited = Set<Int>()
         var findings: [String] = []
@@ -237,6 +404,64 @@ struct MachinePortLintTests {
         #expect(MachinePortLint.check([("fixture", source)]) == [
             "fixture exercise → indirectRecovery: KeeperEntryNoticeSink.recoverAfterMailboxTake"
         ])
+    }
+
+    @Test("Compiled port bindings each expose one effect", arguments: [
+        "typed", "inferred", "anonymous", "second", "ifLet", "guardLet", "whileLet", "shorthand",
+        "namedArray", "localArray"
+    ])
+    func compiledBindings(_ name: String) throws {
+        let findings = try bindingFindings()
+        #expect(findings.filter { $0.hasPrefix("fixture " + name + ":") } == [
+            "fixture " + name + ": KeeperEntryNoticeSink.recoverAfterMailboxTake"
+        ])
+    }
+
+    private func bindingFindings() throws -> [String] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("MachinePortFixtures.swift")
+        return try MachinePortLint.check([("fixture", String(contentsOf: url, encoding: .utf8))])
+    }
+
+    @Test("Allowed reads and names outside their binding scope stay clean")
+    func bindingControls() throws {
+        let issues = try bindingFindings()
+        #expect(!issues.contains { $0.hasPrefix("fixture reads:") || $0.hasPrefix("fixture scopes:") })
+    }
+
+    @Test("The probe requires both DEBUG and the nested-entry switch case")
+    func probeScope() {
+        func check(_ body: String) -> Int {
+            MachinePortLint.check([("probe", "struct AdapterMachine { func handle() { " + body + " } }")]).count
+        }
+        let call = "turn.behavior.runNestedEntryProbe()"
+        #expect(check(call) == 1)
+        #expect(check("switch input { case .nestedEntryProbe: " + call + " }") == 1)
+        #expect(check("switch input {\n#if DEBUG\ncase .other: " + call + "\n#endif\n}") == 1)
+        #expect(check("switch input {\n#if DEBUG\ncase .nestedEntryProbe: " + call + "\n#endif\n}") == 0)
+    }
+
+    @Test("Synchronous flow links capture keeper ports and workers stay outside the step")
+    func flowRoots() {
+        func check(_ chain: String) -> Int {
+            MachinePortLint.check([("flows", """
+            struct AdapterMachine { func handle() {} }
+            extension AdapterFlowBehavior {
+                static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) {
+                    flow.\(chain)
+                }
+            }
+            """)]).count
+        }
+        let call = "keeper.wakeVoidedJoins()"
+        let prepare = "prepare(1) { _, plan in plan } run: { _, _ in " + call + " }"
+        #expect(check(prepare + " apply: { _, plan, _ in " + call + "; return plan }") == 1)
+        #expect(check(prepare + " apply: { _, plan, _ in _ = keeper.isLive; return plan }") == 0)
+        #expect(check(prepare) == 0)
+        #expect(check(prepare + " validate: { _, _ in " + call + " }") == 1)
+        #expect(check("validate(1) { _, _ in " + call + " }") == 1)
+        #expect(check("gate(1) { _, _, _ in " + call + " }") == 1)
+        #expect(check("prepare(1) { _, _ in " + call + " } run: { _, _ in }") == 1)
     }
 
     @Test("Aliases, helper references and extensions preserve the port boundary")
