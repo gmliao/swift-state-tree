@@ -10,9 +10,9 @@ import Testing
 // a signal step routes a signal to `onSignal` and every other wake to its body. The engine
 // delivers no signal before PR 1b-2, so the routing rows call the erased link directly.
 
+@PlainData
 private enum MatchSignal: FlowValue, Equatable {
     case mark, cancel
-    static func _plainDataCheck() {}
 }
 
 /// The four exits, then the definition.
