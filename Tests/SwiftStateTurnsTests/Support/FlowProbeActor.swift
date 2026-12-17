@@ -182,7 +182,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "consumedWakeUncounted": .consumedWakeUncounted, "waitInSignalFlowStagedFirst": .waitInSignalFlowStagedFirst,
             "signalBoundOffByOne": .signalBoundOffByOne, "droppedSignalsUncounted": .droppedSignalsUncounted,
             "groupKeyedByName": .groupKeyedByName, "refusalAfterEnqueue": .refusalAfterEnqueue,
-            "tokenAfterAnswer": .tokenAfterAnswer,
+            "tokenAfterAnswer": .tokenAfterAnswer, "sequenceReadsSupersede": .sequenceReadsSupersede,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

@@ -30,6 +30,8 @@ private enum Act: Sendable {
     case bumpKeep
     /// `.idle(timer: .clear)`.
     case idleClear
+    /// The land starts draining (the model's flag), then `.open` or `.keep`.
+    case drainOpen, drainKeep
 }
 
 /// A step's script: its own wakes by kind, its signals by value.
@@ -64,6 +66,12 @@ private func perform(_ act: Act, _ label: String, _ model: inout FlowProbeMachin
         model.epoch += 1
         return .keep()
     case .idleClear: return .idle(timer: .clear)
+    case .drainOpen:
+        model.draining = true
+        return .open(0)
+    case .drainKeep:
+        model.draining = true
+        return .keep()
     }
 }
 
@@ -479,7 +487,8 @@ struct FlowSignalTests {
         let task = call(actor, 1)
         if onSignal {
             guard await fixture.reach("begun #1") else { return }
-            await signal(actor, [3])
+            let reached = await signal(actor, [3])
+            #expect(reached == [[]], "a signal whose round was refused was reported as reaching the instance")
         }
         #expect(await answer(task) == "\(FlowError.waitInSignalFlow(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
@@ -570,28 +579,31 @@ struct FlowSignalTests {
         #expect(liveRun.log == ["sig 1 token true", "sig 2 token true", "sig 3 token false", "sig 4 token false", "own result 100 token false"])
     }
 
-    @Test("Codex M1: a later run of a sequence passes its seams again: a generation the previous run moved ends the instance",
-          arguments: [false, true])
-    func laterRunReadsTheGeneration(_ moves: Bool) async {
+    @Test("Codex M1: a later run of a sequence passes its seams again: a generation an earlier run moved ends the instance",
+          arguments: [0, 1, 2])
+    func laterRunReadsTheGeneration(_ bumpAt: Int) async {
         let fixture = Fixture()
         var script = Script()
         script.own[.first] = .exit(5)
-        script.signals[1] = moves ? .bumpKeep : .keep
+        // 0: nothing moves it (control); 1: the first queued run; 2: the last one (the own wake's prologue).
+        if bumpAt > 0 { script.signals[bumpAt] = .bumpKeep }
         let actor = FlowProbeActor([parked(script, fenced: true)], fixture: fixture)
         let task = call(actor, 1)
         guard await fixture.reach("begun #1") else { return }
         await signal(actor, [1, 2])
         await actor.send(.release("k"))
-        if moves {
-            #expect(await answer(task) == "\(FlowError.generationEnded(began: 0, current: 1))")
-            #expect(await actor.read { $0.log } == ["sig 1 token true"], "a run after the generation moved ran")
-        } else {
+        switch bumpAt {
+        case 0:
             #expect(await answer(task) == "success 5")
             #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
+        default:
+            #expect(await answer(task) == "\(FlowError.generationEnded(began: 0, current: 1))")
+            #expect(await actor.read { $0.log } == Array(["sig 1 token true", "sig 2 token true"].prefix(bumpAt)),
+                    "a run after the generation moved ran")
         }
     }
 
-    @Test("Codex M1: every run of a sequence is charged against the step's maxRuns", arguments: [1, 3])
+    @Test("Codex M1: every run of a sequence is charged against the step's maxRuns", arguments: [1, 2, 3])
     func sequenceRunsAreCharged(_ maxRuns: Int) async {
         let fixture = Fixture()
         var script = Script()
@@ -601,9 +613,9 @@ struct FlowSignalTests {
         guard await fixture.reach("begun #1") else { return }
         await signal(actor, [1, 2])
         await actor.send(.release("k"))
-        if maxRuns == 1 {
+        if maxRuns < 3 {
             #expect(await answer(task) == "\(FlowError.gateBound(link: 1))")
-            #expect(await actor.read { $0.log } == ["sig 1 token true"])
+            #expect(await actor.read { $0.log } == Array(["sig 1 token true", "sig 2 token true"].prefix(maxRuns)))
         } else {
             #expect(await answer(task) == "success 5")
             #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
@@ -694,5 +706,73 @@ struct FlowSignalTests {
         #expect(await actor.read { $0.log } == ["own first token true", "sig 3 token true", "sig 4 token true"])
         fixture.open("own")
         #expect(await answer(task) == "success 1")
+    }
+
+    @Test("Review r2: an instance that claimed its scope earlier in the step isn't superseded by its own later runs")
+    func ownClaimDoesNotSupersede() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.own[.first] = .exit(5)
+        let definition = scripted(FlowProbeMachine.signalFlow("Claims", call: Int.self, signal: Int.self)
+            .wait("park", key: { _, _ in "k" })
+            .validate("claim", yields: Int.self, supersedes: { _ in FlowScope("S") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, _, _ in 0 },
+            script)
+        let actor = FlowProbeActor([definition], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        // The resume's step claims "S" (staged until its commit), then runs 1, 2 and the own wake.
+        await actor.send(.release("k"))
+        #expect(await answer(task) == "success 5", "mutant sequenceReadsSupersede")
+        #expect(await actor.read { $0.log } == ["sig 1 token true", "sig 2 token true", "own first token true"])
+    }
+
+    @Test("Review r2: a queue carried by an `.open` passes its seams at the next step link: a drain its opening run set stops it",
+          arguments: [true, false])
+    func carriedQueueReadsTheDrain(_ opens: Bool) async {
+        let fixture = Fixture()
+        var script = Script()
+        script.signals[1] = opens ? .drainOpen : .drainKeep
+        let actor = FlowProbeActor([parked(script)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2])
+        await actor.send(.release("k"))
+        #expect(await answer(task) == "landShuttingDown")
+        #expect(await actor.read { $0.log } == ["sig 1 token true"], "a run after the drain ran")
+        #expect(await actor.read { $0.flows.signalsDropped } == 1)
+    }
+
+    @Test("Codex r2: a queued run's exit in a step that settles: the end counts only the unrun suffix")
+    func settledExitKeepsTheSuffix() async {
+        let fixture = Fixture()
+        var script = Script()
+        script.signals[1] = .exit(1)
+        let actor = FlowProbeActor([parked(script)], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        await signal(actor, [1, 2, 3])
+        await actor.send(.releaseHeld("k", gate: "hold"))
+        guard await fixture.reach("at hold") else { return }
+        actor.board.fail("closed")
+        fixture.open("hold")
+        guard await fixture.reach("resumed #1") else { return }
+        await actor.send(.end)
+        _ = await answer(task)
+        #expect(await actor.read { $0.flows.signalsDropped } == 2, "the end counted the exited run")
+    }
+
+    @Test("Codex r2: a signal queued in a step that settles stays queued, and the end drops it, counted")
+    func settledEnqueueIsDroppedAtTheEnd() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([parked(Script())], fixture: fixture)
+        let task = call(actor, 1)
+        guard await fixture.reach("begun #1") else { return }
+        actor.board.fail("closed")
+        let reached = await signal(actor, [1])
+        #expect(reached.first?.count == 1)
+        await actor.send(.end)
+        _ = await answer(task)
+        #expect(await actor.read { $0.flows.signalsDropped } == 1)
     }
 }
