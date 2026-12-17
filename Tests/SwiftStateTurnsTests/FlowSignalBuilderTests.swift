@@ -162,3 +162,28 @@ struct FlowSignalBuilderTests {
         #expect(runErased(definition, link: 0, .failure(ProbeRefusal.refused(3)), token: false) == ["body failure \(ProbeRefusal.refused(3))"])
     }
 }
+
+/// `end()`'s trap on the signal settings (Review on #1663: without these rows, deleting the trap
+/// leaves every predicate row green). Exit tests: CI runs them; the development Mac doesn't run
+/// trap probes, so this suite is apart from the predicate rows.
+@Suite("#1637 PR 1b-1: end() stops on a refused signal flow", .timeLimit(.minutes(2)))
+struct FlowSignalBuilderExitTests {
+    @Test("A signal bound below 1 stops the process at end(), naming the flow and the bound")
+    func aBoundBelowOneStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = ended(noting(FlowProbeMachine.signalFlow("Bounded", call: Int.self, signal: MatchSignal.self, bound: 0)))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow Bounded") && text.contains("its signal bound is 0"), "\(text)")
+    }
+
+    @Test("mustArrive with a gate first stops the process at end(), naming the flow and the layout")
+    func mustArriveWithAGateFirstStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = ended(noting(FlowProbeMachine.signalFlow("Arrives", call: Int.self, signal: MatchSignal.self, mustArrive: true)
+                .wait("park", key: { _, _ in "k" })))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow Arrives") && text.contains("its first link is a step link"), "\(text)")
+    }
+}
