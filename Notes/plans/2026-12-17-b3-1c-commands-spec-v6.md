@@ -1,6 +1,6 @@
 # B3-1c spec v6: every adapter flow's post-commit work becomes owed commands (#546)
 
-Status: open · spec v6.6 (Review's plan GO on v6.5; J4's bound tied to the start's record; see Rev 6.6 below) · design baseline `a63677697` (main). This plan changes documentation only.
+Status: open · spec v6.7 (only a definition's commit link may owe, per Code-2's flow-commit-owes plan; the owing link named per flow; see Rev 6.7 below) · design baseline `a63677697` (main). This plan changes documentation only.
 
 Basis: the maintainer's decision on #546 (issuecomment-7802691241). Rule 6 (`Notes/design/handler-principles.md`) stays as written. Every adapter flow's post-commit work becomes owed commands run by the host, and their outcomes return as independent inputs. 0c and #1679 (0d) are parked. Review's adversarial read of the (C) shape is folded in. Earlier B3-1c specs were never committed; this one stands alone (§4 restates the rows it keeps).
 
@@ -33,6 +33,15 @@ Line references, at `a63677697`:
   - Today only a step link's round can owe (`FlowStepNext.owes`, #1637 1a, FlowStep.swift:191–241), staged by the engine at its commit. 0a moves that staging onto `turn.owe`.
   - The engine gains an `owes` result on an APPLY round (never on a validate), staged at the same commit point. So a refused or settled step drops it, as 0a R4 does for a step round. Code-2 is likely to implement the engine side, before PR 2.
   - Row: an apply that owes, then a final check that refuses after it → nothing reaches `runOwed`. Mutant: stage the apply's owes before the final check → red.
+  - **Only the definition's COMMIT link may owe.** This is Code-2's flow-commit-owes plan (Review GO): typed by `FlowOwing` overloads, so only the link declared `commits:` gets an apply that owes. So in each flow below, the link whose apply owes IS the definition's commit link, and links after it lose their workers or are deleted:
+
+| Flow | Today's commit link (at `a63677697`) | Under (C) | Links deleted |
+|---|---|---|---|
+| flipTimeout | `run` (validate, `commits: .cancelContract`) | `run` stays the commit link; its apply decides and owes | `timeout` (prepare plus worker) |
+| joinStart | `run` (validate, `commits: .cancelContract`) | `run` stays the commit link; its validate takes the start checks, the ledger and the bound; its apply owes `.startJoin` | `start` (prepare plus worker) |
+| disconnect | `keeperLeave` (prepare, `commits: .cancelContract`), after a plain `detach` prepare | `detach` BECOMES the commit link (validate/apply, `commits:`); its apply owes `.keeperLeave` | `keeperLeave` |
+| lagSync | none (a trigger flow without a commit) | no flow: the lag pass's machine step owes with `turn.owe` | the whole `lagSync` definition |
+
   - Why not (a): step links are `commits: false`, and #1684 refuses a step after a commit, so a deciding round can't be a step link.
   - The lag pass is a machine step that calls `turn.owe` directly, with no engine dependency. Flow signals (#1637 1b) are not used anywhere in B3-1c.
 - **Hidden entries in today's helpers.** A command calls no helper that enters a core. Today several do:
@@ -74,13 +83,13 @@ Line references, at `a63677697`:
 
 ### flipTimeout (PR 2)
 - **Today:** #1673 arms the timeout as a core timer (`.armFlipTimeout`, `.flipTimer(arm)`). Its fire emits `.flipTimeoutDue`, whose `flush` starts the chain (`runFlipTimeout`, TA:2073). The chain is lane links, then `run` commits (F:222), then the `timeout` worker's interimAct runs `flipTimeoutAct` → `timeOutJoin` (TA:2094, 2190): re-check the admission ticket and the joining state, resolve the joinWaiter, clear held and deferred data, mark the join failed. Nothing external is awaited after the commit.
-- **(C):** the lane links stay; they are a pre-decision wait. `run`'s round is the decision: it reads `pendingFlipTimeouts`, the ticket and the joining state (model, after PR 1), and owes the host effects: the waiter's resolution, plus the actor-side table clears. The `timeout` worker goes.
+- **(C):** the lane links stay; they are a pre-decision wait. `run`, the definition's commit link, is the decision; its apply owes: it reads `pendingFlipTimeouts`, the ticket and the joining state (model, after PR 1), and owes the host effects: the waiter's resolution, plus the actor-side table clears. The `timeout` worker goes.
 - **Needs an outcome first:** nothing.
 - **Window contracts after the commit:** 0.
 - **Pin:** ActFreezeLint `== 5`.
 
 ### joinStart (PR 3)
-- **One deciding round.** No map task, no signal, no `.committing()`. It reads:
+- **One deciding round: `run`, the definition's commit link,** whose validate takes the checks below and whose apply owes `.startJoin`; the `start` link and its worker are deleted. No map task, no signal, no `.committing()`. It reads:
   - the start checks (unchanged);
   - the connection ledger, synchronously: `isLiveConnection` (WST:774) for the accepted generation, or for the generation captured below;
   - `isEnded`;
@@ -133,7 +142,8 @@ Line references, at `a63677697`:
   - then an interimAct runs `disconnectClear` (TA:1701): G6's re-read of membership and the last-session clear;
   - both lanes are held across the leave (F:271).
 - **(C), with the lanes held as model state** (P3 arm 2):
-  - The deciding round is `detach` as an apply over the model. It moves its session and land lanes' ownership to a "leaving" owner keyed by the leave's ticket: `MembershipLane.owner` (M:120), which the engine today releases at the instance's exit (AM:675 → `releaseMembershipLane`, M:239).
+  - The deciding round is `detach`, which BECOMES the definition's commit link (today a plain `.prepare`, with `keeperLeave` committing, F:252–264): a validate/apply with `commits:`, whose apply is over the model and owes `.keeperLeave`. PR 4 deletes the `keeperLeave` link; the keeper's leave runs in `.keeperLeave`'s task.
+  - Its apply moves its session and land lanes' ownership to a "leaving" owner keyed by the leave's ticket: `MembershipLane.owner` (M:120), which the engine today releases at the instance's exit (AM:675 → `releaseMembershipLane`, M:239).
   - **The session's own ends (S2, P4).** Today `endSessionOwnState` (TA:1568–1586) runs the inbound, lag and actions ends synchronously in `detach`, before the keeper leave starts.
     - The inbound end (`endInboundQueue`, AdapterMachine+Inbound.swift:141) and the lag end (`lag.removeValue`, AdapterMachine+Lag.swift:92–93) are model-only, so they run in the deciding round's apply, at the same point as today. After them no new action of the session can be made: its inbound queue and its generation are gone.
     - The actions end retires an awaiting action by ending its key (`turn.end(.action(id))`, AdapterMachine+Actions.swift:87–104). A flow apply has the model and the frame, but no `Turn` (FlowBuilder.swift:313–509).
@@ -186,6 +196,7 @@ Line references, at `a63677697`:
 
 ### lagSync (PR 5)
 - **Today:** a trigger flow with no commit. The `sync` worker runs interimAct `syncTurnTicket`, then interimAct `syncTurnNow` (F:191–194), a synchronous nested keeper turn (TA:4727–4736).
+- **No flow under (C):** the lag pass is a machine step, which owes with `turn.owe`; PR 5 deletes the `lagSync` definition, so there is no commit link to name.
 - **(C), the task path (S3, P4).** The keeper has no nonisolated post for a sync request (only `requestEntryRelist`, LandKeeper.swift:459), and a new keeper mailbox API isn't needed.
   - The lag pass's step decides, as today (AM:411: `epoch == lagTimerEpoch` and none in flight). In the model it records `lagSyncRequested = epoch`, replacing the flow record's "in flight", and owes `.requestLagSync(epoch)`.
   - The command launches a task. The task awaits one adapter-isolated function, `runLagSync(epoch:)`, a fresh entry made after the hand-off (0a C5 allows launching such a task).
@@ -202,7 +213,10 @@ Line references, at `a63677697`:
 
 - 0a, then 0b, then PR 1 to PR 5 as above.
 - **ActFreezeLint** uses `==` in every PR: PR 1 keeps 6, then 6 → 5 (PR 2) → 4 (PR 3) → 2 (PR 4) → 0 (PR 5), deleted in PR 5.
-- **The engine's apply owes ((b), §0)** lands before PR 2, from Code-2 or with PR 2.
+- **The engine's apply owes ((b), §0)** lands before PR 2, in Code-2's flow-commit-owes PR: only a definition's commit link owes.
+- **The pins are unaffected by which link commits.** ActFreezeLint counts worker-act sites, and LinkWorkerAwaitLint counts awaits in link workers, so their per-PR numbers above stand:
+  - in PR 4, `detach`'s two entries and `keeperLeave`'s two go because both links lose their workers: `detach` becomes a worker-less commit link, and `keeperLeave` is deleted;
+  - in PR 2 and PR 3, the `timeout` and `start` entries go with their links.
 - **#1686's LinkWorkerAwaitLint** interim list (`LinkWorkerAwaitLintTests.interim`; each entry already names its PR) moves with it, `==` per PR: 15 → 14 (PR 2: `timeout`'s act) → 8 (PR 3: `start`'s six) → 3 (PR 4: `detach`'s two, `keeperLeave`'s two, and `queued`'s hold) → 0 (PR 5: `sync`'s three).
   - The lane links stay under (C) as pre-decision waits. So the `queued` link's hold either goes (no test still needs it) or moves to the lint's sanctioned list as a pre-decision await; PR 4 decides, and says which.
 - FlowLinkCallOutLint is extended: no effectful port call in a link body after a commit.
@@ -252,7 +266,7 @@ One PR per flow: each changes one flow's shape, and its pin moves by its own sit
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P2-direct-join-generation.out): the ledger is a lock-protected nonisolated read; a nil-generation `mapSession` maps whatever connection is live at the call. Source census at `a63677697`.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P3-disconnect-arms.out): three disconnect arms, run (debug, pinned image, 2 runs). Only the arm that releases the lanes at the flow's exit changes behaviour, by losing a same-ID reconnect. The model-held lane equals main.
 - [`Notes/plans/probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md`](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.md) and [output](probes/2026-12-17-b3-1c-commands-spec-v6/P4-review-s1-s3-census.out): only WebSocketTransport keeps a connection ledger; a flow apply has no `Turn`; the lag and inbound ends are model-only, and the actions end ends keys; a mail step can end a key; the keeper has no nonisolated sync post, and the adapter's task path exists; the lag epoch is model state. Source census at `a63677697`.
-Probes: none — rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
+Probes: none — rev 6.7 names each flow's commit link from the definitions at `a63677697` (TransportAdapter+Flows.swift:222, 252–264, 290; lagSync at 188 has none). Rev 6.6 ties the bound to the start's record, from Review's reading of the record's removers (`failInTurnJoin(removeRecord: true)`, TA:1577 → TA:2208 at `a63677697`). Rev 6.5 takes Review's probed must-fix (the `FlowValue` and `MailCredit` types and the retaining credit, at the cited lines); no new probe. Rev 6.4 moves PR 3's start into one command and adds J9, from Review's ruling on 0b and today's lost-advance path (TA:3190–3195, read at `1a9e8634e`). Rev 6.3 is text and one row: the `connectionEnded` check D11 rests on is read at `a63677697` (AdapterMachine+Actions.swift:52–59). Rev 6.2 added no probe: the owe-path choice rests on the engine facts Review cited (step links are `commits: false`; #1684), and S4's answer on `reserveMail`'s documented limit (TurnActor:180–190) and the adapter's `mailCreditLimit` (TA:1185–1193), both read in P4's census commit.
 - P-d is a row (L1), not a probe: the lag sync's count per fire is pinned on the new shape in PR 5.
 
 ## Rev 6.1 (Review's plan GO on v6, S1–S3 and a nit; astra's PR 1 read)
@@ -308,3 +322,11 @@ Probes: none — rev 6.6 ties the bound to the start's record, from Review's rea
 |---|---|
 | The bound | `startedUnanswered` follows the start's record: +1 where the record is written, −1 exactly once where it is removed, every removal through one helper; a stale `.joinAnswered` decrements nothing |
 | Rows | J4 restated; new J10 (1024 starts disconnected before their answers, then a start is accepted) with the decrement-only-in-`.joinAnswered` mutant |
+
+## Rev 6.7 (Code-2's flow-commit-owes plan: only the commit link owes)
+
+| Point | Change |
+|---|---|
+| Commit link | §0's table names, per flow, the commit link whose apply owes: flipTimeout and joinStart keep `run`; disconnect's `detach` becomes the commit link and PR 4 deletes `keeperLeave`; lagSync has no flow |
+| §2 | Each flow's deciding round is named as its definition's commit link |
+| Pins | Unaffected: they count worker sites and link-worker awaits, which go with the deleted or worker-less links as already listed |
