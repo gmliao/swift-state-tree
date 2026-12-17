@@ -24,7 +24,7 @@ struct OwedCommandsTests {
         #expect(TurnCore<OwedMachine>.owes)
         let actor = DemoActor()
         await actor.send(.echo(1))
-        #expect(await actor.core.stats.owedRefused == 0)
+        #expect(await actor.snapshot().stats.owedRefused == 0)
     }
 
     @Test("R1: an entry that owes nothing still hands off once, with []")
