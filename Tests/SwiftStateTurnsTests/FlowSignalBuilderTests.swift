@@ -48,7 +48,7 @@ private func noting<Carried>(_ flow: Flow<FlowProbeMachine, FlowCaller, Int, Car
 private func runErased(_ definition: FlowDefinition<FlowProbeMachine>, link: Int,
                        _ wake: consuming FlowStepWake<any FlowValue, any FlowValue>, token: Bool) -> [String] {
     guard case .step(_, _, _, _, _, let body) = definition.links[link] else { return ["not a step"] }
-    var model = FlowProbeMachine(rules: FlowRules(), mutations: [])
+    var model = FlowProbeMachine(rules: .all, mutations: [])
     var frame = FlowNoFrame()
     let answer: FlowAnswerToken? = token ? .harness() : nil
     _ = body(&model, &frame, FlowStep(harnessCall: 1), wake, answer)
