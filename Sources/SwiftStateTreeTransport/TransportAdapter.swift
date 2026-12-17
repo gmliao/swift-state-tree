@@ -2036,15 +2036,17 @@ package actor TransportAdapter: TransportDelegate {
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
         let deadline = Self.flipDeadline(joinDeadline: joinDeadline)
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
-        // A timer of the adapter's core, on its clock (#1625 C3), armed with what is left of the
-        // budget now. A send, not `turn.timer`: this runs in the keeper's in-step admission, outside
-        // any step of the adapter's core.
+        // A timer of the adapter's core, on its clock (#1625 C3), due at what is left of the budget
+        // from now, read here once: a nested arm the core takes later doesn't move it. A send, not
+        // `turn.timer`: this runs in the keeper's in-step admission, outside any step of the
+        // adapter's core.
+        let due = coreClock.now + timeout
         nextFlipTimerArm += 1
         let arm = nextFlipTimerArm
         #if DEBUG
         commitSeamsForTesting.removeValue(forKey: .beforeFlipTimerArm)?(self)
         #endif
-        coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, after: timeout))
+        coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, due: due))
         waiter.cancelTimeout = { [unowned self] in self.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm)) }
     }
 

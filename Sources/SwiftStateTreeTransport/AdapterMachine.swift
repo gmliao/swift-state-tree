@@ -29,9 +29,9 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer's wake: `flush` runs the pass (`.lagViewNeeded`).
         case lagWake
         /// Arms an in-turn join's flip timeout (#1625 C3): a timer of `.flipTimer(arm)` on the
-        /// core's clock, `after` from this step. `after` is what is left of the join's budget,
-        /// read once when its waiter starts.
-        case armFlipTimeout(arm: UInt64, SessionID, ticket: SessionTicket, after: Duration)
+        /// core's clock, at `due`. `due` is read once when its waiter starts (the core clock's now
+        /// plus what is left of the join's budget), so an arm the core takes later doesn't move it.
+        case armFlipTimeout(arm: UInt64, SessionID, ticket: SessionTicket, due: TurnInstant)
         /// Drops an armed flip timeout: its waiter resolved (flipped, failed or superseded).
         case cancelFlipTimeout(arm: UInt64)
         /// The flip timeout's timer: `flush` runs the timeout's chain (`.flipTimeoutDue`), which
@@ -431,9 +431,9 @@ package struct AdapterMachine: FlowHost {
             lagTimerInterval = nil
         case .lagWake:
             if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
-        case let .armFlipTimeout(arm, session, ticket, after):
+        case let .armFlipTimeout(arm, session, ticket, due):
             _ = turn.start(.flipTimer(arm))
-            turn.timer(at: turn.now + after, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
+            turn.timer(at: due, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
         case .cancelFlipTimeout(let arm):
             if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
         case let .flipTimeoutDue(arm, session, ticket):
