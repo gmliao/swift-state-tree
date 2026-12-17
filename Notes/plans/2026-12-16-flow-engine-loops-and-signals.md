@@ -4,6 +4,7 @@ Rev 0.1, plan only. Base: main at 5132e7f72.
 
 **Rev 0.5, 0c (2026-12-17; base main a63677697):**
 - **Rule 6's refusal now covers every flow (C4, this PR):** a step after a `.cancelContract` commit link is a build refusal (`end()` traps; `buildRefusal` names it for a hand-built definition), not only for a flow that replies through its host. §3.5's line now holds as written.
+- **M1 stays the machine chain (§4.1's status):** its dispatch is a turn-core effect the step already decided, with the outcome back as an input, so a flow would add nothing and would cost an engine addition and a background-work filter.
 - **A step's own commit mark is held (§3.6):** the maintainer asks whether a committed instance may wait at all (rule 6: after the commit point nothing waits). §3.6 keeps the proposal agreed by Main and Review, `.committing()`, as the text the decision is made on; none of it is in the code until it is decided.
 
 **Rev 0.4, PR 1b's spec (signals), agreed by Main, Review and the Codex track on 2026-12-17 before this text; base main 138d325c4:**
@@ -294,6 +295,13 @@ A step link has no commit link of its own: §3.5 refuses a step after a `.cancel
 
 ### 4.1 M1, the post-join drain
 
+**Status (rev 0.5): M1 stays the machine chain; this section is the record of the move it doesn't make.** The drain's request is the dispatch, `Effect.inboundDispatch`. `perform` routes the popped frame into the land (`keeper.handleClientEvent`, in the land's own turn) or into the adapter's own intake (`sendAndWait(.actionReceived)`). It returns `.inboundDispatched`, a completion that no decision reads. So it is a turn-core effect the pop's step already decided, and its outcome comes back as an input (Cmd/Msg; Review, 2026-12-17). It is not a flow request, which comes before the decision. The chain already has the shape the phase split asks for:
+- the pop is in the step;
+- one dispatch is filed under the drain's own key;
+- each result's step re-reads the queue.
+
+As a flow, it would gain no lane, caller, commit or seam. It would cost an engine addition, because no builder spelling files a request that the host performs instead of a worker (`step(_:resolves:…)` requires `run:`, and `flowRun` traps on a link without one). It would also need a filter in `AdapterMachine.hasBackgroundWork`, which counts every non-membership flow instance and would make the lag sync's idle barriers wait on inbound drains.
+
 ```swift
 AdapterMachine.flow("inboundDrain", trigger: SessionID.self)                // the begin's value (plain): the session
     .step("pop", resolves: Bool.self, run: nil /* the host's effect, §3.3 */) { model, frame, step in
@@ -503,7 +511,7 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 
 1. The engine: the step link, signals, owed effects, the late result's definition and `FlowCall.name`, with §5's engine rows. `SwiftStateTurns` only. Split in two: 1a, the step link (merged, #1650); 1b, signals and §3.2.1's typed spelling (rev 0.4), which also touches the 11 `Flow<…>` spellings (`SwiftStateTreeTransport` and the turns' tests). 1b also rewrites `runStepRound`'s `let stepWake: FlowStepWake<…> = switch woke {…}` as a switch statement with a one-line comment citing #1660: a 6.4.3 +Asserts compiler crashes in its MoveOnlyChecker on that switch expression over a `~Copyable` enum (release toolchains compile it). 1b's new code over `~Copyable` wakes uses statements, not `if`/`switch` expressions, for the same reason.
 1c. 0c: rule 6's step-after-commit refusal for every flow (C4, rev 0.5), `SwiftStateTurns` only; a step's own commit mark (§3.6) follows once the maintainer decides whether a committed instance may wait.
-2. M1 onto a flow. 3. M2 onto a flow (after #1632 merges as it is). 4. M4 onto a flow. Each is a behavior-preserving move, with its rows unchanged.
+2. ~~M1 onto a flow~~: M1 stays the machine chain (§4.1's status, rev 0.5). 3. M2 onto a flow (after #1632 merges as it is). 4. M4 onto a flow. Each is a behavior-preserving move, with its rows unchanged.
 
 ## 7. The checklist's rows
 
@@ -664,3 +672,5 @@ P0c-3 kept=[] live=false answer=landShuttingDown waiters=0
 ✔ Test "P0c-3: .first waits on a key (no answer: .wait refuses one); flowEnd(skippingCommitted: true)" passed after 0.004 seconds.
 ✔ Test run with 4 tests in 1 suite passed after 0.004 seconds.
 ```
+
+Probes: none — rev 0.5's M1 status (§4.1, §6): a read of `TransportAdapter+TurnActor.swift:69` (`inboundDispatchWork`), `TransportAdapter.swift:3918–3928` and `:4135` (the routing), `FlowStepBuilder.swift:72` (`run:` required), `Flow.swift:3904` (`flowRun`'s trap) and `AdapterMachine.swift:503` (`hasBackgroundWork`) at main a63677697; no behavior is claimed beyond what those lines say.
