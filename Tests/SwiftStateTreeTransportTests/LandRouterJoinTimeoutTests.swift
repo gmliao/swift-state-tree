@@ -124,6 +124,12 @@ private struct TimeoutHarness {
 
     var adapter: TransportAdapter { container.transportAdapter }
 
+    /// One settle over this harness's keeper, adapter and transport: both cores, the join
+    /// answer's owed calls, the outbound writer and the send drains (#1626 b).
+    var fixture: FixtureSettle<JoinTimeoutState> {
+        FixtureSettle(FixtureCores(keeper: container.keeper, adapter: adapter, webSocket: transport))
+    }
+
     /// `tick`: a one-hour tick the test steps by hand (`container.keeper.stepTickOnce()`).
     /// `heldResolver`: OnJoin has a resolver that a session registered in `JoinTimeoutResolverHold`
     /// holds until the test opens its gate.
@@ -437,9 +443,11 @@ struct LandRouterJoinTimeoutTests {
         bDisconnect.open()
         await bGone.value
         await h.router.waitForDisconnectForwardsForTesting()
-        // B's leave by generation is an owed call of its join's answer: wait for it before reading
-        // the state (the implicit-order sweep's owed-call delay, #1596).
-        try #require(await withinHangBound { await h.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        // B's leave by generation is an owed call of its join's answer: read the state once the
+        // fixture (its cores, the owed calls, the writer, the send drains) settles (#1596). R's
+        // admission is held at the router, which the fixture doesn't read.
+        let settled = await h.fixture.settle()
+        try #require(settled.isSettled, "the fixture never settled: \(settled)")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
@@ -760,13 +768,17 @@ struct LandRouterJoinTimeoutTests {
 
         let join = try h.startJoin(session, player: "p1")
         // The join reached the keeper and waits for its tick; the budget ran out meanwhile.
+        // The fixture settles (the writer and the send drains too), so a frame sent before the
+        // tick is on the connection when the row reads it empty.
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
-        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+        let beforeExpiry = await h.fixture.settle()
+        #expect(beforeExpiry.isSettled, "\(beforeExpiry)")
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
         #expect(await left.waitForArrivals(1))
-        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+        let afterExpiry = await h.fixture.settle()
+        #expect(afterExpiry.isSettled, "\(afterExpiry)")
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the cancel was answered before the tick")
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
         #expect(!(await connection.closed))
@@ -811,6 +823,11 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
         #expect(await left.waitForArrivals(1))
+        // A frozen keeper ends a full settle at once (`.frozen`), so the executors and the
+        // adapter's core are settled on their own: a frame sent while frozen is on the connection
+        // when the row reads it empty.
+        let executors = await h.fixture.settleExecutors()
+        #expect(executors.isSettled, "\(executors)")
         #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await connection.frames.isEmpty, "the client was answered while the land was frozen")
         #expect(!(await connection.closed), "the session was closed while the land was frozen")
