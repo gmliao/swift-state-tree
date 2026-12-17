@@ -2,6 +2,13 @@
 
 Rev 0.1, plan only. Base: main at 5132e7f72.
 
+**Rev 0.4, PR 1b's spec (signals), agreed by Main, Review and the Codex track on 2026-12-17 before this text; base main 138d325c4:**
+- **The maintainer's two decisions (on #1637):** Q-1b-1 (c), a separate entry `signalFlow(_:call:signal:)` whose signal type is fixed at the start; `flow(...)` is unchanged. Q-1b-2 (a), a step in a signal flow has a second body, `onSignal`, whose return type has no `.wait`, with `FlowError.waitOnSignal` as the erased path's backstop. §3.2.1 is the typed spelling: one generic builder with a sixth policy parameter, `Signals`, so the links and the exits aren't duplicated (P8).
+- **Beyond Q-1b-2: no step wait in a signal flow** (§3.2.2). Both bodies of a signal flow's step return a type with no `.wait`, so no signal ever meets a parked caller. This narrows (a); the maintainer decided it on 2026-12-17 (S2', recorded on #1637), and the alternative stays named there as the way to relax it later.
+- **A signal is never a run's own wake** (the Codex track's C3, Review's S2). While an instance's queue isn't empty, a new signal is appended to it, even at a step link. A non-signal own wake that a signal run's `.request`, `.open` or `.exit` consumes is counted (`flows.wakesConsumed`), not refused (§3.2).
+- **The group is per definition** (Review's S3): the engine's index is keyed by (definition, group), and the bound must be at least 1 (a build refusal). A signal of the wrong type, or to an instance of another definition, is refused and counted before it is delivered or queued (`flows.signalsRefused`).
+- **Deferred:** a trigger-started `signalFlow(_:trigger:signal:)`, until M4's PR needs one (no API ahead of its user).
+
 **Rev 0.3, with PR 1a (Review's early read of the typed spelling, relayed by Main, 2026-12-16):**
 - **The answer becomes unrepresentable twice, with a runtime refusal only as a backstop** (Rust/Tokio's `oneshot::Sender::send(self)`). `FlowStep.answer: FlowAnswerToken?` is a `~Copyable` token with an engine-only init, present only while the instance's caller is unanswered; `reply(_:)` consumes it and returns a `~Copyable` `FlowReply` that only the engine reads. `canAnswer` is dropped. The token and the wake are the body's own `consuming` parameters (`{ model, frame, step, wake, answer in … if let token = consume answer { … token.reply(v) } }`), and `FlowStep` is copyable (instance, call, now): a host in another module, as every real host is, can't partially consume a noncopyable step (P6). P4's single-module spelling, `consume step.answer`, is superseded. This replaces rev 0.1's engine-owned answer value; the engine still stages the reply with the caller's clear as one write of the round (X4), and a dropped token means "not yet", never "answered nil".
 - **Presence comes from the staged caller**, so a second body run in one step after an answering run gets nil. D2's `callersAtStart` is read only by the settlement after a failed final check.
@@ -164,17 +171,65 @@ func flowInstances(group: String) -> [FlowInstanceID]   // reads; the host reads
   - **Bounded:** the definition's `signalBound` (default 8). One more ends the instance with `FlowError.signalBound`, the framework's answer to its caller.
   - **Delivered once,** at the next step link's first run, before that run's own wake. Each postponed signal is removed as it runs.
   - **The composition (Review's should on rev 0.1):** the step's runs are a sequence of wakes over the staged state, all in one step. First come the postponed signals, oldest first, then the run's own wake (`.first`, or the result that brought the instance there). Each run sees the model and the staging the previous run left.
-    - **A signal run may not return `.wait` (D3).** A barrier wait belongs to a link's own wake. A signal run that returns one is the framework's refusal (a debug trap, `FlowError.waitOnSignal` in release). Statically, the typed builder's signal wake has no `.wait` in its return type.
+    - **A signal run may not return `.wait` (D3).** A barrier wait belongs to a link's own wake. A signal run that returns one is the framework's refusal (rev 0.4.1: a uniform refusal in both builds, below). Statically, the typed builder's signal wake has no `.wait` in its return type. Rev 0.4: no run of a signal flow's step may return `.wait`, its own wake included (§3.2.2). The erased check is one more arm of the pre-stage chain (`Flow.swift:2643–2647`, with `stepWaitWithAnswer`, `stepKeepAfterResult` and `stepWaitWithoutCaller`): a uniform refusal in both builds, never a debug trap, so its row runs in debug as in release (rev 0.4.1, Review's should on #1658). It has its own `FlowMutations` switch (`waitInSignalFlowStagedFirst`), and the error is renamed `FlowError.waitInSignalFlow` (Review's nit: it no longer refuses only a signal run). This replaces rev 0.1's "debug trap, error in release" for this check.
+    - **Rev 0.4: a signal is never the own wake** (the Codex track's C3). While the queue isn't empty, a signal that arrives is appended to it (FIFO, counted against the bound), even when the instance is at a step link. Only a non-signal wake (`.first`, `.result`, `.failure`, `.timer`) is a sequence's own wake. Otherwise a signal that arrived behind a backlog, at a step link with a request out, would run as the own wake, and an earlier signal's `.request` would consume it unseen. So with A, B and C queued, A's request out, and D arriving: D goes behind C. At the result's run, B, C and D run before the result. If B requests, C and D stay queued for that request's result. If B opens, C and D are carried to the next step link. If B exits (or `exitAbandoning`), C and D are dropped and counted. The runtime check behind this: when the own wake's body runs, the queue is empty (a debug assert; mutant `ownWakeBeforeQueue`).
     - A run that returns `.keep` or `.idle` lets the next wake in the sequence run. Its timer change is applied, and a later run may change it again.
-    - A run that returns `.request`, `.open` or `.exit` ends the sequence. Its result is the step's. The run's own wake is consumed and doesn't run.
+    - A run that returns `.request`, `.open` or `.exit` ends the sequence. Its result is the step's. The run's own wake is consumed and doesn't run. Rev 0.4 (Review's S2): it is counted, `flows.wakesConsumed`. A consumed `.result` drops its value, and a consumed `.result` or `.first` releases its opaque payload unread (§3.4). It is counted, not refused: a cancelling signal that exits while a result waits behind it is the supersede it means to be, M2's `awaiting` cell made one wake earlier. A flow that declares `mustArrive` never postpones, so it never consumes a wake this way.
     - Signals still queued when a sequence ends this way stay queued for `.request` and `.open`: they are delivered at the next step link's first run, or at this link's next wake. For `.exit` they are dropped and counted (`flows.signalsDropped`).
     - An `answer` set by any run in the sequence is the round's one answer. A run after an answering run gets no token, so it can't answer again (rev 0.3; §3.1).
   - **Ordered against results** by the core's input order. A signal's sender input and a result input step in the order the core takes them. A postponed signal is always delivered before any wake that comes later.
   - **Dropped and counted when the instance never reaches a step link:** it exits, fails or is ended first (`flows.signalsDropped`). A signal has no caller, so nobody is answered.
-  - **A definition that needs every signal** declares `signalsMustArrive`. The builder then requires its first link to be a step link and every later non-step link to come after its last step link, so a signal can't be postponed, only dropped after the end. M2 and M4 declare it; their links are all step links.
+  - **A definition that needs every signal** declares `signalsMustArrive` (rev 0.4: `signalFlow(…, mustArrive: true)`, §3.2.1). The builder then requires its first link to be a step link and every later non-step link to come after its last step link, so a signal can't be postponed, only dropped after the end. M2 and M4 declare it; their links are all step links.
 - **E1, the commit order for `abandons` and every walk** (P3 red; P7). An exit's abandoned request is filed while the instance's key is live. It is then retired at once (in `flows.retiring`, so its late result routes as a late result, not unmatched). Then the key ends, and only then is the record dropped. This is P20's Turn order. `finishStep` today drops the removed records and ends their keys before it files the step's requests (`Flow.swift:2927–2955` at 5132e7f72), so an abandoned request finds no record (P3's red cell). The same order holds in `flowEndAll`'s walk and in `flowEnd(where:)`, and in the retirement bookkeeping of the removed records' loop: what an instance filed in its last step is retired by the same walk that ends its key, never left unfiled.
 - **A host's entry, never a link body's.** A body signalling another instance would re-enter the engine inside a step, so the deciding tripwire traps it, as it traps a request filed between validate and apply.
-- **The group is the engine's.** It is written at the begin and removed at the exit, so the host keeps no index and no end hook (#1632's `actionsBySession` goes).
+- **The group is the engine's.** It is written at the begin and removed at the exit, so the host keeps no index and no end hook (#1632's `actionsBySession` goes). Rev 0.4 (Review's S3): the index is keyed by (definition, group), so two definitions that both group by a session's ID don't share a namespace. The erased entries take the definition by its start or its index, never its name: `flowSignal(_ start:, group:…)` / `flowSignal(definition: Int, group:…)`, `flowInstances(definition:group:)`, the start checked as `flowBegin` checks it (index and registration token). `FlowSet.add` doesn't refuse a duplicate name (`FlowBuilder.swift:876–883`), so a key by name would let two definitions share a group namespace again (rev 0.4.1, Review's should on #1658). The group function is `@Sendable (Call) -> String`, pure, evaluated once at the begin.
+- **Rev 0.4, the entries' refusals** (Q7; the Codex track's C5). An entry by instance checks the instance's definition: the typed entry checks it is the start's definition, and the erased entry checks that the definition takes signals and that the signal passes its `FlowTypeCheck`. A mismatch is refused and counted (`flows.signalsRefused`) before anything is delivered or queued, as `stepAnswerWithoutCaller` is: a host value, never a trap. So the `preconditionFailure` in `typedWake` for a plain definition's `.signal` stays unreachable. It stays as the engine-invariant backstop (as `flowCast` is), its message reworded: "a plain definition's step got a signal: the entry refuses it".
+- **Rev 0.4, the bound:** at least 1. Zero or a negative bound is a build refusal in `end()`, with the other build checks, as is `mustArrive`'s link layout.
+
+### 3.2.1 The typed spelling (rev 0.4; Q-1b-1 (c), Q-1b-2 (a))
+
+```swift
+package protocol FlowSignalPolicy { associatedtype Signal: Sendable }
+package enum FlowNoSignals: FlowSignalPolicy { typealias Signal = Never }   // Never is PlainData, not FlowValue
+package protocol FlowTakesSignals: FlowSignalPolicy where Signal: FlowValue {}
+package enum FlowSignals<S: FlowValue>: FlowTakesSignals { typealias Signal = S }
+
+package struct Flow<M, Origin, Call, Carried, Waits, Signals: FlowSignalPolicy>   // a sixth parameter, as `Waits` is
+static func flow<Call>(_ name: String, call: Call.Type) -> Flow<Self, FlowCaller, Call, Call, FlowCallerWaits<Self>, FlowNoSignals>
+static func signalFlow<Call, S>(_ name: String, call: Call.Type, signal: S.Type,
+                                group: (@Sendable (Call) -> String)? = nil, bound: Int = 8, mustArrive: Bool = false)
+    -> Flow<Self, FlowCaller, Call, Call, FlowCallerWaits<Self>, FlowSignals<S>>
+
+extension Flow where Signals == FlowNoSignals { func step(…) }        // today's two overloads, unchanged
+extension Flow where Signals: FlowTakesSignals {                     // the same two, each with a required onSignal
+    func step<Ask, Resolved, Next>(_ label: String, resolves:, yields:, maxRuns:, failures:, run:,
+        _ body: (inout M, inout M.Frame, FlowStep, consuming FlowStepWake<Resolved, Never>, consuming FlowAnswerToken?)
+            -> FlowStepTo<M, Ask, Next, FlowNoWaits>,
+        onSignal: (inout M, inout M.Frame, FlowStep, Signals.Signal, consuming FlowAnswerToken?)
+            -> FlowStepTo<M, Ask, Next, FlowNoWaits>) -> Then<Next>
+}
+// FlowEnding gains `Signals` too; end() splits: TypedFlow<M, Origin, Call> for FlowNoSignals,
+// TypedSignalFlow<M, Origin, Call, S> for FlowSignals<S>. FlowSet.add on a TypedSignalFlow returns
+// FlowSignalStart<M, Origin, Call, S>: a FlowStart (`.start`, for flowBegin) and the typed entries
+//   flowSignal(_ start: FlowSignalStart<…, S>, instance:, _ signal: S, …) / flowSignal(_ start:, group:, _ signal: S, …)
+```
+
+- **One builder, one split.** Every builder extension today leaves `Signals` unconstrained, so validate, gate, prepare, apply, wait and every exit are shared as they are, and `Then<Next>` carries the policy. Only `step` splits, by two extensions: `where Signals == FlowNoSignals` and `where Signals: FlowTakesSignals`, a refining protocol, so no method needs a generic of its own (P8 u2, u3). The commit links that move `Waits` to `FlowNoWaits` keep `Signals`. `FlowEnding` gains the parameter, every exit transition threads it, and `end()` has two constrained overloads over one shared assembly of the definition (Review's G1, the Codex track's C1; P8 u9–u13). The cost: the 11 spellings of `Flow<…>` outside `FlowBuilder.swift` (8 in `TransportAdapter+Flows.swift`, 3 in the turns' tests) gain the parameter; `FlowEnding<` has none outside. `TypedFlow` and `FlowStart` keep three parameters (27 spellings untouched).
+- **Rejected:** a wrapper `SignalFlow` that forwards every builder (the duplication the maintainer ruled out); the signal type in `Origin` (`FlowSignalCaller<S>`), which needs a twin of every `Origin == FlowCaller` extension; `Never: FlowValue` for `FlowNoSignals` (the Codex track's C2), which would make the `Ask: FlowValue` overloads visible to a step that files no request.
+- **`onSignal`** gets the signal as a plain copyable value, not a wake, and the answer token, because any run of the sequence may answer (§3.2, rev 0.3). It is required on every step of a signal flow: a default would hide a missed case, and a step that ignores signals says `.keep()`. `.keep` with no request out means "stay as you are", and the next wake still comes (a row).
+- **The erased link is unchanged:** `FlowLink.step` keeps one body, and the typed wrapper routes the erased `.signal(v)` to `onSignal` and every other wake to `body`. The main body's wake stays `FlowStepWake<Resolved, Never>` in both kinds, and a switch over it needs no `.signal` case (P8 u1).
+- **`.wait` moves:** `FlowStepTo.wait` and `FlowGate.wait` / `wait(until:)` move into an extension `where Waits == FlowCallerWaits<M>`, taking `M.BarrierKey`, and the `as? M.BarrierKey` casts in the erasure go. A post-commit link and both bodies of a signal step then can't spell `.wait` at all, not even with a `Never` key (P8 u4, u4b, u5; P9 against the built module).
+- **Group, bound, `mustArrive`:** parameters of the entry, so the signal settings sit where the signal type is declared, read in one place at the flow's head (Main's call). `FlowEnding.generation` shows that a chained modifier typed on `Call` would also work; the entry was chosen for reading, not out of necessity.
+- **Deferred:** `signalFlow(_:trigger:signal:)`, until M4's PR needs it (the Codex track's Q4).
+
+### 3.2.2 Beyond Q-1b-2: no step wait in a signal flow (rev 0.4; decided 2026-12-17, S2')
+
+Q-1b-2 (a) as decided removes `.wait` from `onSignal`. Rev 0.4 also removes it from the main body of every step in a signal flow: both bodies return `FlowStepTo<…, FlowNoWaits>` (P8 u4b).
+- **Why:** a step that returned `.wait` parks its caller at the barrier, and a signal can arrive there. If `onSignal` then answers, opens or requests, something must remove the barrier wait and ignore its late release (`Flow.swift:1741`, `:1814`, `:3035–3067`): a new path with its own rows (the Codex track's C3). With no step wait in a signal flow, no signal meets a parked step.
+- **The cost:** a signal flow that needs a barrier wait puts it in a gate. A signal that arrives at a gate is postponed, as at any non-step link. The gate's wait and release are unchanged, and if its wait times out (`onFailure`), its queued signals are dropped and counted (a row).
+- **A limit this leaves:** with `mustArrive`, a gate can only come after the last step link (§3.2), so a signal flow can't both need every signal and wait at a barrier before its steps. Neither M2 nor M4 needs that (rev 0.4.1, Review's nit on #1658).
+- **Nobody loses anything today:** §4.2's M2 steps and §4.3's M4 steps return no `.wait`. M4's parks are the host's waiters, not a step's (§4.3).
+- **The alternative, the way to relax it later:** a parked step counts as "elsewhere". Its signals are postponed until the release and delivered before the `.released` own wake, so no wait is ever removed. Its cost: a signal can't end a parked caller's wait now. The maintainer chose the narrowing (S2', 2026-12-17, on #1637); this alternative is the path if a consumer later needs a step wait in a signal flow.
 
 ### 3.3 What the host gets back
 
@@ -399,6 +454,17 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 - **The settled answer (X4):** each arm of M2's step that sets `answer`, with the final check failed in that step: the frame chain gets the abandonment answer once, and no `.actionAnswer` is sent.
 - **E1's rows:** P3's red cell, red first at the engine's base. Then the same order under `flowEndAll` and `flowEnd(where:)` with an abandoned request filed in the ending step: the worker launches cancelled, and its late result routes as late, not unmatched.
 - **P3's postponed-signal rows:** FIFO order; delivery before the run's own wake; the bound; dropped and counted on an exit before a step link; `signalsMustArrive`'s build refusals.
+- **Rev 0.4's rows** (PR 1b; each red first, each rule with a `FlowMutations` switch; the Codex track's matrix, C6):
+  - **the backlog (C3):** A, B and C queued, A requests, D arrives while A's request is out: D is queued behind C, never run as the own wake. Then B requests: C and D stay queued for its result. B opens: C and D are carried to the next step link. B exits, and again with `exitAbandoning`: two dropped, counted;
+  - **a consumed own wake (S2):** a signal run's `.request`, `.open` and `.exit` each with a `.result` own wake, a `.first(payload:)` own wake, and a `.failure(error)` own wake (a `failures: true` link): `flows.wakesConsumed` counts it, the result or the error isn't delivered, and the payload is released (a weak reference's probe);
+  - **the own wake sees an empty queue:** the debug assert, and the mutant `ownWakeBeforeQueue` (the own wake runs before the queue) killed by the backlog row;
+  - **exactly once:** every queued signal runs once or is counted once (`signalsDropped`), over open, exit, `exitAbandoning`, the bound's overflow, and a stale request's result;
+  - **the bound:** the ninth signal at the default bound ends the instance with `FlowError.signalBound`, its caller answered once; `bound: 0` is a build refusal;
+  - **no step wait in a signal flow (§3.2.2):** an erased step of a signal definition that returns `.wait`, from its own wake and from a signal, is refused before the answer or the owes are staged (`FlowError.waitInSignalFlow`); a gate's wait in a signal flow postpones its signals, delivered after the release, and dropped and counted when the wait times out;
+  - **`.keep` from `onSignal` with no request out:** the instance stays, and its timer's wake still comes;
+  - **the group:** two definitions grouped by the same string: a signal by (definition, group) reaches only its definition's instances, in instance order;
+  - **the entries' refusals (Q7):** a signal of the wrong type to the erased entry; a signal to an instance of a plain definition; a typed start's signal to an instance of another definition. Each is refused and counted, nothing is delivered or queued;
+  - **the typed API, must-not-compile (CI, against the real module; P8's cells):** a signal step without `onSignal`; a plain step with one; `.wait` in either body of a signal step; a signal of the wrong type to a typed start; a signal to a plain start.
 - **The composition's rows:**
   - two postponed signals that each return `.keep`, then the own wake runs: three runs in one step, in order, each seeing the previous run's model writes;
   - **the first postponed signal exits:** nothing else runs. The second postponed signal and the own wake don't run, the second signal is counted in `signalsDropped`, and the caller is answered once;
@@ -416,7 +482,7 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 
 ## 6. Pull requests
 
-1. The engine: the step link, signals, owed effects, the late result's definition and `FlowCall.name`, with §5's engine rows. `SwiftStateTurns` only.
+1. The engine: the step link, signals, owed effects, the late result's definition and `FlowCall.name`, with §5's engine rows. `SwiftStateTurns` only. Split in two: 1a, the step link (merged, #1650); 1b, signals and §3.2.1's typed spelling (rev 0.4), which also touches the 11 `Flow<…>` spellings (`SwiftStateTreeTransport` and the turns' tests). 1b also rewrites `runStepRound`'s `let stepWake: FlowStepWake<…> = switch woke {…}` as a switch statement with a one-line comment citing #1660: a 6.4.3 +Asserts compiler crashes in its MoveOnlyChecker on that switch expression over a `~Copyable` enum (release toolchains compile it). 1b's new code over `~Copyable` wakes uses statements, not `if`/`switch` expressions, for the same reason.
 2. M1 onto a flow. 3. M2 onto a flow (after #1632 merges as it is). 4. M4 onto a flow. Each is a behavior-preserving move, with its rows unchanged.
 
 ## 7. The checklist's rows
@@ -485,3 +551,77 @@ Probes: P6 — rev 0.3: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-sig
 
 Probes: P7 — rev 0.3 (Review's F2a and F3 on #1650): `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P7-api-checks.sh` (with its five `P7-*.swift` files), output `P7-api-checks.out`.
 - **P7:** host-module code compiled with `-emit-sil` against the built `SwiftStateTurns` module at this PR's head (debug, Swift 6.4.2, macOS). Refused: an answer on `.wait`, erased and typed ("extra argument 'answer' in call"); a host module minting a token ("'FlowAnswerToken' initializer is inaccessible due to 'internal' protection level"). Compiles: `.wait` with no answer (the control); `FlowAnswerToken.harness()` from a host module, which is `package` because the harness is another module (`@_spi` refuses a non-public declaration: "only public and open declarations can be '@_spi'"), so `HarnessOnlyLintTests` keeps its calls under `Sources/SwiftStateTurnsTesting`.
+
+Probes: P8 — rev 0.4: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P8-builder-sharing.sh` (with `P8-signals-lib.swift` and fourteen `P8-u*.swift` files), output `P8-builder-sharing.out`.
+- **P8:** a mirror of the builder with the sixth policy parameter, on the real bounds (`FlowValue: PlainData, Sendable`, `Never` PlainData only), built as its own module; each use file compiled against it with `-emit-sil`, as every real host is another module (P6). Standalone files, at main 138d325c4, Swift 6.4.2 on macOS. Verified: both kinds share the builders and the ending, each kind takes only its own `step`, neither body of a signal step nor a post-commit step can spell `.wait`, `end()` → `add` → start keeps the signal type, and the typed entries refuse another type and a plain start. Inferred closure parameters that consume the wake and the token compile in both bodies (no P5/P6 compiler bug), and a body's switch needs no case for the `Never`-payload `.signal`. The first run's mirror declared `Never: FlowValue`, which hid the Codex track's C2; every cell below is the rerun on the real bounds. Output, verbatim:
+
+```
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+lib: builds
+P8-u1-shared: compiles (SIL)
+P8-u2-signal-step-without-onsignal: error: referencing instance method 'step(_:yields:_:)' on 'Flow' requires the types 'FlowSignals<MatchSignal>' and 'FlowNoSignals' be equivalent
+P8-u3-plain-step-with-onsignal: error: referencing instance method 'step(_:yields:_:onSignal:)' on 'Flow' requires that 'FlowNoSignals' conform to 'FlowTakesSignals'
+P8-u4-wait-in-onsignal: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u4b-wait-in-signal-step-body: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u5-wait-post-commit: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u6-generic-helper: compiles (SIL)
+P8-u7-wrong-signal-type: error: cannot convert value of type '@Sendable (inout Model, String, consuming Token?) -> StepTo<Int, FlowNoWaits>' to expected argument type '@Sendable (inout Model, FlowSignals<MatchSignal>.Signal, consuming Token?) -> StepTo<Int, FlowNoWaits>' (aka '@Sendable (inout Model, MatchSignal, consuming Optional<Token>) -> StepTo<Int, FlowNoWaits>')
+P8-u8-onsignal-answers-twice: error: 't' consumed more than once
+P8-u9-end-typed: compiles (SIL)
+P8-u10-plain-end-as-signal: error: cannot convert value of type 'TypedFlow<Int>' to specified type 'TypedSignalFlow<Int, MatchSignal>'
+P8-u11-add-start-signal: compiles (SIL)
+P8-u12-signal-wrong-type: error: cannot convert value of type 'String' to expected argument type 'FlowSignals<MatchSignal>.Signal' (aka 'MatchSignal')
+P8-u13-signal-to-plain-start: error: cannot convert value of type 'FlowStart<Int>' to expected argument type 'FlowSignalStart<C, Int>'|error: generic parameter 'C' could not be inferred
+```
+
+  **On the pinned version (rev 0.4.1):** the same script at a173e028d (the probe files as here), run by a cloud worker on Linux with the 6.4.3 release toolchain (`Swift version 6.4.3 (swift-6.4.3-RELEASE)`, x86_64, the VM's toolchain, not the image). The lib line and all fourteen cells are identical to the macOS 6.4.2 run; only the header differs. Its output, verbatim:
+
+```
+# commit a173e028d1611c90d9d9331293039bbd92f25f03 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+lib: builds
+P8-u1-shared: compiles (SIL)
+P8-u2-signal-step-without-onsignal: error: referencing instance method 'step(_:yields:_:)' on 'Flow' requires the types 'FlowSignals<MatchSignal>' and 'FlowNoSignals' be equivalent
+P8-u3-plain-step-with-onsignal: error: referencing instance method 'step(_:yields:_:onSignal:)' on 'Flow' requires that 'FlowNoSignals' conform to 'FlowTakesSignals'
+P8-u4-wait-in-onsignal: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u4b-wait-in-signal-step-body: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u5-wait-post-commit: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u6-generic-helper: compiles (SIL)
+P8-u7-wrong-signal-type: error: cannot convert value of type '@Sendable (inout Model, String, consuming Token?) -> StepTo<Int, FlowNoWaits>' to expected argument type '@Sendable (inout Model, FlowSignals<MatchSignal>.Signal, consuming Token?) -> StepTo<Int, FlowNoWaits>' (aka '@Sendable (inout Model, MatchSignal, consuming Optional<Token>) -> StepTo<Int, FlowNoWaits>')
+P8-u8-onsignal-answers-twice: error: 't' consumed more than once
+P8-u9-end-typed: compiles (SIL)
+P8-u10-plain-end-as-signal: error: cannot convert value of type 'TypedFlow<Int>' to specified type 'TypedSignalFlow<Int, MatchSignal>'
+P8-u11-add-start-signal: compiles (SIL)
+P8-u12-signal-wrong-type: error: cannot convert value of type 'String' to expected argument type 'FlowSignals<MatchSignal>.Signal' (aka 'MatchSignal')
+P8-u13-signal-to-plain-start: error: cannot convert value of type 'FlowStart<Int>' to expected argument type 'FlowSignalStart<C, Int>'|error: generic parameter 'C' could not be inferred
+```
+
+  The PR's must-not-compile rows run the same cells against the real module on CI.
+
+Probes: P9 — rev 0.4.1: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P9-onsignal-no-wait.sh` (with `P9-wait-before-commit.patch` and five `P9-*.swift` files), output `P9-onsignal-no-wait.out`.
+- **P9:** applies `P9-wait-before-commit.patch` (`FlowStepTo.wait` and `FlowGate.wait` / `wait(until:)` into `where Waits == FlowCallerWaits<M>`, taking `M.BarrierKey`, the erasure's casts gone), builds the package with its tests (`swift build --build-tests`, so a test caller of the moved statics would fail the build: none does; the Codex track's C6), then compiles host-module files with `-emit-sil` against the built module, as P7, and reverts. Run at a173e028d, a plan-only commit on main 138d325c4 (its `Sources/`, `Tests/` and `Package.swift` identical), which the output's header names; Swift 6.4.2 on macOS, debug. Verified: a pre-commit step and gate spell `.wait`; `FlowNoWaits` (both bodies of a signal step, and a post-commit link) and a generic wait policy refuse it, for a step and for a gate, each for its wait policy (matched on meaning). The first run's negative cells passed a `Never` or `W.Key` value and were refused for its conversion instead; the cells now pass a valid `M.BarrierKey`, and this is the rerun. Output, verbatim:
+
+```
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# run at a173e028d (a plan-only commit on 138d325c4: Sources/, Tests/ and Package.swift identical) + P9-wait-before-commit.patch
+package build (with tests): succeeds
+P9-wait-pre-commit: compiles (SIL)
+P9-wait-no-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:owes:)' on 'FlowStepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits<M>' be equivalent
+P9-wait-generic-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:owes:)' on 'FlowStepTo' requires the types 'W' and 'FlowCallerWaits<M>' be equivalent
+P9-gate-no-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:)' on 'FlowGate' requires the types 'FlowNoWaits' and 'FlowCallerWaits<M>' be equivalent
+P9-gate-generic-waits: refused for its wait policy — error: referencing static method 'wait(_:timeout:)' on 'FlowGate' requires the types 'W' and 'FlowCallerWaits<M>' be equivalent
+```
+
+Probes: P10 — rev 0.4.1: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P10-signal-sequence.sh` (with `P10-signal-sequence.patch`), output `P10-signal-sequence.out`.
+- **P10:** the mechanics only, on a throwaway engine patch: a signal queue in the record, a prototype signal entry, a `stepP10` link with an `onSignal` body, a `wakesConsumed` count and one probe test, run with holds only, three runs. Run at 18f072e1d, plan-only commits on main 138d325c4 (`Sources/`, `Tests/` and `Package.swift` identical), Swift 6.4.2 on macOS, debug. The script applies the patch, runs the test, and reverts. The scenario: signals 1, 2 and 3 reach an instance parked at a gate and are queued. The release brings it to a step link, and signal 1 runs first and requests, which consumes the own `.first` (counted). Signal 4 arrives while that request is out and the queue holds 2 and 3, so it is queued behind them. The result's step runs 2, 3 and 4, then the own wake (the result). Signal 2 answers the caller; 3 and 4, after it, get no token. Verified: the sequence's order (the queue, then the own wake, each run seeing the last one's writes: `after n`); a signal behind a backlog is queued, never the own wake (the Codex track's C3); the consumed own wake is counted once; a run after an answering run gets no token; the caller is answered once (`success 2`). The first run was red in the probe's own wiring (it waited for "begun", and the actor's board opens "begun #1"), never reaching a signal; this is the rerun. The rest of the Codex track's matrix is §5's red-first rows. Output, verbatim:
+
+```
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# run at 18f072e1d (plan-only commits on 138d325c4: Sources/, Tests/ and Package.swift identical) + P10-signal-sequence.patch · macOS debug
+swift test rc=0
+✔ Suite "P10: the signal sequence (#1637 1b probe)" passed after 0.004 seconds.
+✔ Test "queued signals run before the own wake; a signal behind a backlog is queued; a consumed own wake is counted" with 3 test cases passed after 0.004 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.004 seconds.
+P10 run 1: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2
+P10 run 2: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2
+P10 run 3: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log ["sig 1 after 0", "sig 2 after 1 token true", "sig 3 after 2 token false", "sig 4 after 3 token false", "result 100 after 4"]; wakesConsumed 1; answer success 2
+```

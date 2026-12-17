@@ -1,0 +1,81 @@
+--- a/Sources/SwiftStateTurns/FlowBuilder.swift
++++ b/Sources/SwiftStateTurns/FlowBuilder.swift
+@@ -52,23 +52,28 @@
+ package struct FlowGate<M: FlowHost, Ask: Sendable, Resolved: Sendable, Next: FlowValue, Waits: FlowWaitPolicy> {
+     enum Step {
+         case open(Next)
+-        case wait(Waits.Key, Duration?)
+-        case waitUntil(Waits.Key, TurnInstant)
++        case wait(M.BarrierKey, Duration?)
++        case waitUntil(M.BarrierKey, TurnInstant)
+         case request(Ask, Duration?)
+         case after(Duration)
+     }
+     let step: Step
+ 
+     package static func open(_ value: Next) -> Self { .init(step: .open(value)) }
++    /// Runs the gate again after `delay`: a re-check is deferred, never a loop in one step.
++    package static func after(_ delay: Duration) -> Self { .init(step: .after(delay)) }
++}
++
++/// Only before the commit link (#1637 1b, P9): past it, and in a signal flow's steps, `.wait`
++/// can't be spelled.
++extension FlowGate where Waits == FlowCallerWaits<M> {
+     /// Parks the caller on `key` until its release, or `timeout`.
+-    package static func wait(_ key: Waits.Key, timeout: Duration? = nil) -> Self { .init(step: .wait(key, timeout)) }
++    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil) -> Self { .init(step: .wait(key, timeout)) }
+     /// Parks the caller on `key` until its release, or until `instant` on the core's clock: an
+     /// absolute deadline, so a re-park (the gate run again after a release that leaves it short)
+     /// keeps it, where `timeout:` takes a fresh budget at each park (#1291). An instant already
+     /// passed expires the wait when it is filed.
+-    package static func wait(_ key: Waits.Key, until instant: TurnInstant) -> Self { .init(step: .waitUntil(key, instant)) }
+-    /// Runs the gate again after `delay`: a re-check is deferred, never a loop in one step.
+-    package static func after(_ delay: Duration) -> Self { .init(step: .after(delay)) }
++    package static func wait(_ key: M.BarrierKey, until instant: TurnInstant) -> Self { .init(step: .waitUntil(key, instant)) }
+ }
+ 
+ extension FlowGate where Ask: FlowValue, Resolved: FlowValue {
+@@ -550,11 +555,8 @@
+             case .open(let next):
+                 return .open(Gated(value: next, waited: !wake.isFirst))
+             case .wait(let key, let timeout):
+-                // `Waits.Key` is the host's barrier key wherever a `.wait` can be built.
+-                guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
+                 return .wait(key, timeout: timeout)
+             case .waitUntil(let key, let instant):
+-                guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
+                 return .waitUntil(key, until: instant)
+             case .request(let ask, let deadline):
+                 // `Ask` is a `FlowValue` wherever a `.request` can be built.
+--- a/Sources/SwiftStateTurns/FlowStepBuilder.swift
++++ b/Sources/SwiftStateTurns/FlowStepBuilder.swift
+@@ -29,13 +29,6 @@
+     package static func idle(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+         Self(.idle(timer: timer, answer: answer, owes: owes))
+     }
+-    /// Parks the caller on `key` until its release (`.released`) or `timeout` (`onFailure`). It
+-    /// takes no answer: the caller it parks is the one an answer would release.
+-    package static func wait(_ key: Waits.Key, timeout: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
+-        // `Waits.Key` is the host's barrier key wherever a `.wait` can be built.
+-        guard let key = key as? M.BarrierKey else { preconditionFailure("a step's wait key is the host's barrier key") }
+-        return Self(.wait(key, timeout: timeout, owes: owes))
+-    }
+     /// On to the next link with `value`.
+     package static func open(_ value: Next, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+         Self(.open(value, answer: answer, owes: owes))
+@@ -46,6 +39,15 @@
+     }
+ }
+ 
++extension FlowStepTo where Waits == FlowCallerWaits<M> {
++    /// Parks the caller on `key` until its release (`.released`) or `timeout` (`onFailure`). It
++    /// takes no answer: the caller it parks is the one an answer would release. Only before the
++    /// commit link: a post-commit step and a signal flow's `onSignal` (P9) can't spell it.
++    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
++        Self(.wait(key, timeout: timeout, owes: owes))
++    }
++}
++
+ extension FlowStepTo where Ask: FlowValue {
+     /// Files a request: the link's `run` takes `ask` in the worker; its result wakes the body
+     /// (`.result`). A request still in flight is retired first.

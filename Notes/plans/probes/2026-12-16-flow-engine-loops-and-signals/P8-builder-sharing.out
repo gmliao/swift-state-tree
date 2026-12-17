@@ -1,0 +1,16 @@
+# commit 138d325c46e404b9d3b63704788cec30bada821f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+lib: builds
+P8-u1-shared: compiles (SIL)
+P8-u2-signal-step-without-onsignal: error: referencing instance method 'step(_:yields:_:)' on 'Flow' requires the types 'FlowSignals<MatchSignal>' and 'FlowNoSignals' be equivalent
+P8-u3-plain-step-with-onsignal: error: referencing instance method 'step(_:yields:_:onSignal:)' on 'Flow' requires that 'FlowNoSignals' conform to 'FlowTakesSignals'
+P8-u4-wait-in-onsignal: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u4b-wait-in-signal-step-body: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u5-wait-post-commit: error: referencing static method 'wait' on 'StepTo' requires the types 'FlowNoWaits' and 'FlowCallerWaits' be equivalent
+P8-u6-generic-helper: compiles (SIL)
+P8-u7-wrong-signal-type: error: cannot convert value of type '@Sendable (inout Model, String, consuming Token?) -> StepTo<Int, FlowNoWaits>' to expected argument type '@Sendable (inout Model, FlowSignals<MatchSignal>.Signal, consuming Token?) -> StepTo<Int, FlowNoWaits>' (aka '@Sendable (inout Model, MatchSignal, consuming Optional<Token>) -> StepTo<Int, FlowNoWaits>')
+P8-u8-onsignal-answers-twice: error: 't' consumed more than once
+P8-u9-end-typed: compiles (SIL)
+P8-u10-plain-end-as-signal: error: cannot convert value of type 'TypedFlow<Int>' to specified type 'TypedSignalFlow<Int, MatchSignal>'
+P8-u11-add-start-signal: compiles (SIL)
+P8-u12-signal-wrong-type: error: cannot convert value of type 'String' to expected argument type 'FlowSignals<MatchSignal>.Signal' (aka 'MatchSignal')
+P8-u13-signal-to-plain-start: error: cannot convert value of type 'FlowStart<Int>' to expected argument type 'FlowSignalStart<C, Int>'|error: generic parameter 'C' could not be inferred
