@@ -111,6 +111,8 @@ Freeze reads and requests from workers run after a hop. In-step clears return dr
 
 Probes: none — rev 3 clarifies delivery sites and defines two red-first P7 cases for PR B. The existing runs measure receive suppression. The new witnesses are acceptance criteria for the implementation PRs.
 
+Probes: none — PR C's revision rewords P12's count requirement to match what its tests pin (one effective actionsEnd per old session; the connection's later end returns 0). The P12 rows in PR C and their mutants are the evidence; no new probe files.
+
 The following files include the temporary patches and raw marker lines. Probe file numbers are separate from the test scenario IDs.
 
 - [`Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/P1-control.md`](probes/2026-12-16-1625-nested-entry-no-mail/P1-control.md) and [output](probes/2026-12-16-1625-nested-entry-no-mail/P1-control.out) record 3,664 pending calls on pre-C-3 main 23aa08917, including 1,048 in the broadcast suite.
