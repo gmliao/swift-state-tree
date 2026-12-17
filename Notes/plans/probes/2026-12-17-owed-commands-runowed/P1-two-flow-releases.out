@@ -1,0 +1,5 @@
+# commit c272b96988e3ca32775a4f2fd71a50c0453de14f · Swift version 6.4.3 (swift-6.4.3-RELEASE), debug, keeper-step-gate image; 3 runs, identical
+PROBE-REL order=[1, 2] answers=["success 1", "success 2"] committed=[100, 201] owed=["owe 1", "owe 2"]
+PROBE-REL order=[2, 1] answers=["success 2", "success 1"] committed=[200, 101] owed=["owe 2", "owe 1"]
+PROBE-REL order=[3, 1, 2] answers=["success 3", "success 1", "success 2"] committed=[300, 101, 202] owed=["owe 3", "owe 1", "owe 2"]
+✔ Test run with 1 test in 1 suite passed after 0.013 seconds.
