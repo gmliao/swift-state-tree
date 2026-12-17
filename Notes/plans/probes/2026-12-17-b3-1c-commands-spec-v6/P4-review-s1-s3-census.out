@@ -1,0 +1,49 @@
+# commit a63677697127c844678376ccc3fc470ea158d385 · source census (git grep / git show), no toolchain
+$ S1: who implements the connection ledger (the default answers nil, not known)
+Sources/SwiftStateTreeTransport/Transport.swift:108:    nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Boo
+Sources/SwiftStateTreeTransport/Transport.swift:156:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:774:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation
+$ S2: a flow round apply gets the model and the frame, no Turn
+313:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next
+323:        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
+335:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+347:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+360:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next
+373:        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
+388:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+404:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+423:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+438:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+460:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+475:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+493:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+509:        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+608:    func applyLink<Next: FlowValue>(_ label: String, _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next) -> FlowLink<M> {
+616:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
+630:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+647:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+669:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+688:        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+$ S2: the lag end and the inbound end are model-only; the actions end ends keys
+92:        case .lagEnd(let sessionID):
+93-            lag.removeValue(forKey: sessionID)
+94-            return .done
+141:    mutating func endInboundQueue(_ sessionID: SessionID) -> Int {
+1:    private mutating func retireAction(_ id: UInt64, _ turn: inout Turn<AdapterMachine>) {
+7:        turn.end(.action(id))
+11:    mutating func endActions(_ sessionID: SessionID, _ turn: inout Turn<AdapterMachine>) -> Int {
+15:            if actions[id]?.awaiting == true { retireAction(id, &turn) }
+$ S2: a mail step can end a key and owe (MailTurn)
+37:    @inlinable public mutating func end(_ key: M.Key) { turn.end(key) }
+$ S3: the keeper has no nonisolated sync-request post; the adapter task path exists
+459:    package nonisolated func requestEntryRelist() {
+4739:    func requestSyncTurn(reason: SyncTurnReason) async -> InTurnSyncResult {
+4740-        await keeper.syncTurnNow(attachment: keeperAttachment, reason: reason, ticket: nil)
+4741-    }
+$ S3: the lag epoch is model state; its change ends the lag syncs
+411:            if epoch == lagTimerEpoch, !lagSyncLive(epoch: epoch) {
+418:            endLagSyncs(&turn)
+421:                lagTimerEpoch += 1
+422:                endLagSyncs(&turn)
+430:            lagTimerEpoch += 1
+431:            endLagSyncs(&turn)
