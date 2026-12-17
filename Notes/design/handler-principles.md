@@ -8,6 +8,34 @@ For how a machine's state is split into sub-models, and where a boundary between
 
 Status: the target. Since #1097 PR B (#1116) the handlers follow rules 1, 3 and 4; the join follows rule 2 only after #1097 step 6, and flows (rule 5) come with #954. Each rule ends with what is still missing.
 
+**Machine and host.** A *machine* (`TurnMachine`) decides. It is pure data: in a step it reads its model, changes it, and writes down what should happen outside (outputs, effects, owed commands). It never touches the outside and never awaits. A *host* (`TurnActor`, sometimes called the adopter) runs the machine. It owns the core, takes inputs in through its entries, steps the core, and turns what the machine wrote down into real actions: it runs effects off the actor (`perform`), sends outputs (`flush`), and runs owed commands after the commit, in the commit's step (from 0a). When an outcome matters, the host brings it back as an input. In the target, the host decides nothing and never writes the model, and its own state outside the model (tasks, timers, connections, waiters) changes only as an effect the model owes (rule 7). Until #546 B3-1c finishes, the adapter's actor code still changes some host state directly; `ActFreezeLint` and the link-worker await lint freeze those sites. The rules below say what each side may do; "the host" in them always means this role.
+
+```mermaid
+flowchart LR
+  subgraph A["Machine A's actor (host A)"]
+    direction TB
+    IN_A["inputs / mail<br/>(send, post, reply credit)"] --> STEP_A["step (a turn)<br/>machine A decides:<br/>reads + writes ITS model"]
+    STEP_A -- "writes down" --> OUT_A["outputs · effects · owed commands"]
+    OUT_A --> HOST_A["host A runs them<br/>(flush · perform · runOwed)<br/>decides nothing, never writes the model"]
+  end
+  HOST_A -- "output (to clients)" --> CLIENTS(("clients"))
+  HOST_A -- "command / effect:<br/>post an INPUT to B's mailbox<br/>(+ a reply credit)" --> IN_B
+  HOST_A -. "query (read only)" .-> MODEL_B
+  subgraph B["Machine B's actor (host B)"]
+    direction TB
+    IN_B["inputs / mail"] --> STEP_B["step: machine B decides<br/>in ITS own turn"]
+    STEP_B --> MODEL_B[("B's model")]
+  end
+  STEP_B -- "reply via the credit<br/>(becomes A's input)" --> IN_A
+  WORLD(("outside world:<br/>connections, timers")) -- "input" --> IN_A
+```
+
+Rules the picture encodes:
+- Arrows into a machine are inputs only.
+- No arrow goes from one actor into another's model except a read-only query.
+- A host only turns what its machine wrote down into actions.
+- A reply comes back as an input through a reply credit, never as a return value that someone awaits inside a link.
+
 ## 1. Data and structure in the DSL, process in the chaining API
 
 Describe data and structure with the result-builder DSL: `Land`, `Rules`, `AccessControl`, `ClientEvents`, `ServerEvents`, `Lifetime`. Describe a process with the chaining API: a handler's stages, and a #954 flow's links. Each thing has one spelling, never two.
@@ -94,6 +122,8 @@ A flow worker's fenced act (`worker.interimAct`) is an interim exception, frozen
 
 **Why.** A window between the decision and its effects is a state the rest of the system can see and act on: a cancel after the insert, a leave or a takeover before the admission, an answer stored for a turn that finds it stale. Each needs its own contract, and #954's plan found six of them in one review round (#1248 round 4) once the join's admission moved after the commit. Removing the window removes the contracts. A port call inside a link body is the same problem in small: its callee is the transport's or a user's code, which can re-enter the keeper while the decision's effects are staged but not yet committed.
 
+**A wait after the commit is a window, even when the next round re-checks.** Re-validating rounds make a window safe to cross. They don't remove it. A committed instance that parks for an external result reopens the window this rule removes. For example, a join that commits, owes a mapping, and idles until the mapping's answer arrives. Each input that can land while it waits (expiry, teardown, a dropped connection, a late answer, a retry) then needs its own re-check: the contract-per-window shape again. If the decision doesn't need the result, the effect is a command and the instance doesn't wait. If it does need the result, it's a request, filed before validate. If it needs neither and the outcome still matters (a failure the host must react to), the outcome comes back as an independent input in its own turn. In 2026-12, a code read of a proposal to let a committed join wait through re-validating rounds counted about seven window contracts, and none for the command shape (#546, issuecomment-7802691241).
+
 **Prior art.** Phoenix's channel `join/3` answers inside the callback, so a join is accepted or refused in one call. Akka Persistence's `persist` stashes new commands between the decision and its handler, so no command sees the half-applied state. Nakama's and Colyseus's matchmaking and room joins each carry window machinery (reservations with timeouts, seat states) once the reservation and the seat are two steps.
 
 **Where it's enforced.**
@@ -137,6 +167,8 @@ Which one to use:
 - You decided, and something should happen once: a command.
 - You decided, and something should keep existing: wanted.
 - The world changed: an input.
+- In a flow, a link's request, filed before validate, only reads, or asks another machine for its decision. It never changes external state itself: the answering machine changes its own state, in its own commit (cross-actor rule 9). A change to external state, such as taking a hold, writing a mapping or registering a session, is an effect a step decides. It takes one of two forms: an owed command that the host runs synchronously in the commit's span, or a core effect (`Turn.request`/`run`) that runs off the actor and returns its outcome as an input. Neither leaves the decision waiting for it. Filing a state change as a link's request instead turns every exit before the commit into an undo: a reservation with compensation.
+- A command never runs another machine's turn. It sends or posts an input to that machine, and that machine's own turn decides. A command that ran another machine's turn synchronously could re-enter the machine whose owed commands are still running (the lag timer's keeper sync re-enters the adapter, #546 B3-1c).
 
 There is no fifth way. Writing state outside the model from outside a turn (`interimAct`) is an exception with an end date (#1427).
 

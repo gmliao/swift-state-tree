@@ -4,13 +4,13 @@
 
 The rules are the architecture's specification: what the turn core and the flow engine are built to guarantee for a machine that runs on them. The ownership table and the review checks below are the hand-checked stand-in for transitional code that doesn't run on them yet (the adapter's membership until B3 lands), and for the gaps no tool covers yet.
 
-Status: the target. Rule 1 is `handler-principles.md` rule 6, read across machines (#1260 lands it). Rules 2–7 are what #1249's plan settled for B3; rule 3's hop clause and rule 8 come from the reviews of #1262 (B3-1's lanes) and #1263 (the keeper's flow items). Each rule says what already enforces it and what only a review checks today.
+Status: the target. Rule 1 is `handler-principles.md` rule 6, read across machines (#1260 lands it). Rules 2–7 are what #1249's plan settled for B3; rule 3's hop clause and rule 8 come from the reviews of #1262 (B3-1's lanes) and #1263 (the keeper's flow items). Rule 9 comes from the 2026-12-17 decision on #546 (commands, not post-commit waits) and #1685. Each rule says what already enforces it and what only a review checks today.
 
 ## 1. One turn from each machine's decision to its effects and its reply
 
 Inside one machine, from the decision to its effects and its reply is one turn (`handler-principles.md`, rule 6). Across machines, each machine's commit follows that rule on its own. The gap between two machines' commits is not a wait after a commit point. It is a saga step, and any compensation runs before the later machine commits.
 
-- A machine that needs another machine's decision files a request before its own commit point, and commits in the step that receives the answer.
+- A machine that needs another machine's decision files a request before its own commit point, and commits in the step that receives the answer. The request is the other machine's input. Whatever it changes there, it changes in that machine's own turn (rule 9). A call that writes another actor's state directly is not a request but a command, owed after the commit (`handler-principles.md` rule 7).
 - The answering machine replies in its own commit's step. It never parks the answer for a later turn.
 - A synchronous answer the commit needs (an admission, a port's verdict) is taken in the commit's own step, after the final check.
 
@@ -99,6 +99,16 @@ Once the host has failed, no exit body runs and no step commits. The engine read
 
 **Enforced by.** The engine's `failStop` rule cases (`FlowEngineRuleTests`) and their mutants (`FlowProbeActor`); with #1263, the exit's read of the host's check (`resultDuringFailedTeardownSkipsOnDrain`). A case per exit kind, and one per host whose check recovers, is a review check.
 
+## 9. Machines change each other only through inputs, and read each other through queries
+
+A machine's state is changed only by its own turns. Another machine that wants a change sends it an input; the input usually comes from that machine's own commit, as an owed command. The receiving machine's turn validates it (a generation, an owner) and applies it. If the answer matters to the sender, it comes back as an input in the sender's own turn. Another machine reads that state through a query, which is answered from the model with no mutation and no await inside the read. A read that a decision needs synchronously is served by an explicit published read model: a snapshot that only the owner's turns write, documented as possibly stale by the time the next input arrives. Readers may decide from it, but the owner re-validates whatever input they send back; that is what keeps a stale snapshot safe. A machine on the turn core has no public method that changes its state outside a turn. Any mutating entry point to host state is to be reachable only through its turn path, by a token only that path can construct (#1428, open).
+
+**Why.** A mutating method that anyone can await means no turn decides when the state changes, in what order, or for whom. Every await between two callers becomes a reentrancy window. Owners, generation compares and undo-on-failure paths then grow as patches over it. `WebSocketTransport.mapSession` (which takes a hold) is today's case, and #1685 moves it.
+
+**Prior art.** Erlang's `gen_server`: `cast` and `call` go in as messages, and only the server's callbacks touch its state. CQRS, for the split between commands and queries. Elm, where outside code never writes the model.
+
+**Enforced by.** The turn core's entries: a model is reachable only as `inout` inside a step. From outside, it is reachable only through the entries (`send`, `query`, and the core's own job entries) and through `read`, a borrowing read between steps. Until #1685, a review checks host-actor APIs (the transport). Once the link-worker await lint lands, it freezes today's direct calls.
+
 ## The ownership table
 
 A plan for a flow across machines fills in one row per point the flow decides, waits on, releases or cleans up. A review checks each row. Every cell is filled: a column that doesn't apply to a row says `none — <reason>` (a lane's handoff has no success point of its own), as a Probes line does. An empty cell is a finding.
@@ -130,5 +140,6 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 | 6 | — | a harness counter for effect applications per entry generation |
 | 7 | — | — |
 | 8 | `FlowEngineRuleTests`' `failStop` cases and their mutants (`FlowProbeActor`); with #1263, the exit's read of the host's check | a table-driven rule case: fail the host outside a check, then drive each exit kind, with a host whose check recovers, and count exit bodies run and steps committed |
+| 9 | the turn core's entries (send, query, job entries, `read`; `inout` model only in a step) | the link-worker await lint (frozen interim calls, once it lands); a token on host-actor mutating methods (#1428); #1685 for the transport |
 
 The rest is the ownership table's review.
