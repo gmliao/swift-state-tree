@@ -1,5 +1,16 @@
 // The machine, the runtime and the step.
 
+#if KEEPER_STEP_BENCH
+/// Only the measured keeper installs this counter. One increment per completed
+/// borrow, including mail and barrier hooks, independent of dispatch ordinals.
+@usableFromInline package struct BenchmarkStepCounts: Sendable {
+    @usableFromInline package var completed = 0
+    @usableFromInline package var cleanAnswers = 0
+    @usableFromInline package var dirtyOutputs = 0
+    package init() {}
+}
+#endif
+
 /// The core's counters, read between steps.
 public struct TurnStats: Sendable, Equatable {
     /// Normal inputs queued now.
@@ -144,6 +155,20 @@ public final class TurnCore<M: TurnMachine> {
         binding = DomainBinding(domain)
     }
 
+    #if KEEPER_STEP_BENCH
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var benchmarkCounts: BenchmarkStepCounts?
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var benchmarkAnswerOutput: (M.Output, M.Key)?
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var benchmarkAnswer = false
+    #endif
     /// Tests: the borrow state between calls (0 when nothing is open).
     package var borrowStateForTesting: Int { borrows }
     /// Whether a step is writing the machine now (the borrow state is -1): a `send` stepping
@@ -696,6 +721,14 @@ public final class TurnCore<M: TurnMachine> {
     }
 
     @inlinable func leaveStep() {
+        #if KEEPER_STEP_BENCH
+        if benchmarkCounts != nil {
+            benchmarkCounts!.completed += 1
+            if benchmarkAnswer && !rt.dirty { benchmarkCounts!.cleanAnswers += 1 }
+            if rt.dirty && !rt.outputs.isEmpty { benchmarkCounts!.dirtyOutputs += 1 }
+        }
+        benchmarkAnswer = false
+        #endif
         borrows = 0
         if let binding {
             binding.pop()
@@ -774,7 +807,14 @@ public final class TurnCore<M: TurnMachine> {
         enterStep(nil)
         defer { leaveStep() }
         var turn = Turn<M>(core: self, input: nil)
+        #if KEEPER_STEP_BENCH
+        benchmarkAnswer = true
+        let answer = machine.answer(query, &turn)
+        if let (output, key) = benchmarkAnswerOutput { turn.emit(output, for: key) }
+        return answer
+        #else
         return machine.answer(query, &turn)
+        #endif
     }
 }
 
