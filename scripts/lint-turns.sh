@@ -163,6 +163,7 @@ Tests/SwiftStateTreeTransportTests/AdapterRecoveryTests.swift 3 the recovery rep
 Tests/SwiftStateTreeTests/KeeperDomainTests.swift 1 two members, the core, a forwarder and the keeper share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)
 Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
 Tests/SwiftStateTurnsTests/NestedEntryTests.swift 1 the nested entry tests synchronously enter a sibling on the same domain executor from a held step (#1625)
+Tests/SwiftStateTurnsTests/Support/OwedMember.swift 2 the owed-command rows enter a sibling member synchronously from a step, and a command crosses into another member to show that the C5 trap of 0a stops it (#546 B3-1c 0a)
 Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift 1 a sibling on the same domain injects a current-incarnation completion after detach and before cancellation (#1625 A3)
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
