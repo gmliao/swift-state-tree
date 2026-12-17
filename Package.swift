@@ -311,6 +311,7 @@ let package = Package(
             name: "SwiftStateTreeAllocationTests",
             dependencies: [
                 "CAllocationCounter",
+                "SwiftStateTurns",
                 "SwiftStateTree",
                 "SwiftStateTreeMacros",
             ],
