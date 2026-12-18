@@ -22,11 +22,6 @@ indirect enum OwedOp: Sendable {
     case hook
 }
 
-/// The hook a clean timer step calls (#1694 H-A). One row sets it; only a "clean" timer reads it.
-enum OwedTimerHook {
-    nonisolated(unsafe) static var hook: (@Sendable () -> Void)?
-}
-
 @PlainData
 @TurnMachine
 struct OwedMachine {
