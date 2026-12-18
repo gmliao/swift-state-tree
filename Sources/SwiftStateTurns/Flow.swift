@@ -467,7 +467,9 @@ struct FlowFence<Access>: Sendable {
 /// (`prepare`, a gate's body, `validate`), `inout` in `apply`. A frameless host writes them
 /// without it (the extension below).
 package enum FlowLink<M: FlowHost>: Sendable {
-    case apply(String, apply: @Sendable (inout M, inout M.Frame, any FlowValue) -> any FlowValue)
+    /// `apply` returns the next value with what the link owes: an owing commit link's commands
+    /// (#546 B3-1c), and nothing for any other apply.
+    case apply(String, apply: @Sendable (inout M, inout M.Frame, any FlowValue) -> FlowApplied<M>)
     /// `supersedes`: the scope this link claims (a `.validate` link runs once), read from the
     /// link's input before its validate, and claimed only when the link accepts: a refused
     /// link supersedes nobody (#1182). `acquires`: a name its apply acquires, provisional until the step commits.
@@ -548,7 +550,7 @@ extension FlowLink {
 /// A frameless host's links (plan §7.5): the same links, with closures that take the model alone.
 extension FlowLink where M.Frame == FlowNoFrame {
     package static func apply(_ name: String, apply: @escaping @Sendable (inout M, any FlowValue) -> any FlowValue) -> Self {
-        .apply(name, apply: { host, _, value in apply(&host, value) })
+        .apply(name, apply: { host, _, value in FlowApplied(apply(&host, value)) })
     }
 
     package static func prepare(
@@ -2641,8 +2643,10 @@ extension FlowHost {
         let decided = decision.run(&self, &frame, input)
         #endif
         switch decided {
-        case .success(let value):
-            record.value = value
+        case .success(let applied):
+            record.value = applied.value
+            // An owing commit's commands (#546 B3-1c), staged as the `.apply` case stages them.
+            staging.owes.append(contentsOf: applied.owes)
             if let claim, !mutant(.claimBeforeDecision) {
                 record.scope = claim
                 staging.claims.append((claim, id))
@@ -2670,7 +2674,11 @@ extension FlowHost {
             switch definition.links[record.link] {
             case .apply(_, let apply):
                 FlowTripwire.userCode("an apply link's body")
-                record.value = apply(&self, &frame, record.value)
+                let applied = apply(&self, &frame, record.value)
+                record.value = applied.value
+                // An owing commit's commands (#546 B3-1c) are staged with the step, and committed
+                // through `turn.owe` only after the step's final check: a settled step drops them.
+                staging.owes.append(contentsOf: applied.owes)
                 record.link += 1
                 wake = .first
             case .validate(_, let supersedes, let acquires, let decision):
