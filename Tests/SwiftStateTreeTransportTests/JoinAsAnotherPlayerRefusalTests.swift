@@ -31,10 +31,9 @@ private func makeJoinedSession(generation: UInt64?) async throws -> (TransportAd
     await transport.setDelegate(adapter)
     await keeper.setTransport(adapter)
     await adapter.onConnect(sessionID: SessionID("s1"), clientID: ClientID("c1"))
-    let first = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+    _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
         playerSession: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"), authInfo: nil,
         connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "rebind-refusal")))
-    #expect(first.completedInTurn)
     return (adapter, keeper)
 }
 

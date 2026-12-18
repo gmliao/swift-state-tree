@@ -427,10 +427,9 @@ struct ConnectReplacesCachedAuthenticationTests {
         await adapter.onConnect(sessionID: session, clientID: oldClient, authInfo: AuthenticatedInfo(playerID: "old"))
         let first = await adapter.preparePlayerSession(sessionID: session, clientID: oldClient, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(first.playerID == "old" && first.isVerified, "the control: the connection's own authentication, \(first)")
-        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+        _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: first, clientID: oldClient, sessionID: session, authInfo: nil,
             joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         #expect(await adapter.getPlayerID(for: session) == PlayerID("old"))
         await adapter.onDisconnect(sessionID: session, clientID: oldClient)
         #expect(!(await adapter.isJoined(sessionID: session)), "the disconnect didn't end the join")

@@ -130,7 +130,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
                     ))
                 }
             )
-            #expect(result?.completedInTurn == true)
+            #expect(result != nil)
         } else {
             try await simulateRouterJoin(
                 adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)")

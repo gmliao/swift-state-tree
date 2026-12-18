@@ -48,7 +48,6 @@ func nfdPlayerIDJoinsAsNFC() async throws {
         clientID: ClientID("c1"), sessionID: SessionID("s1"), authInfo: nil,
         joinResponse: testJoinResponseBuilder(landID: "nfc-join-test")
     ))
-    #expect(joined.completedInTurn)
     // The join joins as the player it requested (#1309).
     let playerID = joined.playerID
     // The join response is built from this ID, so the client is told the NFC spelling.

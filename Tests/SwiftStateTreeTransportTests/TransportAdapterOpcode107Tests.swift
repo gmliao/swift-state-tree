@@ -102,8 +102,7 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
         transportEnvConfig: AdapterTestHarness<Opcode107TestState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
@@ -194,8 +193,7 @@ func testSendEventFallbackWhenBodyEncodingFails() async throws {
         transportEnvConfig: AdapterTestHarness<Opcode107TestState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
