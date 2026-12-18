@@ -10,8 +10,9 @@ after an `#endif` in Sources).
 What counts:
   declared  a `func`, `var`, `let`, `case`, `enum`, `struct`, `class`, `actor`, `protocol` or
             `typealias` at member or file level (not inside a function body) whose every such
-            declaration is inside a DEBUG region. Sources declarations reach every file; a test
-            file's reach its own test target.
+            declaration is inside a DEBUG region. Sources declarations reach every file, and so
+            do a test support library's (a Tests/ directory that Package.swift builds as
+            `.target`, which other test targets import); a test target's reach that target.
   shadowed  a name that also appears outside a DEBUG region as any declaration (a local, at any
             depth), a parameter or argument label (`name:` in a signature), or a `case` list
             member is not DEBUG-only by this check.
@@ -19,8 +20,9 @@ What counts:
             one-line string literals stripped, unless it is followed by `:` (a label) or the file
             declares the name itself outside a DEBUG region (a local of the same name).
 
-A DEBUG region is the `#if DEBUG` (or `#if DEBUG && …`, `#elseif DEBUG`) branch and the `#else`
-of an `#if !DEBUG`, nested blocks included.
+A DEBUG region is the branch of an `#if`/`#elseif` whose condition has DEBUG as a conjunct
+(`DEBUG`, `DEBUG && X`, `X && DEBUG`; an `||` is not DEBUG-only) and the `#else` of an
+`#if !DEBUG`, nested blocks included.
 
 Limit: textual, so it only warns before the real gate, a release `--build-tests` (on the mini or
 CI) before a review's GO. A use it can't resolve (a same-named member of another type) is
@@ -84,7 +86,9 @@ def debug_flags(lines):
 
 
 def is_debug(cond: str, in_else: bool) -> bool:
-    positive = re.match(r"^DEBUG\b(\s*&&.*)?$", cond) is not None
+    # DEBUG alone or as a conjunct (`DEBUG && X`, `X && DEBUG`); an `||` makes it not DEBUG-only.
+    terms = [t.strip().strip("()") for t in cond.split("&&")]
+    positive = "||" not in cond and "DEBUG" in terms
     negative = re.match(r"^!\s*DEBUG\s*$", cond) is not None
     return positive if not in_else else negative
 
@@ -125,19 +129,40 @@ def unguarded_names(code, debug):
     return names
 
 
-def target_of(relative: str) -> str:
+def library_test_dirs(root: pathlib.Path):
+    """Tests/ directories built as libraries (`.target`, not `.testTarget`): other test targets
+    import them, so their declarations reach every file, as Sources' do. Without a manifest, a
+    directory whose name doesn't end in `Tests` is one."""
+    manifest = root / "Package.swift"
+    dirs = [p.name for p in (root / "Tests").iterdir() if p.is_dir()] if (root / "Tests").is_dir() else []
+    if not manifest.exists():
+        return {f"Tests/{d}" for d in dirs if not d.endswith("Tests")}
+    text = manifest.read_text(encoding="utf-8")
+    libraries = set()
+    for match in re.finditer(r'path:\s*"(Tests/[^"/]+)"', text):
+        opener = max(text.rfind(".target(", 0, match.start()), text.rfind(".testTarget(", 0, match.start()),
+                     text.rfind(".executableTarget(", 0, match.start()))
+        if opener >= 0 and text.startswith(".target(", opener):
+            libraries.add(match.group(1))
+    return libraries
+
+
+def target_of(relative: str, libraries=frozenset()) -> str:
     parts = relative.split("/")
-    return "Sources" if parts[0] == "Sources" else "/".join(parts[:2])
+    if parts[0] == "Sources" or "/".join(parts[:2]) in libraries:
+        return "Sources"
+    return "/".join(parts[:2])
 
 
 def hits(root: pathlib.Path):
+    libraries = library_test_dirs(root)
     files = {}
     for top in ("Sources", "Tests"):
         for path in sorted((root / top).rglob("*.swift")) if (root / top).is_dir() else []:
             files[path.relative_to(root).as_posix()] = read(root, path)
     guarded, unguarded = {}, {}
     for relative, (code, debug, member) in files.items():
-        scope = target_of(relative)
+        scope = target_of(relative, libraries)
         unguarded.setdefault(scope, set()).update(unguarded_names(code, debug))
         for line, d, m in zip(code, debug, member):
             if d and m:
@@ -147,7 +172,7 @@ def hits(root: pathlib.Path):
             for scope, names in guarded.items()}
     found = []
     for relative, (code, debug, _) in files.items():
-        scope = target_of(relative)
+        scope = target_of(relative, libraries)
         names = only.get("Sources", set()) | (only.get(scope, set()) if scope != "Sources" else set())
         if not names:
             continue
@@ -214,6 +239,10 @@ def self_test() -> int:
         ("a guarded var read unguarded (#1711)", src("_ = refusalForHarness == nil"), "", 1),
         ("the #else of #if DEBUG is release code", src("#if DEBUG\n        #else\n        traceEnded()\n        #endif"), "", 1),
         ("the #else of #if !DEBUG is debug code", src("#if !DEBUG\n        #else\n        traceEnded()\n        #endif"), "", 0),
+        ("#if X && DEBUG is debug code", src("#if canImport(Foundation) && DEBUG\n        traceEnded()\n        #endif"), "", 0),
+        ("#if DEBUG || X is not debug-only", src("#if DEBUG || os(Linux)\n        traceEnded()\n        #endif"), "", 1),
+        ("#if X && DEBUG declarations are DEBUG-only", {
+            "Sources/M/Adapter.swift": "#if canImport(Foundation) && DEBUG\nfunc hookForTesting() {}\n#endif\nfunc run() { hookForTesting() }\n"}, "", 1),
         ("#if DEBUG && X is debug code", src("#if DEBUG && canImport(Foundation)\n        traceEnded()\n        #endif"), "", 0),
         ("a nested #if inside DEBUG is debug code", src("#if DEBUG\n        #if os(Linux)\n        traceEnded()\n        #endif\n        #endif"), "", 0),
         ("an argument label of the same name", src("call(refusalForHarness: 1)"), "", 0),
@@ -221,19 +250,30 @@ def self_test() -> int:
         ("an unguarded enum case of the same name", src("_ = 1", "enum E { case a, traceEnded }\n"), "", 0),
         ("a local of the same name in the using file", {
             "Sources/M/Adapter.swift": GUARDED.replace("BODY", "_ = 1"),
-            "Tests/T/Row.swift": "func row() { let traceEnded = 1; _ = traceEnded }\n"}, "", 0),
+            "Tests/TTests/Row.swift": "func row() { let traceEnded = 1; _ = traceEnded }\n"}, "", 0),
         ("an unguarded test extension using the hook (#1711)", {
             "Sources/M/Adapter.swift": GUARDED.replace("BODY", "_ = 1"),
-            "Tests/T/Row.swift": "extension Adapter {\n    func refuse() { refusalForHarness = 1 }\n}\n"}, "", 1),
+            "Tests/TTests/Row.swift": "extension Adapter {\n    func refuse() { refusalForHarness = 1 }\n}\n"}, "", 1),
         ("the test extension guarded", {
             "Sources/M/Adapter.swift": GUARDED.replace("BODY", "_ = 1"),
-            "Tests/T/Row.swift": "#if DEBUG\nextension Adapter {\n    func refuse() { refusalForHarness = 1 }\n}\n#endif\n"}, "", 0),
+            "Tests/TTests/Row.swift": "#if DEBUG\nextension Adapter {\n    func refuse() { refusalForHarness = 1 }\n}\n#endif\n"}, "", 0),
         ("a test target's DEBUG-only helper used unguarded in its target", {
-            "Tests/T/Support.swift": "#if DEBUG\nfunc helperForTesting() {}\n#endif\n",
-            "Tests/T/Row.swift": "func row() { helperForTesting() }\n"}, "", 1),
+            "Tests/TTests/Support.swift": "#if DEBUG\nfunc helperForTesting() {}\n#endif\n",
+            "Tests/TTests/Row.swift": "func row() { helperForTesting() }\n"}, "", 1),
+        ("a test support library's DEBUG-only hook used unguarded from another target (Review on #1722)", {
+            "Package.swift": '.target(name: "Support", path: "Tests/Support"),\n.testTarget(name: "UTests", path: "Tests/UTests"),\n',
+            "Tests/Support/Hooks.swift": "#if DEBUG\npackage func supportHookForTesting() {}\n#endif\n",
+            "Tests/UTests/Row.swift": "func row() { supportHookForTesting() }\n"}, "", 1),
+        ("the support library's hook guarded at the use", {
+            "Package.swift": '.target(name: "Support", path: "Tests/Support"),\n.testTarget(name: "UTests", path: "Tests/UTests"),\n',
+            "Tests/Support/Hooks.swift": "#if DEBUG\npackage func supportHookForTesting() {}\n#endif\n",
+            "Tests/UTests/Row.swift": "#if DEBUG\nfunc row() { supportHookForTesting() }\n#endif\n"}, "", 0),
+        ("without a manifest, a Tests directory not named *Tests is a library", {
+            "Tests/Support/Hooks.swift": "#if DEBUG\npackage func supportHookForTesting() {}\n#endif\n",
+            "Tests/UTests/Row.swift": "func row() { supportHookForTesting() }\n"}, "", 1),
         ("a test helper's name in another target is not its use", {
-            "Tests/T/Support.swift": "#if DEBUG\nfunc helperForTesting() {}\n#endif\n",
-            "Tests/U/Row.swift": "func row() { helperForTesting() }\n"}, "", 0),
+            "Tests/TTests/Support.swift": "#if DEBUG\nfunc helperForTesting() {}\n#endif\n",
+            "Tests/UTests/Row.swift": "func row() { helperForTesting() }\n"}, "", 0),
         ("a local inside a guarded body is not a declaration", src("_ = scratch", "#if DEBUG\nfunc g() { let scratch = 1; _ = scratch }\n#endif\nlet scratch = 2\n"), "", 0),
         ("a #if DEBUG line with a trailing comment", src("#if DEBUG  // debug only\n        traceEnded()\n        #endif"), "", 0),
         ("a for-in binding of the same name", src("for traceEnded in [1] { _ = traceEnded }"), "", 0),
