@@ -238,7 +238,6 @@ extension OwedDomainTests {
         #expect(commands == [["inner"], ["mail late"], ["next"]], "\(commands)")
     }
 
-    #if DEBUG
     /// H-A (#1694, Review): an entry's take steps a mail that owes ("mail early"); a later clean
     /// step of the same entry, outside a segment (the taken deadline), runs its domain's queue in
     /// `leaveStep`, and a callback there sends to the same core. The inner entry begins while the
@@ -260,6 +259,30 @@ extension OwedDomainTests {
         }
     }
 
+    /// H5 at a preemption (#1694, Review on round 3): the order class goes with the segment that
+    /// produced the products. The timer entry's take steps "earlyNote", which owes and queues a
+    /// send that emits "n"; the take's segment publishes "n" directly (the domain's FIFO is empty:
+    /// a drain could start only then). The clean taken deadline's drain then begins the inner
+    /// entry, so the outer entry's list is handed off inside the drain, after "n": the direct
+    /// order, though `defersDelivery` reads true at that hand-off.
+    @Test("H5: a preempted entry's earlier products are published before its hand-off, the inner entry's after")
+    func preemptedHandOffFollowsItsDirectProducts() async {
+        await #expect(processExitsWith: .success) {
+            let domain = TurnDomain()
+            let a = OwedMember(domain)
+            OwedTimerHook.mailHook = { a.enter { $0.send(.script([.note("n")])) } }
+            OwedTimerHook.hook = { a.enter { $0.afterDelivery { $0.send(.script([.owe("inner")])) } } }
+            await a.send(.script([.timer("clean", seconds: 5)]))
+            await a.postAtNextWake("earlyNote")
+            a.clock.advance(to: 5)
+            await a.fixture.wait("owed inner")
+            let trace = await a.trace
+            let n = trace.firstIndex(of: "flush n"), early = trace.firstIndex(of: "owed [\"mail earlyNote\"]"), inner = trace.firstIndex(of: "owed [\"inner\"]")
+            precondition(n != nil && early != nil && inner != nil && n! < early! && early! < inner!, "H5 preempted: \(trace)")
+        }
+    }
+
+    #if DEBUG
     /// H-A's completion form (#1694, Codex): the worker posts "early" before it returns, with the
     /// mailbox's wake held, so the completion's entry takes it; the clean completion step's drain
     /// then sends to the same core.
