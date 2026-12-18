@@ -58,7 +58,7 @@ private struct TakeProbeFixture {
         func value(_ point: String) -> UInt64? {
             lines.last { $0.hasPrefix("\(site) \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") }
         }
-        guard let start = value("start"), let unbind = value("unbind") else { return nil }
+        guard let start = value("start"), let unbind = value("step") else { return nil }
         print("TAKE-PROBE \(site): \(unbind - start) take(s) before the unbind; lines \(lines)")
         return unbind - start
     }
@@ -122,7 +122,7 @@ struct TakesBeforeUnbindProbeTests {
 
     /// Review SHOULD-4 on #546 B3-1c PR 1: the router's final frame and close of a connected
     /// session. "start" follows the site's one query, its first statement (a take there is the
-    /// mail arriving before the call); "unbind" follows its last act (the enqueue).
+    /// mail arriving before the call); "step" follows its last act (the enqueue).
     @Test("caller host: a final frame and close (the router's error answer)")
     func finalFrame() async throws {
         let f = try await TakeProbeFixture()

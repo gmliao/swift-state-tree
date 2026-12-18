@@ -145,7 +145,7 @@ extension TransportAdapter {
         guard !facts.wasEnded else {
             closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
             #if DEBUG
-            noteTakeProbeForTesting("finalFrame", "unbind")
+            noteTakeProbeForTesting("finalFrame", "step")
             #endif
             return
         }
@@ -157,7 +157,7 @@ extension TransportAdapter {
             [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
         )
         #if DEBUG
-        noteTakeProbeForTesting("finalFrame", "unbind")
+        noteTakeProbeForTesting("finalFrame", "step")
         #endif
         if result != .accepted {
             closeSessionDetached(sessionID, generation: generation, with: close)

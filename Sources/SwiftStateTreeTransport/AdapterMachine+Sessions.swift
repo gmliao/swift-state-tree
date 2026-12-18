@@ -126,6 +126,50 @@ package struct FinalFrameFacts: Sendable {
     let cancelKey: UInt64?
 }
 
+/// What a close's end of one session decided (#546 B3-1c PR 1 commit 4d): the land failure's
+/// closes and a lag close, each one step.
+@PlainData
+package struct CloseEndFacts: Sendable {
+    let session: SessionID
+    /// The generation the close carries.
+    let generation: UInt64?
+    /// A started attempt the close cancels (its host handle).
+    let cancelKey: UInt64?
+    /// The router answer the close ended, owed under this start key; no frame goes.
+    let owedKey: UInt64?
+    /// Frames its inbound queue still held.
+    var inboundDropped: Int = 0
+}
+
+/// A join start's checks, decided in its act's one query (#546 B3-1c PR 1 commit 4d).
+@PlainData
+package enum JoinStartCheck: Sendable, Equatable {
+    /// Admitted: the attempt and its member attempt are recorded. `prior` is the member attempt
+    /// the record replaced, which an undo puts back.
+    case admitted(prior: UInt64?)
+    /// A failed map, or a direct start after a completed disconnect (#1178).
+    case unmapped
+    /// Stale (#97, #1159, #1097): counted `staleJoinAttemptsRefused`.
+    case stale
+    /// Joined already as another player (#1469).
+    case alreadyJoined(PlayerID)
+}
+
+/// What a join start's checks read that isn't model state: its request and the transport's.
+@PlainData
+package struct JoinStartFacts: Sendable {
+    let session: SessionID
+    let player: PlayerID
+    let connectionGeneration: UInt64?
+    let joinAttempt: UInt64?
+    /// The start mapped no connection (a failed map).
+    let unmapped: Bool
+    /// The start asked no mapping, or its map failed.
+    let notMapped: Bool
+    /// The transport reports the connection `connectionGeneration` ended.
+    let transportEnded: Bool
+}
+
 /// An in-turn join's plain part between its admission and its flip.
 @PlainData
 package struct InTurnJoinDecision: Sendable {
@@ -183,6 +227,11 @@ package enum SessionsWrite: Sendable {
     case finalFrame(SessionID, generation: UInt64?, owedBy: UInt64??)
     /// The start act's record, with its member attempt (one query at the act's end).
     case recordJoinAttempt(SessionID, JoinAttemptProjection, memberAttempt: UInt64?)
+    /// A join start's checks and, admitted, its records (#546 B3-1c PR 1 commit 4d); refused,
+    /// the start's `refusedByCheck` mark. `.startCheck`.
+    case startJoinAttempt(key: UInt64, JoinStartFacts, JoinAttemptProjection)
+    /// An admitted start that its host part refused after: its records undone by start key.
+    case undoJoinAttempt(SessionID, key: UInt64, priorMemberAttempt: UInt64?)
     /// The attempt's decision removed it: `.attempt` with what it held.
     case dropJoinAttempt(SessionID)
     case admitJoinAttempt(SessionID, Epoch)
@@ -190,6 +239,10 @@ package enum SessionsWrite: Sendable {
     case recordJoining(SessionID, JoiningDecision)
     case dropJoining(SessionID)
     case markJoinFailed(SessionID)
+    /// A host fail of a join (#546 B3-1c PR 1 commit 4d: a flip timeout, an inbound
+    /// overflow): the failed mark only while the session's join still holds `ticket`, checked
+    /// in the step. `.took`: marked.
+    case failJoin(SessionID, ticket: SessionTicket)
     case markJoinsFailed([SessionID])
     /// The join whose input `sequence` the keeper consumed.
     case markJoinConsumed(sequence: Int64)
@@ -237,6 +290,7 @@ package enum SessionsAnswer: Sendable {
     /// The start key of the owed answer a write removed, nil when none was owed.
     case owedKey(UInt64?)
     case attempt(JoinAttemptProjection?)
+    case startCheck(JoinStartCheck)
     case joining(JoiningDecision?)
     case finalFrame(FinalFrameFacts?)
     case stamp(MembershipStamp)
@@ -262,6 +316,47 @@ extension AdapterSessions {
         let wasEnded = ended.contains(s)
         if !wasEnded { ended.insert(s) }
         return FinalFrameFacts(generation: generation, wasEnded: wasEnded, cancelKey: cancelKey)
+    }
+
+    /// A close's end of `s` with no answer (#546 B3-3d §R6.2): its close generation and the
+    /// started attempt it cancels, read before the attempt's close mark, then the ended and
+    /// inbound-closed marks and the owed answer's end.
+    mutating func closeEnd(_ s: SessionID) -> CloseEndFacts {
+        let generation = connectionGenerations[s] ?? joinAttempts[s].flatMap { $0.isLive ? $0.connectionGeneration : nil }
+        var cancelKey: UInt64?
+        if let record = joinAttempts[s], !record.closed, record.state == .started {
+            if generation == nil || record.connectionGeneration == nil || record.connectionGeneration == generation {
+                cancelKey = record.startKey
+            }
+        }
+        guard case .owedKey(let owed) = apply(.endWithoutAnswer(s, closesInbound: true, closingAttempt: AttemptMark(generation: generation))) else {
+            preconditionFailure("endWithoutAnswer answers .owedKey")
+        }
+        return CloseEndFacts(session: s, generation: generation, cancelKey: cancelKey, owedKey: owed)
+    }
+
+    /// A join start's checks, in `makeJoinStart`'s order before 4d.
+    func checkJoinStart(_ f: JoinStartFacts) -> JoinStartCheck {
+        let s = f.session
+        let endedDirectStart = f.joinAttempt == nil && f.connectionGeneration == nil && f.notMapped && ended.contains(s)
+        if endedDirectStart || (f.unmapped && f.transportEnded) { return .unmapped }
+        if let generation = f.connectionGeneration, let known = connectionGenerations[s], known != generation, players[s] != nil {
+            return .stale
+        }
+        if let attempt = f.joinAttempt, staleJoinAttempt(attempt, session: s, player: f.player) { return .stale }
+        if joinAttempts[s] != nil { return .stale }
+        if let bound = players[s], bound != f.player { return .alreadyJoined(bound) }
+        return .admitted(prior: memberJoinAttempts[s])
+    }
+
+    /// An older router attempt (#97, #1097 I1): the session ended, a member of the player
+    /// joined with a newer attempt, or a newer live attempt of the player is in flight.
+    func staleJoinAttempt(_ attempt: UInt64, session s: SessionID, player: PlayerID) -> Bool {
+        if ended.contains(s) { return true }
+        if let members = sessionsByPlayer[player], members.contains(where: { $0 != s && (memberJoinAttempts[$0] ?? 0) > attempt }) { return true }
+        return joinAttempts.contains { other, record in
+            other != s && record.isLive && (record.attempt ?? 0) > attempt && record.names(player)
+        }
     }
 
     /// Marks the attempt's connection closed (`markJoinAttemptClosed`'s plain part).
@@ -298,6 +393,19 @@ extension AdapterSessions {
         case let .recordJoinAttempt(s, record, memberAttempt):
             joinAttempts[s] = record
             if let memberAttempt { memberJoinAttempts[s] = memberAttempt }
+        case let .startJoinAttempt(key, facts, record):
+            let check = checkJoinStart(facts)
+            if case .admitted = check {
+                joinAttempts[facts.session] = record
+                if let attempt = facts.joinAttempt { memberJoinAttempts[facts.session] = attempt }
+            } else {
+                joinStarts[key]?.refusedByCheck = true
+            }
+            return .startCheck(check)
+        case let .undoJoinAttempt(s, key, prior):
+            if joinAttempts[s]?.startKey == key { joinAttempts.removeValue(forKey: s) }
+            memberJoinAttempts[s] = prior
+            joinStarts[key]?.refusedByCheck = true
         case .dropJoinAttempt(let s):
             return .attempt(joinAttempts.removeValue(forKey: s))
         case let .admitJoinAttempt(s, generation):
@@ -308,6 +416,10 @@ extension AdapterSessions {
             joining.removeValue(forKey: s)
         case .markJoinFailed(let s), .failFlip(let s):
             joining[s]?.inTurn.failed = true
+        case let .failJoin(s, ticket):
+            guard joining[s]?.ticket == ticket else { return .took(false) }
+            joining[s]?.inTurn.failed = true
+            return .took(true)
         case .markJoinsFailed(let ids):
             for s in ids { joining[s]?.inTurn.failed = true }
         case .markJoinConsumed(let sequence):

@@ -228,6 +228,17 @@ package struct AdapterMachine: FlowHost {
         /// A session's end, one step (#546 B3-1c PR 1 commit 4c): `AdapterSessions.endSession`,
         /// the join waiter's flip timer `flipArm` (while live), its inbound queue and its lag.
         case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?)
+        /// Closes' ends (#546 B3-1c PR 1 commit 4d): `nil`, every connected or joined session,
+        /// the set read in the step (the land failure's close); else the sessions named. Each
+        /// session's `AdapterSessions.closeEnd` and its inbound queue's end. `.closeEnds`.
+        case closeEnds([SessionID]?)
+        /// The land's teardown, one step (#546 B3-1c PR 1 commit 4d): every ticket, the
+        /// membership epoch, every lag record and inbound queue, and the failed marks of the
+        /// joins in `failing`. `.count` of the inbound frames dropped.
+        case teardownEnds(failing: [SessionID])
+        /// An inbound overflow's close (#546 B3-1c PR 1 commit 4d): the session's inbound closed
+        /// and its queue ended, one step. `.count` of the frames dropped.
+        case closeInboundQueue(SessionID)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -254,6 +265,7 @@ package struct AdapterMachine: FlowHost {
         case joinAnswer(JoinAnswer?)
         case sessions(SessionsAnswer)
         case sessionEnded(SessionEndFacts?)
+        case closeEnds([CloseEndFacts])
     }
 
     @TurnKey
@@ -619,6 +631,27 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
+        case .closeEnds(let named):
+            let targets = named ?? Array(Set(sessions.clients.keys).union(sessions.players.keys)).sorted { $0.rawValue < $1.rawValue }
+            return .closeEnds(targets.map { s in
+                var facts = sessions.closeEnd(s)
+                facts.inboundDropped = endInboundQueue(s)
+                return facts
+            })
+        case .closeInboundQueue(let s):
+            _ = sessions.apply(.closeInbound(s))
+            return .count(endInboundQueue(s))
+        case .teardownEnds(let failing):
+            _ = sessions.apply(.endAllTickets)
+            endMembershipEpoch(&turn)
+            lag.removeAll()
+            let dropped = endAllInboundQueues()
+            _ = sessions.apply(.markJoinsFailed(failing))
+            // The epilogue of `.membershipTeardown`'s input step, which this step replaced: the
+            // epoch's end frees lanes, handed off here.
+            drainLanes(&turn)
+            releaseSettledWaits(&turn)
+            return .count(dropped)
         case let .endSession(s, generation, marks, arm):
             guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks) else { return .sessionEnded(nil) }
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
