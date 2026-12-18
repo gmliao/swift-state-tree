@@ -520,12 +520,9 @@ struct MappingRecordTests {
     func ledgerAnswersThroughTheExistential() async throws {
         let transport = await connected()
         let existential: any Transport = transport
-        #expect(existential.liveConnection(of: session) == .live(1))
-        #expect(UntypedPayloadTransport().liveConnection(of: session) == .unknown)
         #expect(existential.isLiveConnection(session, generation: 1) == true)
         #expect(existential.isLiveConnection(session, generation: 2) == false)
         await transport.handleDisconnection(sessionID: session)
-        #expect(existential.liveConnection(of: session) == .none)
         #expect(existential.isLiveConnection(session, generation: 1) == false)
     }
 }

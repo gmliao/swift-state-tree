@@ -1,14 +1,5 @@
 import Foundation
 import SwiftStateTree
-import SwiftStateTurns
-
-/// A snapshot of a session's connection. `.unknown` means this transport keeps no connection ledger.
-@PlainData
-public enum LiveConnection: Sendable, Equatable {
-    case unknown
-    case none
-    case live(UInt64)
-}
 
 // MARK: - Authenticated Info
 
@@ -115,9 +106,6 @@ public protocol Transport: Actor {
     ///
     /// The default answers `nil`: a transport that keeps no such ledger binds as before.
     nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool?
-
-    /// The live generation for a direct join. `.unknown` means this transport keeps no connection ledger.
-    nonisolated func liveConnection(of sessionID: SessionID) -> LiveConnection
 }
 
 extension Transport {
@@ -163,8 +151,6 @@ extension Transport {
             await closeSession(sessionID, with: close, generation: generation)
         }
     }
-
-    public nonisolated func liveConnection(of sessionID: SessionID) -> LiveConnection { .unknown }
 
     /// Default: not known.
     public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? { nil }

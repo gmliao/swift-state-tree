@@ -120,7 +120,7 @@ enum JoinStartRefusal: Error {
 @PlainData
 struct StartReads: FlowValue {
     let item: MembershipItem
-    let connection: LiveConnection
+    let connectionLive: Bool?
     let attemptEnded: Bool
 }
 
@@ -291,20 +291,13 @@ extension AdapterFlowBehavior {
             .prepare("ledger", resolving: StartReads.self, yields: StartReads.self) { _, gated in
                 gated.value
             } run: { item, worker in
-                let connection: LiveConnection
-                if let generation = item.generation {
-                    switch transport.isLiveConnection(item.session, generation: generation) {
-                    case true?: connection = .live(generation)
-                    case false?: connection = .none
-                    case nil: connection = .unknown
-                    }
-                } else {
-                    connection = transport.liveConnection(of: item.session)
+                let connectionLive = item.generation.flatMap {
+                    transport.isLiveConnection(item.session, generation: $0)
                 }
                 let end = item.key.flatMap { key in
                     worker.behavior.joinStartHosts.withLock { $0[key]?.attemptEnd }
                 }
-                return StartReads(item: item, connection: connection, attemptEnded: end?.isEnded == true)
+                return StartReads(item: item, connectionLive: connectionLive, attemptEnded: end?.isEnded == true)
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, reads in
                 model.sessions.validateStart(reads)

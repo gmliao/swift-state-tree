@@ -48,7 +48,7 @@ package struct AdapterSessions: Sendable {
     /// of the player is refused at the keeper's intake. Key-only.
     var memberJoinAttempts: [SessionID: UInt64] = [:]
     /// Each join start's plain part, by the start's key; the rest is the adapter's
-    /// `joinStartHosts` under the same key. Never iterated.
+    /// `joinStartHosts` under the same key. Iterated only to count started records.
     var joinStarts: [UInt64: JoinStartProjection] = [:]
     /// The router's answer still owed for a routed attempt whose flip waiter exists (#546 B3-3d
     /// §R6.2, #1451), by session: the owing attempt's start key, which stands for its
@@ -306,7 +306,7 @@ extension AdapterSessions {
         guard !reads.attemptEnded, let key = item.key, let start = joinStarts[key],
               let player = item.playerID else { return .refuse(JoinStartRefusal.stale) }
         let direct = start.joinAttempt == nil && item.generation == nil
-        if reads.connection == .none || (direct && reads.connection == .unknown && ended.contains(session)) {
+        if reads.connectionLive == false || (direct && ended.contains(session)) {
             return .refuse(JoinStartRefusal.unmapped)
         }
         if let generation = item.generation, let known = connectionGenerations[session],
@@ -329,8 +329,6 @@ extension AdapterSessions {
             preconditionFailure("validated start lost its key or player")
         }
         let session = item.session
-        let generation: UInt64?
-        if case .live(let live) = reads.connection { generation = live } else { generation = item.generation }
         var started = start
         started.started = true
         started.priorMemberAttempt = memberJoinAttempts[session]
@@ -338,7 +336,7 @@ extension AdapterSessions {
         var attempt = JoinAttemptProjection(
             attempt: start.joinAttempt, connectionGeneration: item.generation, requestedPlayer: player, startKey: key
         )
-        attempt.mappingRequested = .some(generation)
+        attempt.mappingRequested = .some(item.generation)
         joinAttempts[session] = attempt
         if let number = start.joinAttempt { memberJoinAttempts[session] = number }
         return StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)

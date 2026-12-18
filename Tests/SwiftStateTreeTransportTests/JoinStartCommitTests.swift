@@ -6,37 +6,22 @@ import SwiftStateTreeTesting
 @testable import SwiftStateTreeTransport
 import SwiftStateTurns
 
-private actor StartLedger: AdapterHarnessMappingSink {
-    nonisolated let connection: LiveConnection
-    var delegate: TransportDelegate?
-    private(set) var mappings: [UInt64?] = []
-
-    init(_ connection: LiveConnection) { self.connection = connection }
-    func setDelegate(_ delegate: TransportDelegate?) { self.delegate = delegate }
-    func start() async throws {}
-    func stop() async throws {}
-    func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
-    nonisolated func liveConnection(of sessionID: SessionID) -> LiveConnection { connection }
-    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) {
-        mappings.append(generation)
-    }
-}
-
 @Suite("Join start commit (#546 B3-1c)")
 struct JoinStartCommitTests {
-    @Test("J2 A direct start with no live connection refuses once before OnJoin")
-    func noConnection() async throws {
-        let transport = StartLedger(.none)
+    @Test("J1/J2 A direct join without a socket is refused only after disconnect", arguments: [false, true])
+    func directStart(ended: Bool) async throws {
         let definition = Land("start-ledger", using: FlipTimeoutClockState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        let harness = try await AdapterTestHarness(definition, initialState: FlipTimeoutClockState(), transport: transport)
-        let result = try await harness.join("p", session: "s")
-        #expect(result == nil)
-        #expect(await harness.adapter.joinStartsUnmapped == 1)
+        let harness = try await AdapterTestHarness(definition, initialState: FlipTimeoutClockState())
+        let session = SessionID("s")
+        await harness.adapter.onConnect(sessionID: session, clientID: ClientID("s"))
+        if ended { await harness.adapter.onDisconnect(sessionID: session, clientID: ClientID("s")) }
+        let result = try await harness.join("p", session: "s", connect: false)
+        #expect((result == nil) == ended)
+        #expect(await harness.adapter.joinStartsUnmapped == (ended ? 1 : 0))
         #expect(await harness.adapter.staleJoinAttemptsRefused == 0)
-        #expect(try await harness.land.state.joins == 0)
-        #expect(await transport.mappings.isEmpty)
+        #expect(try await harness.land.state.joins == (ended ? 0 : 1))
         try await harness.land.finish()
     }
 
@@ -47,7 +32,7 @@ struct JoinStartCommitTests {
         var item = MembershipItem(session: session, joinStart: true)
         item.key = 0
         item.playerID = PlayerID("next")
-        let reads = StartReads(item: item, connection: .unknown, attemptEnded: false)
+        let reads = StartReads(item: item, connectionLive: nil, attemptEnded: false)
         let start = JoinStartProjection(sessionID: session, clientID: ClientID("c"), connectionGeneration: nil, joinAttempt: nil)
         sessions.joinStarts[0] = start
         for i in 1...LandTurnCoreLimits.queueLimit {
@@ -93,7 +78,7 @@ private struct JoinAnswerOwnershipTests {
             }
             if outcome == .tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
         }
-        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
         let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
         let fixture = FixtureSettle(cores)
         let gate = TestGate(), intake = TestGate()
@@ -140,7 +125,7 @@ private struct JoinAnswerOwnershipTests {
         let definition = Land("two-starts", using: SettleFixtureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
         let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
         let gate = TestGate()
         defer { gate.open() }

@@ -51,7 +51,7 @@ struct JoinEndFailureTests {
         let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        return try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
+        return try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
     }
 
     /// Starts a join held at the keeper's facade; returns its task once it arrived there.
@@ -109,7 +109,7 @@ struct JoinEndFailureTests {
                 OnJoin { state, _ in state.joins += 1 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
         let misses = CensusMisses()
         await h.adapter.setJoinEndCensusMissForTesting { misses.append($0) }
         let session = SessionID("s"), client = ClientID("c")
@@ -139,7 +139,7 @@ struct JoinEndFailureTests {
                 OnLeave { state, _ in state.joins -= 100 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
         let session = SessionID("s"), client = ClientID("c")
         await h.adapter.onConnect(sessionID: session, clientID: client)
         var caught: (any Error)?
@@ -192,7 +192,7 @@ struct JoinEndFailureTests {
                 OnJoin { state, _ in state.joins += 1 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
         let session = SessionID("s"), client = ClientID("c")
         await h.adapter.onConnect(sessionID: session, clientID: client)
         var caught: (any Error)?

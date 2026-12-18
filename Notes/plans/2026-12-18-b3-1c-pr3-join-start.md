@@ -286,6 +286,7 @@ connection ledger read and adds no public API. With an accepted generation, the 
 prepare reads `isLiveConnection` and only a known mismatch refuses. J1 keeps the current
 behavior when a direct session has no ledger entry and has not ended. Its mutant refuses
 that join. J2 checks an ended direct session and an explicitly stale generation.
+J3 uses an accepted generation. Direct joins rely on a fresh SessionID per connection, as NIO supplies.
 
 The router always supplies an attempt (`LandRouter.swift`, admission call). Direct producers
 are benchmarks and the public `TransportAdapterBenchmarkHandle.performJoin` which accepts
