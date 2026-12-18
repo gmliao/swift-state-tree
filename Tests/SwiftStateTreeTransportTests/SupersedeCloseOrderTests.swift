@@ -636,7 +636,7 @@ struct CloseDecisionOrderTests {
         // The replacement still gets its frames through the adapter's send path, whose
         // ended-session filter would drop them had the stale call marked the ID ended, and isn't
         // closed. (The writer alone doesn't check that filter.)
-        #expect(await !f.adapter.endedSessions.contains(a), "the stale final frame marked the replacement ended")
+        #expect(await !f.adapter.isEnded(a), "the stale final frame marked the replacement ended")
         let hello = Data("hello".utf8)
         let frame = await f.adapter.sessionFrame(hello, kind: .text, to: a)
         await f.adapter.enqueueFrames([frame])

@@ -1630,8 +1630,8 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         await routed.value
         // The in-step bind's writes are undone with the admission (Codex M3 on #1564): the
         // session had no connection generation and no ended mark before it.
-        #expect(await adapter.connectionGenerations[session] == nil, "the in-step bind's generation outlived the refused admission")
-        #expect(await !adapter.endedSessions.contains(session))
+        #expect(await adapter.knownConnectionGeneration(of: session) == nil, "the in-step bind's generation outlived the refused admission")
+        #expect(await !adapter.isEnded(session))
         if expiry {
             let before = await connection.events
             #expect(before.isEmpty, "the handler answered a join it left to the timer: \(before)")

@@ -53,7 +53,7 @@ extension TransportAdapter {
             }
             return
         }
-        let live = endedSessions.isEmpty ? frames : frames.filter { !endedSessions.contains($0.sessionID) }
+        let live = noSessionEnded ? frames : frames.filter { !isEnded($0.sessionID) }
         guard !live.isEmpty else { return }
         writeElement(live, isSyncCycle: isSyncCycle)
     }
@@ -104,7 +104,7 @@ extension TransportAdapter {
             routerAnswerOwed.removeValue(forKey: sessionID)
             // By ID, as the close below: the dropped frames' generations aren't the close's.
             markJoinAttemptClosed(sessionID, generation: nil)
-            endedSessions.insert(sessionID)
+            sessionsQuery("closeDroppedWriters", .markEnded(sessionID))
             // Through the adapter's detached close (a plain close by ID), so a test that tracks
             // detached closes can await this one too (#1399 M2).
             closeSessionDetached(sessionID, generation: nil)
@@ -130,13 +130,13 @@ extension TransportAdapter {
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
     func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
-        if let generation, let current = connectionGenerations[sessionID], current != generation { return }
+        if let generation, let current = knownConnectionGeneration(of: sessionID), current != generation { return }
         // The same for an older connection's close while a later connection's join under the
         // ID is before its registration (#1097, I1): nothing is recorded in
         // `connectionGenerations` yet, and the join's record has the generation.
         // While that record is live, any other generation isn't its connection's; after its
         // connection left or was closed, only an older one is turned away (generations grow).
-        if let generation, connectionGenerations[sessionID] == nil,
+        if let generation, knownConnectionGeneration(of: sessionID) == nil,
            let record = joinAttempts[sessionID], let own = record.connectionGeneration,
            record.isLive ? generation != own : generation < own { return }
         // A waiter-backed attempt's answer: taken first, in this segment (#546 B3-3d §R6.2). A
@@ -147,7 +147,7 @@ extension TransportAdapter {
         // Before the early return below: an ID that ended once and joins again is still in
         // `endedSessions` until its registration.
         markJoinAttemptClosed(sessionID, generation: generation)
-        guard !endedSessions.contains(sessionID) else {
+        guard !isEnded(sessionID) else {
             closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
             return
         }
@@ -158,7 +158,7 @@ extension TransportAdapter {
         let result = outboundWriter.enqueue(
             [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
         )
-        endedSessions.insert(sessionID)
+        sessionsQuery("sendFinalFrameAndClose", .markEnded(sessionID))
         if result != .accepted {
             closeSessionDetached(sessionID, generation: generation, with: close)
         }
@@ -166,7 +166,7 @@ extension TransportAdapter {
 
     /// A frame for `sessionID`, stamped with the connection generation recorded for it.
     func sessionFrame(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID) -> SessionFrame {
-        SessionFrame(data: data, sessionID: sessionID, connectionGeneration: connectionGenerations[sessionID], kind: kind)
+        SessionFrame(data: data, sessionID: sessionID, connectionGeneration: knownConnectionGeneration(of: sessionID), kind: kind)
     }
 
     /// A frame for `sessionID` from encoded bytes that carry their frame type.
@@ -361,11 +361,19 @@ public struct SyncSkipCounts: Sendable, Equatable {
 /// connection that reuses the `SessionID`. Bounded: late frames follow the end within moments,
 /// so only the most recent `capacity` sessions are kept, and the insertion log is compacted
 /// when stale entries (from `remove` and re-insert of a reused `SessionID`) pile up.
-struct EndedSessionSet {
+@PlainData
+struct EndedSessionSet: Sendable {
+    /// One insertion, in the log: its session and its sequence (#546 B3-1c PR 1: a named struct,
+    /// so the set is plain model data).
+    @PlainData
+    struct Entry: Sendable {
+        let sessionID: SessionID
+        let seq: UInt64
+    }
     /// Session → insertion sequence; eviction only removes the entry it inserted.
     private var members: [SessionID: UInt64] = [:]
-    private var order: [(sessionID: SessionID, seq: UInt64)] = []
-    private var head = 0
+    private var order: [Entry] = []
+    private var head: Int = 0
     private var nextSeq: UInt64 = 0
     let capacity: Int
 
@@ -383,7 +391,7 @@ struct EndedSessionSet {
         guard members[sessionID] == nil else { return }
         nextSeq += 1
         members[sessionID] = nextSeq
-        order.append((sessionID, nextSeq))
+        order.append(Entry(sessionID: sessionID, seq: nextSeq))
         while members.count > capacity, head < order.count {
             let oldest = order[head]
             head += 1

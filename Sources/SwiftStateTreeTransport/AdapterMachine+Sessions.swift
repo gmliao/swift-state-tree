@@ -30,7 +30,84 @@ package struct AdapterSessions: Sendable {
     package var slotToPlayer: [Int32: PlayerID] = [:]
     package var playerToSlot: [PlayerID: Int32] = [:]
 
+    // MARK: Session ends (plan §1.2; moved in commit 4a)
+
+    /// Transport connection generation per session, stamped on every frame so the transport
+    /// drops frames for an ended connection. Key-only.
+    var connectionGenerations: [SessionID: UInt64] = [:]
+    /// Sessions that ended: frames for them are dropped before the writer, unstamped ones too.
+    var ended: EndedSessionSet = EndedSessionSet()
+    /// Each session's life: an in-turn join's and a session's tickets.
+    var tickets: GenerationTable<SessionLifeKey> = GenerationTable()
+    /// Sessions whose inbound drain was closed (an overflow or a server close).
+    var inboundClosed: Set<SessionID> = []
+
     package init() {}
+}
+
+/// One site's write to `AdapterSessions` (#546 B3-1c PR 1). Commit 4a: the session-end group.
+package enum SessionsWrite: Sendable {
+    case markEnded(SessionID)
+    case markEndedAndCloseInbound(SessionID)
+    case closeInbound(SessionID)
+    /// A session's end, its own part: generation, tombstone, inbound mark, ticket.
+    case endOwnState(SessionID)
+    /// The session's ticket and connection generation go (a takeover's old session).
+    case endTicketAndGeneration(SessionID)
+    case endAllTickets
+    case issueTicket(SessionID)
+    case endTicket(SessionTicket)
+    /// An admission bound in the keeper's step: the tombstone goes, `generation` (when known)
+    /// replaces the session's; answers what it replaced, for `undoBind`.
+    case bindInStep(SessionID, generation: UInt64?)
+    case undoBind(SessionID, written: UInt64?, replaced: UInt64?, clearedEndedMark: Bool)
+    case setEndedCapacityForTesting(Int)
+}
+
+package enum SessionsAnswer: Sendable {
+    case done
+    case ticket(SessionTicket)
+    case bound(replaced: UInt64?, clearedEndedMark: Bool)
+}
+
+extension AdapterSessions {
+    mutating func apply(_ write: SessionsWrite) -> SessionsAnswer {
+        switch write {
+        case .markEnded(let s):
+            ended.insert(s)
+        case .markEndedAndCloseInbound(let s):
+            ended.insert(s)
+            inboundClosed.insert(s)
+        case .closeInbound(let s):
+            inboundClosed.insert(s)
+        case .endOwnState(let s):
+            connectionGenerations.removeValue(forKey: s)
+            ended.insert(s)
+            inboundClosed.remove(s)
+            tickets.end(SessionLifeKey(s))
+        case .endTicketAndGeneration(let s):
+            tickets.end(SessionLifeKey(s))
+            connectionGenerations.removeValue(forKey: s)
+        case .endAllTickets:
+            tickets.endAll()
+        case .issueTicket(let s):
+            return .ticket(tickets.issue(SessionLifeKey(s)))
+        case .endTicket(let ticket):
+            _ = tickets.end(ticket)
+        case let .bindInStep(s, generation):
+            let cleared = ended.contains(s)
+            ended.remove(s)
+            let replaced = connectionGenerations[s]
+            if let generation { connectionGenerations[s] = generation }
+            return .bound(replaced: replaced, clearedEndedMark: cleared)
+        case let .undoBind(s, written, replaced, cleared):
+            if let written, connectionGenerations[s] == written { connectionGenerations[s] = replaced }
+            if cleared { ended.insert(s) }
+        case .setEndedCapacityForTesting(let capacity):
+            ended = EndedSessionSet(capacity: capacity)
+        }
+        return .done
+    }
 }
 
 // MARK: - Writes (model functions)

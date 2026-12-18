@@ -690,8 +690,9 @@ struct JoinPendingInboundTests {
                 function = String(name)
             }
             bodies[function, default: ""] += line + "\n"
-            for kind in ["renew", "issue", "end"] {
-                let count = line.components(separatedBy: "sessionTickets.\(kind)(").count - 1
+            // The ticket's writes are `sessions` queries since #546 B3-1c PR 1 (commit 4a).
+            for (pattern, kind) in [(".issueTicket(", "issue"), (".endOwnState(", "end"), (".endTicketAndGeneration(", "end"), (".endTicket(", "end")] {
+                let count = line.components(separatedBy: pattern).count - 1
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
         }
@@ -701,6 +702,8 @@ struct JoinPendingInboundTests {
         // supersede, a retire) end a member's ticket and its inbound queue with it.
         // `abandonJoining` before the join's flip: neither session has a flipped queue (the
         // abandon discards the deferred frames, `discardDeferredInbound`).
+        // `endSupersededSession`'s ticket ends in `.endSuperseded`'s step (AdapterMachine), which
+        // ends the session's inbound queue in the same step.
         #expect(sites == [
             "endSessionOwnState end",
             "admitJoining issue",
@@ -708,6 +711,8 @@ struct JoinPendingInboundTests {
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
         #expect(bodies["admitJoining"]?.contains("endInboundQueue(sessionID)") == true, "admission does not end the inbound queue")
         #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
+        let machine = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/AdapterMachine.swift"), encoding: .utf8)
+        #expect(machine.contains("_ = sessions.apply(.endTicketAndGeneration(session))") && machine.contains("let dropped = endInboundQueue(session)"), "the supersede's step doesn't end the ticket and the inbound queue together")
         #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
         #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")
     }

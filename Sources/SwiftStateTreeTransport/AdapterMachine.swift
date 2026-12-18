@@ -217,6 +217,9 @@ package struct AdapterMachine: FlowHost {
         /// are stepped, and their outputs flushed, when it returns. `.done`.
         case takeMailbox
         case actionsEnd(SessionID)
+        /// One site's writes to the adapter's sessions (#546 B3-1c PR 1, plan §2.1, §2.4): the
+        /// whole write of the site, in this one step, with its guards.
+        case sessions(SessionsWrite)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -241,6 +244,7 @@ package struct AdapterMachine: FlowHost {
         case freezeAdmitted(FreezeAdmission)
         case freezeResumed(FreezeResumeAnswer)
         case joinAnswer(JoinAnswer?)
+        case sessions(SessionsAnswer)
     }
 
     @TurnKey
@@ -581,6 +585,8 @@ package struct AdapterMachine: FlowHost {
         checkLanesDrained()
         switch query {
         case let .endSuperseded(session, generation, denial, arm):
+            _ = sessions.apply(.endTicketAndGeneration(session))
+            _ = sessions.apply(.markEnded(session))
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             let dropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
@@ -597,6 +603,8 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
+        case .sessions(let write):
+            return .sessions(sessions.apply(write))
         case .takeMailbox:
             return .done
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
