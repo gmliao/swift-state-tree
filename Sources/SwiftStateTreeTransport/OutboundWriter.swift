@@ -213,9 +213,11 @@ final class OutboundWriter: @unchecked Sendable {
                 case let .barrierForHarness(hold):
                     await hold()
                 case let .mapping(session, player, generation):
-                    _ = await (transport as? WebSocketTransport)?.registerSession(
-                        session, for: player, connectionGeneration: generation
-                    )
+                    if let socket = transport as? WebSocketTransport {
+                        _ = await socket.registerSession(session, for: player, connectionGeneration: generation)
+                    } else if let sink = transport as? any AdapterHarnessMappingSink {
+                        await sink.recordMapping(session, player: player, generation: generation)
+                    }
                     counters.sent(bytes: 0, isSyncCycle: false, carriesFrames: false)
                 case let .send(frames, isSyncCycle, closingSessions):
                     let start = ContinuousClock.now

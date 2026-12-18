@@ -7,6 +7,7 @@
 
 import Foundation
 import Logging
+import Synchronization
 import SwiftStateTurns
 import Testing
 @testable import SwiftStateTree
@@ -104,7 +105,13 @@ private struct SupersedeFixture {
 }
 
 /// Records each ordered close with its code and each at-once close, as "<session>@<generation>".
-private actor OrderedCloseRecordingTransport: Transport {
+private actor OrderedCloseRecordingTransport: AdapterHarnessMappingSink {
+    private(set) var mappings: [(SessionID, PlayerID, UInt64?)] = []
+
+    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) {
+        mappings.append((session, player, generation))
+    }
+
     var delegate: TransportDelegate?
     private(set) var closes: [String] = []
     private(set) var orderedCloses: [String] = []
@@ -890,5 +897,68 @@ extension OwedMappingTests {
         #expect(await f.keeper.waitForFailureForTesting())
         #expect(f.keeper.failure?.kind == .keeperReentry)
         await f.keeper.forceShutdown()
+    }
+}
+
+extension SupersedeCloseOrderTests {
+    @Test("A takeover started during the lag worker's keeper sync retires the old session with 4017")
+    func takeoverDuringLagSync() async throws {
+        let f = await SupersedeFixture()
+        let old = HeldSendConnection()
+        try await f.join(a, ca, old)
+        let handle = Mutex<KeeperJoinHandle?>(nil)
+        let requests = await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0]
+        await AdapterTestPort.onNextSync(on: f.adapter) { adapter in
+            // The worker is on the adapter's executor, outside the adapter core's driver.
+            #expect(!adapter.core.isInSegment)
+            let join = f.keeper.makeJoin(
+                session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: ca2, sessionID: a2, services: LandServices(), admitThroughTransport: false
+            )
+            handle.withLock { $0 = join }
+            #expect(adapter.supersededSessionCount == 0)
+        }
+        await f.adapter.beginBackgroundSyncForTesting(lagEpoch: f.adapter.syncLagTimerEpochForTesting)
+        await f.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0] == requests + 1)
+        let join = try #require(handle.withLock { $0 })
+        _ = try await join.outcome()
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.supersededSessionCount == 1)
+        #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
+        #expect(!f.adapter.outputGate.isClosed)
+        #expect(f.keeper.failure == nil)
+        try #require(await old.closedSignal.waitForArrivals(1))
+        #expect(await old.closes == [4017])
+        await f.keeper.forceShutdown()
+    }
+}
+
+extension OwedMappingTests {
+    @Test("A ledgerless transport observes the nil-generation mapping only at FIFO consumption")
+    func ledgerlessMapping() async throws {
+        let definition = Land("ledgerless", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let h = try await AdapterTestHarness(definition, initialState: RegisterSessionTestState(), transport: transport)
+        let writer = await h.adapter.outboundWriter
+        let session = SessionID("ledgerless"), player = PlayerID("player")
+        #expect(transport.isLiveConnection(session, generation: 1) == nil)
+        let held = TestGate()
+        defer { held.open() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
+        try #require(await held.waitForArrivals(1))
+        try #require(await AdapterTestPort.decideMapping(on: h.adapter, session: session, player: player, generation: nil))
+        #expect(await transport.mappings.isEmpty)
+        held.open()
+        await writer.waitForIdle()
+        let records = await transport.mappings
+        try #require(records.count == 1)
+        #expect(records[0].0 == session)
+        #expect(records[0].1 == player)
+        #expect(records[0].2 == nil)
+        #expect(await writer.finish(timeout: .seconds(10)))
+        #expect(writer.enqueueMapping(session, for: player, generation: nil) == .droppedAfterFinish)
+        #expect(await transport.mappings.count == 1)
+        await h.keeper.forceShutdown()
     }
 }

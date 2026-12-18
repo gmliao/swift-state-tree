@@ -46,6 +46,11 @@ extension AdapterMachine {
     }
 }
 
+/// Ledgerless harness transports can observe consumption without implementing a WebSocket index.
+protocol AdapterHarnessMappingSink: Transport {
+    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) async
+}
+
 /// A live adapter's port for a test harness.
 package struct AdapterTestPort: Sendable {
     let adapter: TransportAdapter
