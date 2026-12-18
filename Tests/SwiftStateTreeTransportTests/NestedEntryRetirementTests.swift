@@ -64,13 +64,15 @@ extension TransportAdapter {
     /// Installs `trace` on the adapter's core: its mailbox checks, its deliveries and its retire
     /// matches; `interceptsMatches` stops a matched retire before it ends a session.
     func traceBorrows(_ trace: BorrowTrace, interceptsMatches: Bool = false) {
-        core.hooks.onMailboxCheckForTesting = { [unowned self] in
+        core.hooks.onMailboxCheckForTesting = { [weak self] in
+            guard let self else { return }
             self.assumeIsolated { adapter in
                 trace.take(.init(nested: adapter.core.binding?.nested == true, pending: !(adapter.mailbox?.isEmpty ?? true)))
             }
         }
-        adapterTraceForTesting = { [unowned self] event in
-            self.assumeIsolated { adapter in
+        adapterTraceForTesting = { [weak self] event in
+            guard let self else { return false }
+            return self.assumeIsolated { adapter in
                 let nested = adapter.core.binding?.nested == true
                 switch event {
                 case .delivery(let output):
