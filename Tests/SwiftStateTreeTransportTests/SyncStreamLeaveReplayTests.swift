@@ -148,6 +148,8 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
                 )
             }
         }
+        // Drain the join output before recording subsequent actions and the leave boundary.
+        await adapter.waitForOutboundIdleForTesting()
         await keeper.waitForRecorderSubmissionsForTesting()
     }
     func act(_ player: Int, session: String, _ value: Int) async throws {

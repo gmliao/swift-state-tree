@@ -281,8 +281,8 @@ struct BindFenceJoinEndTests {
         #expect(frames.last == Data("marker".utf8))
         gate.open()
         #expect(try await join.value != nil)
-        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
-        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        // The writer owns the bound marker after the answer.
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
     }
 

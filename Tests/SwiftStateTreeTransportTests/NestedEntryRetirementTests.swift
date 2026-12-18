@@ -404,6 +404,8 @@ struct NestedEntryRetirementTests {
         await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "y", action: envelope)), from: SessionID("s2"))
         try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 2) })
         await f.adapter.waitForOutboundIdleForTesting()
+        // Writer idle means handed to the transport. Wait for the socket drain too.
+        await f.transport.flushSessionQueues()
         let s2 = Self.answerIDs(await other.sent)
         #expect(s2.answers == ["y"] && s2.errors.isEmpty, "s2's fresh action wasn't answered successfully: \(s2)")
         #expect(trace.ends(of: "s1").count == 1)

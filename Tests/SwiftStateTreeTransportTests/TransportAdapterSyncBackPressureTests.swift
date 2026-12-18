@@ -226,8 +226,8 @@ struct TransportAdapterSyncBackPressureTests {
         // A land that emits an event with every state change still gets every state cycle.
         for n in 2...21 {
             await f.adapter.sendEvent(AnyServerEvent(BackPressureEvent(message: "bp-tick-ev-\(n)")), to: .all)
+            // The action already runs its state cycle. A second request can race that cycle.
             try await f.set(n)
-            await f.adapter.syncNow()
             await f.adapter.waitForOutboundIdleForTesting()
         }
         #expect(await f.adapter.syncSkipCounts() == skipsBefore)
