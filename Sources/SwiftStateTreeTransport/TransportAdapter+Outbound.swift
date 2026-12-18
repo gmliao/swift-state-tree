@@ -99,14 +99,43 @@ extension TransportAdapter {
                 ])
             }
         }
-        for sessionID in addressed {
-            // By ID, as the close below: the dropped frames' generations aren't the close's.
-            cancelJoinAttemptForClose(sessionID, generation: nil)
-            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-            if case .owedKey(let key)? = sessionsQuery("closeDroppedWriters", .endWithoutAnswer(sessionID, closesInbound: false, closingAttempt: AttemptMark(generation: nil))) { dropRouterAnswerHost(key) }
-            // Through the adapter's detached close (a plain close by ID), so a test that tracks
-            // detached closes can await this one too (#1399 M2).
-            closeSessionDetached(sessionID, generation: nil)
+        writersDropped(addressed)
+    }
+
+    /// A writer drop's model part (spec §1, DI-3): one `checkedQuery(.writersDropped)`, whose
+    /// own branches pick the form from the core's state at the drop: in the adapter's segment
+    /// (its `flush`) the answer steps there and its owes join that segment's hand-off; nested
+    /// under another member's step (the keeper's sync phase) a nested entry, whose end hands
+    /// the owes off before that step returns; otherwise an answered entry. Refused (a nested
+    /// entry into a recorded or replayed core), a task makes the answered entry instead (row
+    /// O6): the fields are marked and the closes owed there.
+    func writersDropped(_ sessions: [SessionID]) {
+        guard !sessions.isEmpty else { return }
+        #if DEBUG
+        let answer = writersDroppedRefusedForTesting ? nil : checkedQuery(.writersDropped(sessions), in: domain)
+        #else
+        let answer = checkedQuery(.writersDropped(sessions), in: domain)
+        #endif
+        guard case .closeEnds(let ends)? = answer else {
+            writersDroppedDeferred += 1
+            Task { self.writersDroppedLater(sessions) }
+            return
+        }
+        finishWriterDropEnds(ends)
+    }
+
+    /// The refused-nested fallback's answered entry (row O6).
+    private func writersDroppedLater(_ sessions: [SessionID]) {
+        guard case .closeEnds(let ends)? = modelQuery("writersDropped", .writersDropped(sessions)) else { return }
+        finishWriterDropEnds(ends)
+    }
+
+    /// The host parts of a writer drop's ends: the started attempts' cancels and the owed
+    /// answers' end objects.
+    private func finishWriterDropEnds(_ ends: [CloseEndFacts]) {
+        for end in ends {
+            if let key = end.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
+            dropRouterAnswerHost(end.owedKey)
         }
     }
 
@@ -128,40 +157,30 @@ extension TransportAdapter {
     /// A `generation` other than the one recorded for the session is an older connection's: a
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
-    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
+    /// `endsInbound`: the session's inbound closes and its queue ends in the same step; the
+    /// frames that queue held are returned (an inbound overflow's close).
+    @discardableResult
+    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil, endsInbound: Bool = false) -> Int {
         // One query, the site's first statement (Review SHOULD-4 on #546 B3-1c PR 1): the
         // older-connection checks (#911; #1097, I1), the close generation, the owed answer's take
         // (#546 B3-3d §R6.2: a failed take sends and closes nothing), the attempt's close mark and
         // the ended mark are its step. Marking ended before the enqueue below is the same: no
         // take sits between them, and this enqueue isn't filtered by the ended set.
         let owedBy: UInt64?? = attemptEnd.map { $0.membershipItemKey }
-        guard case .finalFrame(let facts?)? = sessionsQuery("sendFinalFrameAndClose", .finalFrame(sessionID, generation: generation, owedBy: owedBy)) else { return }
+        // The model part is `.finalClose`'s step, which owes the writer element (spec §1,
+        // #546 B3-1c PR 1 commit 5): the frame with its close, or the close behind the queued
+        // frames for a session that had ended (#911); its command enqueues it, and on a refused
+        // enqueue closes detached.
+        guard case .finalFrame(let facts?)? = modelQuery("sendFinalFrameAndClose", .finalClose(sessionID, generation: generation, owedBy: owedBy, frame: data, FinalCloseSpec(kind: kind, close: close), endsInbound: endsInbound)) else { return 0 }
         #if DEBUG
         noteTakeProbeForTesting("finalFrame", "start")
         #endif
         if case let key?? = owedBy { dropRouterAnswerHost(key) }
         if let key = facts.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
-        let generation = facts.generation
-        guard !facts.wasEnded else {
-            closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
-            #if DEBUG
-            noteTakeProbeForTesting("finalFrame", "step")
-            #endif
-            return
-        }
-        let frame = SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: kind)
-        #if DEBUG
-        noteOutboundInputForTesting([frame])
-        #endif
-        let result = outboundWriter.enqueue(
-            [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
-        )
         #if DEBUG
         noteTakeProbeForTesting("finalFrame", "step")
         #endif
-        if result != .accepted {
-            closeSessionDetached(sessionID, generation: generation, with: close)
-        }
+        return facts.inboundDropped
     }
 
     /// A frame for `sessionID`, stamped with the connection generation recorded for it.

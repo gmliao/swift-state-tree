@@ -10,6 +10,7 @@
 // queue, so here a direct keeper caller makes the newer join.
 
 import Foundation
+import Logging
 import Synchronization
 import Testing
 @testable import SwiftStateTurns
@@ -169,7 +170,7 @@ private struct RoutedSupersedeHarness {
         }
     }
 
-    static func make(joinBudget: Duration? = nil, joinEvents: Int = 0) async throws -> RoutedSupersedeHarness {
+    static func make(joinBudget: Duration? = nil, joinEvents: Int = 0, logger: Logger? = nil) async throws -> RoutedSupersedeHarness {
         let definition = definition(joinEvents: joinEvents)
         let transport = WebSocketTransport()
         let registry = try LandTypeRegistry(
@@ -179,7 +180,8 @@ private struct RoutedSupersedeHarness {
         let manager = LandManager<RoutedSupersedeState>(
             landFactory: { _ in definition },
             initialStateFactory: { _ in RoutedSupersedeState() },
-            transport: transport
+            transport: transport,
+            logger: logger
         )
         let router = LandRouter<RoutedSupersedeState>(
             landManager: manager,
@@ -2149,5 +2151,133 @@ private extension TransportAdapter {
     func repeatKick(_ player: PlayerID, _ session: SessionID, _ generation: Epoch) {
         retireSessionIsolated(playerID: player, sessionID: session, entryGeneration: generation,
                               joiningSessionID: SessionID("s-direct"), clears: SyncStreamClearSink(recordsSyncStream: false))
+    }
+}
+
+/// A log handler that, once, runs `onDrop` when the adapter logs the joining session's dropped
+/// targeted events (#1705's probe).
+private final class OneShot: Sendable {
+    let body = Mutex<(@Sendable () -> Void)?>(nil)
+}
+
+private struct ReentryOnDropHandler: LogHandler {
+    let onDrop: OneShot
+    var logLevel: Logger.Level = .debug
+    var metadata: Logger.Metadata = [:]
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(level: Logger.Level, message: Logger.Message, metadata: Logger.Metadata?,
+             source: String, file: String, function: String, line: UInt) {
+        guard message.description == "Targeted events to a joining session were not delivered" else { return }
+        let once = onDrop.body.withLock { body -> (@Sendable () -> Void)? in defer { body = nil }; return body }
+        once?()
+    }
+}
+
+/// #1705 (B3-1c PR 1's row): a user log handler re-enters the adapter from the supersede's
+/// dropped-events line, calling the public `retireSessionInStep` for the same player and
+/// generation. Before PR 1 the line ran between the owed answer's take and the unbind, so the
+/// re-entered kick still found the binding and queued a close-only element ahead of the
+/// denial: the wire saw only `close:4017`. Since commit 4c the supersede is one query and its
+/// logs run after it, so the re-entered kick finds nothing: JOIN_DENIED, then 4017.
+@Suite("A log handler that re-enters at the supersede's drop line doesn't cost the denial (#1705)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+struct SupersedeLogReentryTests {
+    @Test("#1705: a one-shot handler on the drop line calls retireSessionInStep; JOIN_DENIED, then 4017")
+    func reentryKeepsTheDenial() async throws {
+        let reentry = OneShot()
+        let fired = Mutex(false)
+        let logger = Logger(label: "reentry") { _ in ReentryOnDropHandler(onDrop: reentry) }
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 2, logger: logger)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipLimitsForTesting(timeout: .seconds(180), budget: nil)
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let player = PlayerID("p1")
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(player))
+        reentry.body.withLock {
+            $0 = {
+                fired.withLock { $0 = true }
+                _ = adapter.retireSessionInStep(playerID: player, sessionID: session, entryGeneration: generation,
+                                                joiningSessionID: SessionID("s-direct"), recordsSyncStream: false)
+            }
+        }
+        guard await h.directJoin() else { return }
+        #expect(fired.withLock { $0 }, "control: the drop line never ran the handler")
+        let answered = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
+        #expect(answered, "the router's flip answer didn't end")
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the supersede didn't close the session")
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}
+
+private extension TransportAdapter {
+    func refuseSupersedesAfterTheTake(_ on: Bool) { supersedeRefusalForHarness = on ? .afterTake : nil }
+}
+
+/// Cloud review item 3 on #546 B3-1c PR 1: a routed join's supersede refused at its query
+/// (a re-entry) writes nothing, and the land fails. The session still ends exactly once.
+@Suite("A refused supersede, then the land fails: one end of the session (#546 B3-1c PR 1, cloud review item 3)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+struct RefusedSupersedeLandFailsTests {
+    @Test("A supersede refused after its take: the land fails, and the session ends once")
+    func refusedSupersedeThenTheLandFails() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        await adapter.refuseSupersedesAfterTheTake(true)
+        let keeper = h.container.keeper
+        // The supersede comes from the keeper's own direct join, as `directJoin`'s, whose
+        // success this row doesn't require: the land fails under it.
+        let direct = Task { try? await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c-direct"), sessionID: SessionID("s-direct")) } // keeper-entry: allow the kick that supersedes the routed join, in a land that fails under it
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the land's failure never closed the session")
+        #expect(await adapter.supersedeEntryRefusedAfterTake == 1, "control: the supersede wasn't refused")
+        await adapter.refuseSupersedesAfterTheTake(false)
+        await adapter.setJoinFlipHeldForTesting(false)
+        _ = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
+        _ = await direct.value
+        // The invariant first, the contract: exactly one end of the session, one close, at
+        // most one router answer, nothing on the wire after the close, and the land failed with
+        // `keeperReentry`.
+        let events = await connection.events
+        #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
+        #expect(events.filter { $0.hasPrefix("error:") }.count <= 1, "\(events)")
+        #expect(events.last?.hasPrefix("close:") == true, "\(events)")
+        #expect(adapter.outputGate.failure?.kind == .keeperReentry, "the refused supersede didn't fail the land")
+        // Then the sequence at head (Review's ruling (A), 2026-12-18), not a client contract:
+        // a defect path that fails the land. Since commit 4c a refused supersede writes nothing,
+        // so the session stays bound, and the kick's removal of the old entry ends it as a host
+        // removal (its owed JOIN_DENIED, then 4018), winning over the land failure's async 4016
+        // close. At main the refused prefix had unbound it, and the 4016 close ended it.
+        #expect(events == ["error:\(ErrorCode.joinDenied.rawValue):Join ended: the host removed the player from the land",
+                           "close:\(SessionClose.Code.removedByHost)"], "\(events)")
     }
 }
