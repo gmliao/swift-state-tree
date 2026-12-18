@@ -1,6 +1,6 @@
 # B3-1c PR 3: the join start decides in its commit link and owes `.startJoin` (#546)
 
-Status: open · rev 0.3 (option B supersedes the mapping instructions below) · plan only. Rev 0.1 records Main's approval of Q1; rev 0.2 folds Review's GO (Q2–Q4 answered, one should; see Rev 0.2 below).
+Status: open · rev 0.4 (see revisions 0.3 and 0.4 for mapping and direct starts) · plan only. Rev 0.1 records Main's approval of Q1; rev 0.2 folds Review's GO (Q2–Q4 answered, one should; see Rev 0.2 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "joinStart (PR 3)", H1–H8, DI-4, DI-5 and DI-7 (`origin/plan/b31c-v6` @ `c5748d0a8`), and #546's design inputs D4, D5, D7 and D11 (issuecomment-7826691206).
@@ -278,3 +278,17 @@ The last-hold test r7 retires with the hold implementation. Keep public registra
 stop cleanup, and check r7c at the writer's generation fence.
 
 Probes: none — rev 0.3 records the maintainer's decision.
+
+## Rev 0.4 (direct joins)
+
+Q1 withdrawn under Q2 (ii). A direct start reads the model's ended set. It needs no
+connection ledger read and adds no public API. With an accepted generation, the ledger
+prepare reads `isLiveConnection` and only a known mismatch refuses. J1 keeps the current
+behavior when a direct session has no ledger entry and has not ended. Its mutant refuses
+that join. J2 checks an ended direct session and an explicitly stale generation.
+
+The router always supplies an attempt (`LandRouter.swift`, admission call). Direct producers
+are benchmarks and the public `TransportAdapterBenchmarkHandle.performJoin` which accepts
+any transport and forwards no generation. Its `onConnect` does not populate a socket ledger.
+
+Probes: none — this records Review's decision and the call-site census at ec1051bcf.
