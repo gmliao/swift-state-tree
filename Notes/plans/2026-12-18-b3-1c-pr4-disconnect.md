@@ -170,8 +170,8 @@ Today `_onDisconnectImpl` returns once the keeper's leave returned and the playe
     |---|---|---|
     | DifferentialHarnessHooksTests.swift:257 | B's leave, before A's leave was released, to force B before A | none needed: wait until B's place shows, then open `gateA`; A's leave queues behind B's |
     | TransportAdapterDisconnectOwnershipTests.swift:124 | S2's start, while the disconnect's keeper leave is held | none needed: the start parks at its session lane behind the disconnect's `.leaving` owner (D6); wait for its place |
-    | TransportAdapterRegisterSessionTests.swift:357 | a join start with its place, before its gate (the teardown's walk ends it) | its own hold: a predecessor. A held disconnect of an earlier connection under the ID owns the lane as `.leaving`, so the start parks at its gate with its place; wait for the place |
-    | TransportAdapterRegisterSessionTests.swift:639 | the same, for the teardown's sweep before the commit | the same predecessor hold |
+    | TransportAdapterRegisterSessionTests.swift:357 | a join start with its place, before its gate (the teardown's walk ends it) | its own hold: a predecessor. A disconnect of an earlier connection under the ID, held at `TransportAdapterHoldPoint.leaveTaskStarted` (D7's new seam, in `.keeperLeave`'s task before `disconnectEnds`), owns the lane as `.leaving`. So the start parks at its gate with its place: wait for the place, then run the teardown, then open the hold |
+    | TransportAdapterRegisterSessionTests.swift:639 | the same, for the teardown's sweep before the commit | the same predecessor hold, at `.leaveTaskStarted` |
 
   - **The other uses only observe** (an open gate that counts arrivals), and become the snapshot wait:
     - HeldLeaveResolverLaneTests:104;
@@ -299,3 +299,4 @@ Probes: P2 — rev 0.2: the `.membershipQueued` uses at main `66b52bfec` (`Notes
 | Q2 | Reuse `prepare`/`notify` with the arm (D3) |
 | Q3 | An event-driven `waitForSettle` on the lane snapshot. The 4 stopping uses each get their own hold or none; the rest are observations (D7) |
 
+Probes: none — rev 0.2's nit names the seam that holds the predecessor's leave (`.leaveTaskStarted`, already D7's); no new source fact.
