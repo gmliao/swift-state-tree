@@ -3,6 +3,8 @@
 // and a removal notice stepped there retires it a second time. Each row ends a joining session
 // whose flip timer is armed (the waiter's `.cancelFlipTimeout` send was such a take) and reads
 // the core's entry-take count at the site's start and at its unbind (`takeProbeForTesting`).
+// Each row names its caller: an in-segment caller (a flush) takes nothing by construction, so a
+// flush row's 0 says nothing about an act's or a host caller's.
 
 #if DEBUG
 import Foundation
@@ -64,7 +66,7 @@ private struct TakeProbeFixture {
 
 @Suite("No mailbox take between a session end's start and its unbind (#546 B3-1c PR 1, #1069 r1)")
 struct TakesBeforeUnbindProbeTests {
-    @Test("a disconnect of a joining session with an armed flip timer (the detach's act)")
+    @Test("caller act: a disconnect of a joining session with an armed flip timer (the detach)")
     func detach() async throws {
         let f = try await TakeProbeFixture()
         guard await f.joining("s1", as: "p1") != nil else {
@@ -78,7 +80,7 @@ struct TakesBeforeUnbindProbeTests {
         await f.keeper.forceShutdown()
     }
 
-    @Test("a supersede of a joining session with an armed flip timer")
+    @Test("caller host: a supersede of a joining session with an armed flip timer")
     func supersede() async throws {
         let f = try await TakeProbeFixture()
         guard let first = await f.joining("s1", as: "p1") else {
@@ -97,7 +99,7 @@ struct TakesBeforeUnbindProbeTests {
         await f.keeper.forceShutdown()
     }
 
-    @Test("the host's removal of a joining session's keeper entry (the retire, from the notice's flush)")
+    @Test("caller flush: the host's removal of a joining session's keeper entry (the retire)")
     func hostRemoval() async throws {
         let f = try await TakeProbeFixture()
         guard await f.joining("s1", as: "p1") != nil else {

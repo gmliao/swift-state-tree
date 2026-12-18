@@ -1583,7 +1583,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // A drain in progress stops at its next step (its queue's entry goes); what it still
         // holds is dropped now.
         // Its connection generation, tombstone, inbound mark and ticket, after `unbind` (#546
-        // B3-1c PR 1 commit 4a: at the site's first take today, the inbound queue's end).
+        // B3-1c PR 1 commit 4a): the site's first take, since the join's failure is prepared
+        // above (row TakesBeforeUnbindProbeTests "caller act: a disconnect …").
         if case .owedKey(let key)? = sessionsQuery("endSessionOwnState", .endOwnState(sessionID, leaving: leaving), endingFlipTimer: failed?.arm) { dropRouterAnswerHost(key) }
         joiningHosts.removeValue(forKey: sessionID)
         if let failed {
