@@ -47,7 +47,7 @@ private func heldLeaveDefinition() -> LandDefinition<HeldLeaveState> {
     }
 }
 
-@Suite("A held OnLeave resolver and the other players' joins and leaves (#363)", .timeLimit(.minutes(2)))
+@Suite("A held OnLeave resolver and the other players' joins and leaves (#363)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct HeldLeaveResolverLaneTests {
     @Test("keeper: while player A's OnLeave resolver is held, B joins and B0 leaves")
     func keeperDoesNotSerialize() async throws {

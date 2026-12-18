@@ -1,0 +1,13 @@
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS debug
+test rc=0
+P1683 same-segment next=apply set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=apply set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 control set=cancel: answer=cancelled log=["set cancel"] exits=["f1 cancelled"]
+P1683 control set=drain: answer=landShuttingDown log=["set drain"] exits=["f1 drain"]
+✔ Test run with 2 tests in 1 suite passed after 0.004 seconds.

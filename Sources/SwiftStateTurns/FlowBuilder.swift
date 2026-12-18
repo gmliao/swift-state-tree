@@ -895,6 +895,8 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
         // build checks are, so no refused signal definition exists (`buildRefusal` names the same
         // for a hand-built one).
         if let refusal = definition.signalRefusal { fatalError("flow \(refusal)") }
+        // #1637 0c (C4): a step after a `.cancelContract` commit link, for every flow (rule 6).
+        if let refusal = definition.stepAfterCommitRefusal { fatalError("flow \(refusal)") }
         return definition
     }
 }
