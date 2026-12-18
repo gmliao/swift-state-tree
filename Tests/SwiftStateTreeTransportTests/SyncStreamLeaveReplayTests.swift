@@ -140,7 +140,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
                     ))
                 }
             )
-            #expect(result?.completedInTurn == true)
+            #expect(result != nil)
         } else {
             try await joinSteppingTicks(keeper) {
                 try await simulateRouterJoin(
@@ -252,7 +252,7 @@ struct SyncStreamLeaveReplayTests {
                 ))
             }
         )
-        #expect(joined?.completedInTurn == true)
+        #expect(joined != nil)
         await keeper.waitForRecorderSubmissionsForTesting()
         let supersededBefore = await adapter.supersededSessionCount
 

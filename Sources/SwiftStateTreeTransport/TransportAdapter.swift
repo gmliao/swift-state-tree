@@ -313,6 +313,48 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         return dropsNextWriterElementForTesting
     }
 
+    /// Tests only (#1625 PR C): nested entries into the adapter's core whose step emitted an
+    /// output. None does today (a census over the Transport, NIO, SwiftStateTree and Testing
+    /// tests: zero); `note()` stops a debug build at the first, unless a test seam sanctioned it.
+    package nonisolated let nestedOutputCountForTesting = NestedOutputCount()
+
+    /// What `adapterTraceForTesting` sees (#1625 PR C rows).
+    package enum AdapterTraceEvent {
+        /// An output the adapter's `flush` delivers, before it runs (the M10 delivery row).
+        case delivery(AdapterMachine.Output)
+        /// A retire found sessions bound to the removed entry, before it ends any (the M11 row).
+        case retireMatch(PlayerID, Epoch, [SessionID])
+        /// A session's actions were ended (`.actionsEnd`, the P6b and P12 rows): what the query
+        /// returned (nil when refused), then the session's action index and the action records
+        /// of the session, read right after, before the session's close is enqueued.
+        case actionsEnded(SessionID, cause: String, returned: Int?, index: [UInt64], records: [UInt64])
+        /// A join answer's own-leave mark at work (the P6c row): its notice's retire found it and
+        /// skipped (`byRetire`, `removed` false), or the leave's fallback after delivery removed
+        /// it (`removed`: whether it was still there).
+        case ownLeaveMark(PlayerID, Epoch, byRetire: Bool, removed: Bool)
+        /// A flip timeout sent to the core (the P11 rows): armed due `due`, or cancelled (nil).
+        case flipTimer(arm: UInt64, due: TurnInstant?)
+    }
+
+    /// Tests only (#1625 PR C): sees the adapter's deliveries and retire matches, on its actor.
+    /// Returns true to stop a matched retire before it ends a session (the M11 row's intercept:
+    /// a mutant's nested retire would otherwise clear into the keeper's step). A delivery's
+    /// answer is ignored.
+    package var adapterTraceForTesting: ((AdapterTraceEvent) -> Bool)?
+
+    /// `adapterTraceForTesting`'s `.actionsEnded`: the query's count, then both indexes, read in
+    /// the same segment.
+    private func traceActionsEnded(_ sessionID: SessionID, cause: String, _ answer: AdapterMachine.Answer?) {
+        guard let trace = adapterTraceForTesting else { return }
+        var returned: Int?
+        if case .count(let count)? = answer { returned = count }
+        let read = lagRead("traceActionsEnded") { model in
+            (model.actionsBySession[sessionID].map { $0.sorted() } ?? [],
+             model.actions.filter { $0.value.sessionID == sessionID }.keys.sorted())
+        }
+        _ = trace(.actionsEnded(sessionID, cause: cause, returned: returned, index: read?.0 ?? [], records: read?.1 ?? []))
+    }
+
     /// Installs a `commitSeamsForTesting` entry (tests only).
     package func setCommitSeamForTesting(_ point: CommitSeamPoint, _ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
         commitSeamsForTesting[point] = seam
@@ -750,6 +792,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             if let arm = timeoutArm {
                 timeoutArm = nil
                 adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
+                #if DEBUG
+                _ = adapter.adapterTraceForTesting?(.flipTimer(arm: arm, due: nil))
+                #endif
             }
             attemptEnd?.endFlip(outcome)
             if let continuation {
@@ -1188,6 +1233,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             mailCreditLimit: LandTurnCoreLimits.queueLimit
         )
         core.bind(to: domain)
+        #if DEBUG
+        let nestedOutputs = nestedOutputCountForTesting
+        core.hooks.onNestedOutputForTesting = { nestedOutputs.note() }
+        #endif
         self.mailbox = core.mailbox
         self.transport = transport
         // A capability, read once: a custom transport's getter is user code, which the sync
@@ -1579,7 +1628,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         inboundClosedSessions.remove(sessionID)
         sessionTickets.end(SessionLifeKey(sessionID))
         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
-        _ = lagQuery("endActions", .actionsEnd(sessionID))
+        let endedActions = lagQuery("endActions", .actionsEnd(sessionID))
+        #if DEBUG
+        traceActionsEnded(sessionID, cause: "ownState", endedActions)
+        #else
+        _ = endedActions
+        #endif
     }
 
     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
@@ -2055,6 +2109,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         #endif
         coreSend("armFlipTimeout", .armFlipTimeout(arm: arm, sessionID, ticket: ticket, due: due))
         waiter.timeoutArm = arm
+        #if DEBUG
+        _ = adapterTraceForTesting?(.flipTimer(arm: arm, due: due))
+        #endif
     }
 
     /// The flip timeout's chain, from the core timer's fire (`.flipTimeoutDue`): the same chain
@@ -2364,33 +2421,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     var beforeOwnLeaveReceiveForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
     #endif
 
-    /// How deep the keeper's in-step port calls are nested on this adapter (#1069): above zero,
-    /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
-    var keeperStepDepth = 0
-
-    /// Retires stepped inside a keeper step, run by a later adapter job, in order.
-    private var deferredRetires: [EntryOfPlayer] = []
-
-    private func runDeferredRetires() {
-        let retires = deferredRetires
-        deferredRetires = []
-        for retire in retires { retireSessions(of: retire.player, entry: retire.generation) }
-        let waiters = deferredRetiresIdleWaiters
-        deferredRetiresIdleWaiters = []
-        for waiter in waiters { waiter.resume() }
-    }
-
-    /// Retires deferred to a later adapter job and not yet run: work outside both cores that a
-    /// harness's settle waits for (`AdapterTestPort`).
-    var deferredRetiresPending: Int { deferredRetires.count }
-    private var deferredRetiresIdleWaiters: [CheckedContinuation<Void, Never>] = []
-
-    /// Returns once no retire is deferred.
-    func waitForDeferredRetiresRun() async {
-        if deferredRetires.isEmpty { return }
-        await withCheckedContinuation { deferredRetiresIdleWaiters.append($0) }
-    }
-
     /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
     package private(set) var sessionsRemovedByHost = 0
 
@@ -2416,23 +2446,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// disconnect or supersede unbinds its session before the notice is stepped, so then this
     /// finds nothing. A join answer's owed leave is skipped by its mark (`ownEntryLeaves`).
     /// From the closing latch on, the teardown owns every session's end, so a retire does
-    /// nothing. A retire stepped inside a keeper step (an in-step port call's core query takes
-    /// the mailbox) runs in a later adapter job instead, since its clear calls the keeper. It makes no keeper membership call (the binding names exactly one entry,
+    /// nothing. A nested entry into the adapter's core (a keeper step's port call) takes no mail
+    /// and delivers its products after the keeper's borrow (#1625), so a retire never runs
+    /// inside a keeper step. It makes no keeper membership call (the binding names exactly one entry,
     /// so there is no identity fallback); its only keeper call is the sync stream's clear in
     /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
     func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
         // A join answer's own leave of the entry: its decision answered the join already.
-        if ownEntryLeaves.contains(EntryOfPlayer(player: playerID, generation: generation)) { return }
-        // The land's end owns every session's end from its latch on (the teardown's close).
-        if landClosingLatch { return }
-        // Inside the keeper's step (a port call whose core query took the mailbox): the retire's
-        // clear would call the keeper from its own step. It runs in a later adapter job,
-        // after that step, and is idempotent by generation then too.
-        if keeperStepDepth > 0 {
-            deferredRetires.append(EntryOfPlayer(player: playerID, generation: generation))
-            if deferredRetires.count == 1 { Task { self.runDeferredRetires() } }
+        if ownEntryLeaves.contains(EntryOfPlayer(player: playerID, generation: generation)) {
+            #if DEBUG
+            _ = adapterTraceForTesting?(.ownLeaveMark(playerID, generation, byRetire: true, removed: false))
+            #endif
             return
         }
+        // The land's end owns every session's end from its latch on (the teardown's close).
+        if landClosingLatch { return }
         // A retire matches only .entry(g). The kick's in-step retirement ends the old
         // session with 4017 through endServerClosedSession, which unbinds before its first
         // mailbox-taking query. The kick's .removed(p, g) then finds no matching binding.
@@ -2441,6 +2469,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 && joiningSessions[$0]?.inTurn.ownLeaveReturned != true
         }
         guard !retired.isEmpty else { return }
+        #if DEBUG
+        if adapterTraceForTesting?(.retireMatch(playerID, generation, retired)) == true { return }
+        #endif
         for session in retired {
             endServerClosedSession(session, of: playerID, reason: .removedByHost, close: .removedByHost) { $0.removedAnswer }
             sessionsRemovedByHost += 1
@@ -2489,7 +2520,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         endInboundQueue(old)
         _ = lagQuery("endSyncLag", .lagEnd(old))
         // A superseded session's bounded outbound marker can be evicted before its answer.
-        _ = lagQuery("endActions", .actionsEnd(old))
+        let endedActions = lagQuery("endActions", .actionsEnd(old))
+        #if DEBUG
+        traceActionsEnded(old, cause: "serverClosed", endedActions)
+        #else
+        _ = endedActions
+        #endif
         connectionGenerations.removeValue(forKey: old)
         // The join's JOIN_DENIED and the close as one writer element, so the close can't
         // overtake it (#1443); before the session is marked ended, which drops its frames.
@@ -2871,9 +2907,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         public let sessionID: SessionID
         /// Deterministic slot (Int32) for efficient transport encoding
         public let playerSlot: Int32
-        /// The adapter commits the JoinResponse and firstSync after OnJoin.
-        @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
-        public var completedInTurn: Bool = true
     }
 
     /// - Parameter connectionGeneration: The transport connection generation read when the
@@ -3661,7 +3694,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ = receiveAndQuery(.takeMailbox, in: domain)
         // Hand protection to the failed session in the same segment that drops the mark.
         afterDelivery { [sessionID = plan.sessionID] adapter in
-            adapter.ownEntryLeaves.remove(own)
+            let removed = adapter.ownEntryLeaves.remove(own) != nil
+            #if DEBUG
+            _ = adapter.adapterTraceForTesting?(.ownLeaveMark(own.player, own.generation, byRetire: false, removed: removed))
+            #else
+            _ = removed
+            #endif
             if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
                 adapter.joiningSessions[sessionID]?.inTurn.failed == true {
                 adapter.joiningSessions[sessionID]?.inTurn.ownLeaveReturned = true
@@ -5581,9 +5619,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             sink.drafts.append(draft)
             return
         }
-        // Never from inside the keeper's step (#1069 r1): the call re-enters the keeper there,
-        // which ends the land. A path that reaches this in a step must defer, as a retire does.
-        assert(keeperStepDepth == 0, "a sync stream clear submitted to the keeper from inside its step")
+        // Never from inside the keeper's step (#1069 r1): the keeper refuses the call there and
+        // ends the land (`refusesDuringStep`). A retire can't reach this in a step: a nested
+        // entry takes no mail and delivers after the borrow (#1625).
         keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
     }
 

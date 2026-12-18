@@ -341,7 +341,7 @@ struct LandLifecycleLogTests {
         let session = SessionID("s-turn")
         let client = ClientID("c-turn")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try #require(try await adapter.performJoin(
+        _ = try #require(try await adapter.performJoin(
             playerSession: PlayerSession(playerID: "p-turn", deviceID: "d", metadata: [:]),
             clientID: client,
             sessionID: session,
@@ -352,7 +352,6 @@ struct LandLifecycleLogTests {
                 ))
             }
         ))
-        #expect(result.completedInTurn)
         #expect(sink.sessionRecords.map(\.sessionID) == ["s-turn"])
         #expect(sink.sessionRecords.first?.playerID == "p-turn")
         let joined = try #require(sink.sessionRecords.first)

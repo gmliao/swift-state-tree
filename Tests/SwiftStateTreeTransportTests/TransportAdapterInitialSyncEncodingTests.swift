@@ -222,8 +222,7 @@ func testTransportAdapterInitialSyncJsonObjectIncludesBroadcastAndPerPlayer() as
         transportEnvConfig: AdapterTestHarness<InitialSyncEncodingTestState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     
     let messages = stateUpdateFrames(await transport.recordedMessages())
@@ -267,8 +266,7 @@ func testTransportAdapterInitialSyncOpcodeIncludesBroadcastAndPerPlayer() async 
         transportEnvConfig: AdapterTestHarness<InitialSyncEncodingTestState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     
     let messages = stateUpdateFrames(await transport.recordedMessages())
@@ -310,7 +308,6 @@ func testTransportAdapterUsesPlayerSlotInOpcodeEncoding() async throws {
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
     let result = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: "cli-1"), "Join should succeed")
-    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     // Verify playerSlot was allocated
@@ -394,8 +391,7 @@ func testTransportAdapterFirstSyncIncludesNestedPositionV() async throws {
         transportEnvConfig: AdapterTestHarness<NestedInitialSyncState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     let messages = stateUpdateFrames(await transport.recordedMessages())
@@ -453,8 +449,7 @@ func testTransportAdapterDiffAfterFirstSyncKeepsNestedPositionV() async throws {
         transportEnvConfig: AdapterTestHarness<NestedInitialSyncState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
@@ -553,8 +548,7 @@ func testTransportAdapterSendsDiffAfterIncrementActionJsonObject() async throws 
         transportEnvConfig: AdapterTestHarness<ActionSyncCounterState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
@@ -615,8 +609,7 @@ func testTransportAdapterSendsDiffAfterIncrementActionOpcodeJsonArray() async th
         transportEnvConfig: AdapterTestHarness<ActionSyncCounterState>.bareAdapterEnvConfig(),
         adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
     let adapter = land.adapter
-    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 

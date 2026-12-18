@@ -89,8 +89,7 @@ func testManualJoinSimulatingRouter() async throws {
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
 
     // Act: Simulate Router Join
-    let result = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -188,8 +187,7 @@ func testMessagesBeforeAndAfterJoin() async throws {
     #expect(state.ticks == 0, "State should not change before join")
 
     // Act: Join (Simulate Router)
-    let result = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: sessionID)

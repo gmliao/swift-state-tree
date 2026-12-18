@@ -1204,14 +1204,13 @@ extension SyncPhaseFixture {
     func joinSecondInTurnAndFlip() async throws {
         await keeper.setTransport(adapter)
         await adapter.onConnect(sessionID: session2, clientID: client2)
-        let result = try #require(try await adapter.performJoin(
+        _ = try #require(try await adapter.performJoin(
             playerSession: PlayerSession(playerID: player2.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client2,
             sessionID: session2,
             authInfo: nil,
             joinResponse: syncPhaseJoinResponse
         ))
-        #expect(result.completedInTurn, "the join flipped in a turn")
         await adapter.waitForOutboundIdleForTesting()
     }
 }
