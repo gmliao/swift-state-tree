@@ -1,6 +1,6 @@
 # B3-1c PR 4: the disconnect decides in `detach` and owes `.keeperLeave`; its lanes stay held until `.leaveCompleted` (#546)
 
-Status: open · rev 0 · plan only.
+Status: open · rev 0.1 · plan only. Rev 0.1 records Main's answer to Q4 (see Rev 0.1 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "disconnect (PR 4)": arm 2 of P3, S2, S4, K1–K7, rows D1–D7 and D10–D13, and DI-8 (`origin/plan/b31c-v6` @ `c5748d0a8`). Also #546's design inputs D8 and D9 (issuecomment-7826691206).
@@ -33,7 +33,7 @@ This plan settles for Review:
 | PR 2 (#1699 rev 0.2) | the flipTimeout flow off the `queued` hold's other user | plan merged |
 | PR 3 (#1703 rev 0.1) | `joinAttemptHosts[startKey].handle` (the cancel's target); the answered-entry pattern for a command's task; the completion-made-in-the-arm ordering argument (PR 3 D5, J16) | plan in review |
 | #1692 (merged) | `HostWork` by identity | on main |
-| K7's own change (DI-8) | the leave task's `HostWork` identity, wired the way PR 3's D4 wires the join answer's | not filed (Q4) |
+| K7 (DI-8) | the leave task's `HostWork` identity, wired the way PR 3's D4 wires the join answer's | PR 4's first commit (Q4, D9) |
 
 ## D1. The links
 
@@ -177,6 +177,20 @@ Today `_onDisconnectImpl` returns once the keeper's leave returned and the playe
 | ActFreezeLint | `== 4` (after PR 3) | `== 2` |
 | LinkWorkerAwaitLint | 8 | 3: `detach` ×2, `keeperLeave` ×2, `queued` (P1 (k)) |
 
+## D9. K7: the leave task's host work (PR 4's first commit)
+
+- **What the commit adds:**
+  - a `HostWorkCategory` for the leave (`leave`), beside PR 3's join-answer category;
+  - the open/close pair the `.keeperLeave` arm uses (D4 step 1 and the task's end), through the same adapter helper PR 3's D4 adds;
+  - `hasBackgroundWork` and `settle()` read it through #1692's counts.
+- **Its rows:**
+  - D13: `settle()` waits while a leave is held between `disconnectEnds` and `leaveCompleted`, and returns after `leaveCompleted`;
+  - D13b: every exit of the task (success, a keeper failure, `landClosed`, a cancel) closes the identity once.
+  - Mutant: close the identity before `leaveCompleted` → D13 red (settle returns early).
+- **No conflict with PR 1–3:** the commit touches `HostWork.swift`'s category list and the adapter's helper from PR 3. No code that exists before PR 4 changes: the task it counts is new in PR 4.
+  - The one shared piece is the helper. PR 3 adds it, and PR 4 opens after PR 3 merges.
+  - So this isn't a #1665 slice (Q4). The commit comes first, and D13 goes red until D4's task exists. The commit carries D13b on a stub task, and D13 turns on with D4.
+
 ## Rows
 
 The spec's rows D1–D7, D10–D13, each with its spec mutant, plus:
@@ -204,16 +218,16 @@ Mutants are source mutants for the cloud kit, listed in the code PR's body. Exit
 
 | PR | Carries | Exit |
 |---|---|---|
-| B3-1c PR 4. One PR, in commits: D6 (the owner enum); D3 + D2 (the commit); D4 + D5 (the command, the completion, the caller); D7 (the seams, the `queued` hold); D8's pins; the sweep's row fixes | D1–D8; rows D1–D7, D10–D18, X1 | rows green on the Mac and in CI; mutants red in the cloud; ActFreezeLint 2, LinkWorkerAwaitLint 3 |
+| B3-1c PR 4. One PR, in commits: D9 (K7's `HostWork` wiring, first, with its own rows); D6 (the owner enum); D3 + D2 (the commit); D4 + D5 (the command, the completion, the caller); D7 (the seams, the `queued` hold); D8's pins; the sweep's row fixes | D1–D8; rows D1–D7, D10–D18, X1 | rows green on the Mac and in CI; mutants red in the cloud; ActFreezeLint 2, LinkWorkerAwaitLint 3 |
 
-It opens after PR 3 merges, and after K7's change if Q4 makes that a change of its own.
+It opens after PR 3 merges.
 
 ## Open questions
 
 - **Q1 (Review):** D5 keeps `onDisconnect`'s contract (it returns after the leave completes) with a completion the caller awaits after its reply. The spec says "the flow ends at the commit" and doesn't name the caller's wait. The alternative is returning at the commit, which moves the router's shutdown count (`disconnectForwardsInFlight`), `leaveFinished` and 114 test calls onto a new wait.
 - **Q2 (Review):** D3 moves `failInTurnJoin`'s waiter resolve into 0b's `prepare`/`notify`, with `notify` run in `runOwed`. 0b's `JoinWaiter.prepare` is written for the flip's outcome (`Result<Void, JoinFlipError>`); `.disconnected` is one of `JoinFlipError`'s cases (TransportEnvKeys.swift:95). Confirm the reuse.
 - **Q3 (Review):** D7 replaces the `queued` link's hold (23 test uses) with a bounded wait on the lane snapshot. The alternative is a `HoldPoint` in the gate's park, but the engine's gate has no host hook today.
-- **Q4 (Main):** DI-8 says the leave task's host-work accounting lands as its own change before PR 4. With #1692 on main, that change is the `HostWork` wiring for one task. File it as an issue of its own (or a #1665 cut), or carry it in PR 4's first commit?
+- **Q4: answered by Main.** K7's wiring is PR 4's first commit, with its own commit and rows (D9). A separate #1665 slice only if that commit had to touch code that exists before PR 4 and that PR 1–3 would conflict with. It doesn't (D9).
 
 ## Probes
 
@@ -242,3 +256,12 @@ It opens after PR 3 merges, and after K7's change if Q4 makes that a change of i
   - 0b's waiter split takes `.disconnected` (Q2).
 
 Probes: P1 — rev 0: a git grep census at main `66b52bfec` (`P1-disconnect-sites.sh`, output `P1-disconnect-sites.out`); no build (the plan changes documentation only).
+
+Probes: none — rev 0.1 records Main's answer to Q4 and places K7's wiring (D9); no new source fact.
+
+## Rev 0.1 (Main on Q4)
+
+| Point | Change |
+|---|---|
+| Q4 | Answered by Main: K7's `HostWork` wiring is PR 4's first commit, with its own rows (D9: D13b on a stub task; D13 turns on with D4). Not a #1665 slice: it touches no code that exists before PR 4 |
+
