@@ -18,6 +18,8 @@ import SwiftStateTurns
 // holds no other session's item, and the order of two attempts of one player rests on the
 // attempt fence (`staleJoinAttempt`, the router's attempt number), not on a land-wide lane.
 
+enum FlipTimeoutRefusal: Error { case stale }
+
 /// One membership item: what its lane flow carries.
 @PlainData
 package struct MembershipItem: FlowValue, Equatable {

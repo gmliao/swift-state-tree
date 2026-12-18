@@ -215,11 +215,17 @@ extension AdapterFlowBehavior {
     ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
     /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
-    /// - `run`, the commit, then `timeout`: one fenced act (`flipTimeoutAct`) with both lanes
-    ///   held, as the timeout's queue item ran (`timeOutJoin` re-checks the admission's ticket).
+    /// - `run` validates the admission with both lanes held. A duplicate timer still matches
+    ///   a failed record. The waiter decides whether it needs another notification.
     static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
-            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<SessionTicket> in
+                let item = gated.value
+                guard let ticket = item.flipTicket, model.sessions.joining[item.session]?.ticket == ticket else {
+                    return .refuse(FlipTimeoutRefusal.stale)
+                }
+                return .accept(ticket)
+            } apply: { _, gated, _ in
                 gated.value
             }
             .prepare("timeout", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
