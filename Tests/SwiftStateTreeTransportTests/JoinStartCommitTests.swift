@@ -108,6 +108,12 @@ private struct JoinAnswerOwnershipTests {
         }
         if outcome == .tick {
             try #require(await h.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+            // Read directly, before any settle wait: the parked join's answer work is the
+            // keeper's (handed off), so the adapter holds it outstanding but not busy. Without
+            // the hand-off it stays busy and the settle below never sees rest; a `#require`
+            // stops the row here instead of at the settle's hang bound (#1666, mutant `#1666`).
+            #expect(await h.adapter.hostWork[.joinAnswer].outstanding == 1)
+            try #require(await h.adapter.hostWork[.joinAnswer].busy == 0, "the parked join's answer work wasn't handed to the keeper")
             #expect(await fixture.settle().isSettled)
             #expect(await h.adapter.hostWork.outstanding == 1)
             #expect(await h.adapter.hostWork.busy == 0)

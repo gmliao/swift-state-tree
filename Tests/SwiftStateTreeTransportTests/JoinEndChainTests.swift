@@ -1253,7 +1253,11 @@ extension JoinOwedCommandEndsTests {
             #expect(end.expire() == .timedOut)
         }
         let join = f.admit(attemptEnd: end, number: 2)
-        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        // The expiry's answer reaches its step once. A completion that drops the answer
+        // (mutant J9) ends the join without arriving: the wait ends with the join instead of at
+        // the hang bound, and the count below fails.
+        await arrivalOrEnd(of: join, at: gate)
+        try #require(gate.arrivalCount == 1, "the expiry's answer never reached its step")
         #expect(await f.adapter.memberJoinAttempt(of: f.session) == 2)
         switch ender {
         case .retry: break
@@ -1267,6 +1271,7 @@ extension JoinOwedCommandEndsTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result })
         #expect(try await join.value == nil)
+        // The answer's step restored the prior member attempt (J9b).
         if ender == .retry { #expect(await f.adapter.memberJoinAttempt(of: f.session) == 1) }
         #expect(await f.adapter.staleJoinAttemptsRefused == 1)
         #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
@@ -1275,6 +1280,22 @@ extension JoinOwedCommandEndsTests {
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.mappingAttempts == attempts)
         #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
+    }
+
+    /// Waits until `gate` has an arrival or `join` ended, whichever comes first, within the hang
+    /// bound. The join's end is signalled through a second gate, so the arrival wait can be
+    /// cancelled when the join ends first.
+    private func arrivalOrEnd(of join: Task<TransportAdapter.JoinResult?, any Error>, at gate: TestGate) async {
+        let ended = TestGate()
+        ended.open()
+        let watcher = Task { _ = await join.result; await ended.arrive() }
+        defer { watcher.cancel() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = await gate.waitForArrivals(1) }
+            group.addTask { _ = await ended.waitForArrivals(1) }
+            _ = await group.next()
+            group.cancelAll()
+        }
     }
 
     @Test("J5/J16: the handle and completion exist in the launch segment")
