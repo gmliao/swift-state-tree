@@ -447,7 +447,8 @@ extension TransportAdapter: FlowFenceHost {
     /// queues to the segment's end (#1312 M1, row m4: a sync commit that runs there).
     package func runInCoreSegmentForTesting(_ body: @escaping @Sendable (isolated TransportAdapter) -> Void) {
         coreSegmentBodyForTesting = body
-        send(.nestedEntryProbe(emits: true))
+        // A nested call here emits on purpose (the M10 row, #1625 PR C).
+        nestedOutputCountForTesting.sanction { send(.nestedEntryProbe(emits: true)) }
     }
 
     /// The probe's entry, from a read, a step or `flush`. Each kind is one the actor makes: a

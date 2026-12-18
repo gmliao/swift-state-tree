@@ -165,6 +165,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift 5 the adapter submits syn
 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 6 the adapter flow access (D64, B2-1) has two sync acts, B3-1b added disconnect detach and clear, and B3-2b added one join start act. #546 B3-3d 1c-2c removed the seven join end acts and B3-1c PR 2 removed the flip timeout act added in B3-2c. The debug nested-entry probe accounts for the sixth access
 Tests/SwiftStateTreeTransportTests/AdapterDomainTests.swift 1 the real adapter, the keeper, its core and a member of the keeper domain share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)
 Tests/SwiftStateTreeTransportTests/AdapterRecoveryTests.swift 3 the recovery reporter samples the adapter and keeper cores synchronously on the shared executor the tests verify (#1625 P9)
+Tests/SwiftStateTreeTransportTests/NestedEntryRetirementTests.swift 2 the borrow trace samples the adapter core synchronously in its own hooks, on the shared executor (#1625 PR C)
 Tests/SwiftStateTreeTests/KeeperDomainTests.swift 1 two members, the core, a forwarder and the keeper share one executor, so the test crosses between every two of them synchronously (#1533 PR 3)
 Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
 Tests/SwiftStateTurnsTests/NestedEntryTests.swift 1 the nested entry tests synchronously enter a sibling on the same domain executor from a held step (#1625)
@@ -219,7 +220,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 3 existing at #1
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 14 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted); the join flip timeout sleeper became a core timer (#1625 C3), and its fire still runs the timeout chain through the membership queue (startFlipTimeout). The supersedeClose handoff starts one fallback Task on writer refusal, covered by the command-task await lint (#546 B3-1c 0b). The flipTimedOut arm defers both user log callbacks to one actor job after handoff (#1705, C5).
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
-Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
+Sources/SwiftStateTurns/SettleWait.swift 2 a cancelled settle waiter withdraws on the actor (#1154), and an off-actor host-work transfer wakes settle waiters (#1665)
 Sources/SwiftStateTurns/TurnDomain.swift 1 continue a bounded batch drain on the domain executor (#1625)
 Sources/SwiftStateTurns/TurnActor.swift 10 existing at #1253, plus the edge wake of a mail credit, the same job an ordinary post starts (#546 D0)
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253

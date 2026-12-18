@@ -1370,6 +1370,9 @@ extension TurnActor {
             if !core.rt.outputs.isEmpty {
                 var outputs: [M.Output] = []
                 swap(&outputs, &core.rt.outputs)
+                #if DEBUG
+                if binding?.nested == true { core.hooks.onNestedOutputForTesting?() }
+                #endif
                 if deferred { batch.append { [outputs] in self.flush(outputs) } }
                 else { flush(outputs) }
                 progressed = true

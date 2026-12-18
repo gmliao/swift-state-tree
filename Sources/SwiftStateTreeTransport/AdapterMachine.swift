@@ -626,7 +626,7 @@ package struct AdapterMachine: FlowHost {
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
-            _ = endActions(session, &turn)
+            facts.actionsEnded = endActions(session, &turn)
             turn.owe(.supersedeClose(session, generation: facts.closeGeneration, denial: denial))
             return .sessionEnded(facts)
         case .waiterCountForTesting(let key):

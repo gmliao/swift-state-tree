@@ -37,7 +37,7 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
     _ = await transport.handleConnection(sessionID: session, connection: LeaveByEntryConnection())
     // The join's client ID is not the transport's `c1`.
     let joined = try await harness.join("p1", session: "s1", client: "foreign-c1", connect: false)
-    #expect(joined?.completedInTurn == true, "control: the direct join didn't complete")
+    #expect(joined != nil, "control: the direct join didn't complete")
     #expect(await keeper.playerCount() == 1, "control: the join left no keeper entry")
     #expect(await withinHangBound { await transport.handleDisconnection(sessionID: session) }, "the disconnect never ended")
     await keeper.waitForInFlightWorkForTesting()
@@ -121,6 +121,6 @@ private func rejoinFixture() async throws -> RejoinFixture {
     let connection = HostRemovalConnection()
     _ = await transport.handleConnection(sessionID: SessionID("s1"), connection: connection)
     let joined = try await harness.join("p1", session: "s1", client: "c1", connect: false)
-    #expect(joined?.completedInTurn == true, "control: the join didn't complete")
+    #expect(joined != nil, "control: the join didn't complete")
     return RejoinFixture(harness: harness, transport: transport, connection: connection)
 }

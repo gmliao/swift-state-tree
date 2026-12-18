@@ -78,10 +78,6 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         public let playerID: PlayerID
         public let sessionID: SessionID
         public let playerSlot: Int32
-        /// The join completed in a turn: its JoinResponse and firstSync were sent in a sync
-        /// phase's commit, so the caller sends neither.
-        @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
-        public let completedInTurn: Bool
     }
 
     /// The in-turn join, the router's (#1333). `sessionID` is never reused across connections
@@ -102,7 +98,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         ) else { return nil }
         return Joined(
             playerID: result.playerID, sessionID: result.sessionID,
-            playerSlot: result.playerSlot, completedInTurn: true
+            playerSlot: result.playerSlot
         )
     }
 

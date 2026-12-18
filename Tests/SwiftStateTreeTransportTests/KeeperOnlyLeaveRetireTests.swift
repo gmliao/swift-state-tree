@@ -15,7 +15,7 @@ import SwiftStateTurns
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-private enum HostRemovalActionGates {
+enum HostRemovalActionGates {
     private static let keys = KeyedGates(firstKey: 80_000) { TestGate() }
     static func freshKey() -> Int { keys.freshKey() }
     static func gate(_ key: Int) -> TestGate { keys.gate(key) }
@@ -123,7 +123,7 @@ struct HostRemovalFixture {
     func join(_ player: String, session: String, client: String) async throws -> HostRemovalConnection {
         let connection = await connect(SessionID(session))
         let joined = try await harness.join(player, session: session, client: client, connect: false)
-        #expect(joined?.completedInTurn == true, "control: the join of \(session) didn't complete")
+        #expect(joined != nil, "control: the join of \(session) didn't complete")
         return connection
     }
 

@@ -46,6 +46,11 @@ package struct TurnTestHooks {
     /// between a capped batch and its continuation (#1136). Debug builds call it.
     @usableFromInline package var onContinuationHoldForTesting: (() -> @Sendable () async -> Void)?
 
+    /// Called on the actor when a nested entry's step emitted outputs (#1625 PR C): a step run
+    /// inside another member's borrow, whose outputs are delivered only after that borrow.
+    /// Observe-only, one nil check per drained output batch in a nested entry.
+    @usableFromInline package var onNestedOutputForTesting: (() -> Void)?
+
     /// Called on the actor at each mailbox check, after it reads its watermark and before
     /// its first removal, so a test can post there. Observe-only, apart from `post`.
     @usableFromInline package var onMailboxCheckForTesting: (() -> Void)?
