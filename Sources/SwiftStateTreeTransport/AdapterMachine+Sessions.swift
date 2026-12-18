@@ -198,7 +198,7 @@ package enum SessionsWrite: Sendable {
     /// replaces the session's; answers what it replaced, for `undoBind`.
     case bindInStep(SessionID, generation: UInt64?)
     case undoBind(SessionID, written: UInt64?, replaced: UInt64?, clearedEndedMark: Bool)
-    case setEndedCapacityForTesting(Int)
+    case resetEnded(capacity: Int)
 }
 
 package enum SessionsAnswer: Sendable {
@@ -330,7 +330,7 @@ extension AdapterSessions {
         case let .undoBind(s, written, replaced, cleared):
             if let written, connectionGenerations[s] == written { connectionGenerations[s] = replaced }
             if cleared { ended.insert(s) }
-        case .setEndedCapacityForTesting(let capacity):
+        case .resetEnded(let capacity):
             ended = EndedSessionSet(capacity: capacity)
         }
         return .done
@@ -501,8 +501,10 @@ extension AdapterSessions {
     package func allJoinedEntries() -> [(sessionID: SessionID, playerID: PlayerID)] {
         var entries: [(sessionID: SessionID, playerID: PlayerID)] = []
         entries.reserveCapacity(players.count)
-        for (playerID, sessions) in sessionsByPlayer {
-            for sessionID in sessions { entries.append((sessionID, playerID)) }
+        let byPlayer: SortedMap<PlayerID, SortedSet<SessionID>> = sessionsByPlayer
+        for (playerID, bound) in byPlayer {
+            let ascending: [SessionID] = bound.elements
+            for sessionID in ascending { entries.append((sessionID, playerID)) }
         }
         return entries
     }

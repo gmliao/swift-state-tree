@@ -286,7 +286,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Tests only: replaces `endedSessions` with an empty set of `capacity`.
     func setEndedSessionCapacityForTesting(_ capacity: Int) {
-        sessionsQuery("setEndedSessionCapacityForTesting", .setEndedCapacityForTesting(capacity))
+        sessionsQuery("setEndedSessionCapacityForTesting", .resetEnded(capacity: capacity))
     }
     /// The router join attempt (`LandRouter`'s attempt number, #97) each member session joined
     /// with. An attempt older than the one its player's member session came from isn't admitted
@@ -2299,7 +2299,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private func readyInTurnJoins(limit: Int) -> [(sessionID: SessionID, joining: JoiningSession)] {
         guard !joinFlipHeldForTesting else { return [] }
         return allJoining()
-            .filter { entry in // unordered: sorted-after
+            .filter { entry in
                 guard entry.joining.inTurn.isReadyToFlip else { return false }
                 return isTicketCurrent(entry.joining.ticket)
             }
