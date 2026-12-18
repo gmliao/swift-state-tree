@@ -1,6 +1,6 @@
 # B3-1c 0b — adapter commands for two writer elements
 
-Open, revision 0.4. Design dependencies are `2026-12-17-owed-commands-runowed.md` rev 0.5 at `c5c814b5d` (0a) and `2026-12-17-b3-1c-commands-spec-v6.md` rev 6.6 at `1494a8c3b` (§0, §2 and the PR table). Source anchors use main `1a9e8634e`. P6 runs at `b9a8bfd55` and P7–P8 at `9071d4175` and P9–P10 at `dcd8af271`, documentation-only revisions on that base. PR B `9493d490a` supplies the checked entry API before 0a. Recheck anchors after both land.
+Open, revision 0.4. Design dependencies are `2026-12-17-owed-commands-runowed.md` rev 0.5 at `c5c814b5d` (0a) and `2026-12-17-b3-1c-commands-spec-v6.md` rev 6.8 at `5cdb3ec75` (§0, §2 and the PR table). Source anchors use main `1a9e8634e`. P6 runs at `b9a8bfd55` and P7–P8 at `9071d4175` and P9–P10 at `dcd8af271`, documentation-only revisions on that base. PR B `9493d490a` supplies the checked entry API before 0a. Recheck anchors after both land.
 
 Paths below are relative to `Sources/SwiftStateTreeTransport`. TA is `TransportAdapter.swift`, AM is `AdapterMachine.swift`, OW is `OutboundWriter.swift`, WST is `WebSocketTransport.swift`. The two decisions for §2 are visibility **after the writer processes the marker** and **one conditional startJoin command in PR 3**.
 
@@ -111,6 +111,8 @@ Use deterministic holds, entry tracing and writer drains. v6.6:217–219,240 nam
 Run both commands under direct and deferred delivery, including a draining domain with nil top. Assert zero synchronous core entries during each hook. Force checked refusal before prefix and verify untouched obligations. Compare with `SupersedeCloseOrderTests.swift` and #1625's S and X controls. Run Swift tests and pre-push checks for the implementation. Require E2E on CI.
 
 ## Probes
+
+Probes: none — correction to the v6.8 dependency pointer only.
 
 Probes: none — rev 0.4 clarifies the commit link and ledger read already specified in v6.8 §2 at `5cdb3ec75` (see its rev 6.7 and 6.8 probe notes).
 

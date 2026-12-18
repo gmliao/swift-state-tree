@@ -218,6 +218,23 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     let transport: any Transport
     /// Ordered FIFO for every frame this adapter sends (#60). See `OutboundWriter`.
     let outboundWriter: OutboundWriter
+
+    package func runOwed(_ owed: [AdapterMachine.Owed]) {
+        for command in owed {
+            switch command {
+            case let .registerMapping(session, player, generation):
+                outboundWriter.enqueueMapping(session, for: player, generation: generation)
+            }
+        }
+    }
+
+    package func refusedOwed(_ dropped: [AdapterMachine.Owed]) {
+        closeAndNoteOutsideTurn(LandFailure(
+            kind: .keeperReentry, detail: "Lost adapter decisions (\(dropped.count)) during nested handoff",
+            position: LandFailurePosition(stage: .input)
+        ))
+    }
+
     /// Transport connection generation per joined session, stamped on every frame so the
     /// transport drops frames for an ended connection. Read when the connection was accepted
     /// (`LandRouter` passes it to `performJoin`), else when the session registers.

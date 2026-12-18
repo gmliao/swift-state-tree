@@ -13,6 +13,11 @@ import SwiftStateTurns
 @PlainData
 @TurnMachine
 package struct AdapterMachine: FlowHost {
+    @PlainData
+    package enum Owed: Sendable {
+        case registerMapping(SessionID, PlayerID, generation: UInt64?)
+    }
+
     package enum Input: Sendable {
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
@@ -195,6 +200,7 @@ package struct AdapterMachine: FlowHost {
         case freezeIsCurrent(generation: UInt64)
         case freezeDeferSync
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
+        case registerMappingForTesting(SessionID, PlayerID, UInt64?)
         case waiterCountForTesting(BarrierKey)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
         /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
@@ -566,6 +572,9 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
+        case let .registerMappingForTesting(session, player, generation):
+            turn.owe(.registerMapping(session, player, generation: generation))
+            return .done
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):

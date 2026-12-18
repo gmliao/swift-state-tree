@@ -712,3 +712,51 @@ private extension TransportAdapter {
         retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: SyncStreamClearSink(recordsSyncStream: false))
     }
 }
+
+private extension TransportAdapter {
+    func decideMapping(_ session: SessionID, _ player: PlayerID, _ generation: UInt64?) -> Bool {
+        checkedQuery(.registerMappingForTesting(session, player, generation), in: domain) != nil
+    }
+}
+
+@Suite struct OwedMappingTests {
+    @Test("FIFO: public player routing changes only at marker consumption", arguments: [false, true])
+    func visibility(reuse: Bool) async throws {
+        let f = await SupersedeFixture()
+        let session = SessionID("mapping")
+        let connection = HeldSendConnection()
+        _ = await f.transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+        let generation = try #require(await f.transport.connectionGeneration(for: session))
+        let writer = await f.adapter.outboundWriter
+        let before = TestGate(), after = TestGate()
+        defer { before.open(); after.open() }
+        writer.barrierForTesting { await before.arrive() }
+        try #require(await before.waitForArrivals(1))
+        try #require(await f.adapter.decideMapping(session, f.player, generation))
+        writer.barrierForTesting { await after.arrive() }
+        #expect(writer.backlog.elements == 1)
+        #expect(writer.backlog.bytes == 0)
+        #expect(writer.backlog.syncCycleElements == 0)
+        #expect(writer.closeOnlyElements == 0)
+        await f.transport.send(Data([1]), to: .player(f.player))
+        await f.transport.flushSessionQueues()
+        #expect(await connection.events.isEmpty)
+        let current = reuse ? HeldSendConnection() : connection
+        if reuse {
+            await f.transport.handleDisconnection(sessionID: session)
+            _ = await f.transport.handleConnection(sessionID: session, connection: current, authInfo: nil)
+        }
+        before.open()
+        try #require(await after.waitForArrivals(1))
+        await writer.waitForIdle()
+        #expect(writer.backlog.elements == 0)
+        await f.transport.send(Data([2]), to: .player(f.player))
+        await f.transport.flushSessionQueues()
+        #expect(await current.events == (reuse ? [] : [.sent(Data([2]))]))
+        after.open()
+        #expect(await writer.finish(timeout: .seconds(10)))
+        #expect(writer.enqueueMapping(session, for: f.player, generation: nil) == .droppedAfterFinish)
+        #expect(writer.backlog.droppedAfterFinish == 1)
+        #expect(writer.backlog.elements == 0)
+    }
+}
