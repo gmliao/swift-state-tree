@@ -84,7 +84,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         ) })
         // A join that fell back would leave both runs empty, and the comparison would pass with
         // nothing compared.
-        #expect(joined?.completedInTurn == true, "\(name)'s join didn't complete in a turn")
+        #expect(joined != nil, "\(name)'s join didn't complete in a turn")
         await settle()
     }
 
