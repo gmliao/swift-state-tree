@@ -2519,8 +2519,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             defer { delivery?.notify() }
             return refuseSupersede(afterTake: true)
         }
+        #if DEBUG
         // The step ended the actions (0b); main's #1625 PR C trace reads them here, after it.
         traceActionsEnded(old, cause: "serverClosed", .count(actionsEnded))
+        #endif
         inboundDroppedForJoiningSessions += dropped
         if let delivery {
             delivery.notify()
