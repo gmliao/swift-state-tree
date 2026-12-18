@@ -241,6 +241,7 @@ All rows are in `Tests/SwiftStateTurnsTests/OwedCommandTests.swift` unless named
 Probes: none — rev 0.4 adds no probe: C5's narrowing restates P5's and P6's facts (the keeper's nested callbacks into the adapter, and `post` making no entry); rows R9 and R17 pin it.
 Probes: none — rev 0.5 is a wording fix to C5 and one more R9 case; nothing new to establish.
 Probes: none — rev 0.8 records #1694's fix round; its facts are the rows it adds (MF1's two rows, R9 (b), (f), (g), R13 empty, R16's closed head, C6, R10's observers), run at the PR's head, not probes.
+Probes: none — rev 0.8's round-2 sentence (the re-open) is pinned by its row, H1 re-open, run at the PR's head with its mutant (no re-open) red; that a mail take runs in segment mode is TA:453–470, a code read.
 Probes: none — rev 0.7 is text: the nil arm is `reserveMail`'s documented return (TurnActor:180–190). Rev 0.6 is text: where a credit may be reserved follows from Review's probed must-fix on spec v6.4 (`FlowValue` is `PlainData & Sendable`, `MailCredit` is a final class that retains its actor).
 
 ## Rev 0.2 (Review on rev 0.1, each ruling probed)
