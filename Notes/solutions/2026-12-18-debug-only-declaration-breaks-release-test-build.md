@@ -44,5 +44,8 @@ release (as PR 3's S1 did for `beforeRun`). The production path checks a nil opt
   every caller included.
 - A GO gate compiles the tests in release (`swift build -c release --build-tests` on the mini
   or CI) before the merge call, not only the debug test run.
-- A class sweep: list the names declared only inside `#if DEBUG` in Sources and look for test
-  lines outside `#if DEBUG` that use them (a short script over `#if`/`#else`/`#endif` regions).
+- The class check: `scripts/check-debug-only-uses.py` (#1722), in pre-push and CI, lists the
+  names declared only inside DEBUG regions (Sources and test support libraries, and each test
+  target's own) and flags their uses outside DEBUG, in Sources and Tests alike. The same class
+  broke #1700's release build from Sources (`traceActionsEnded` called after an `#endif`), which
+  a test-only sweep missed.
