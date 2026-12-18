@@ -30,7 +30,7 @@ struct PrologueHelperRowsTests {
         let definition = Land("row-flow-begin", using: PrologueState.self) { Rules {} }
         let trigger = FlowDefinition<KeeperModel>(
             name: "records-its-link",
-            links: [.apply("ran") { _, _, value in ran.set(); return value }],
+            links: [.apply("ran") { _, _, value in ran.set(); return FlowApplied(value) }],
             hasCaller: false,
             onDrain: { _, _ in .failed(CancellationError()) },
             onSuperseded: { _, _ in .failed(CancellationError()) },

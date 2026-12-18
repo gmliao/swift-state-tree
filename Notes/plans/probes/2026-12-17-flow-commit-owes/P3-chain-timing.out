@@ -1,0 +1,10 @@
+# commit 1d3ae8ec40483c8603b3bb69839c3df2801d8fe5 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# macOS · swiftc -swift-version 6, outside the package
+plain run 1: long-expression warnings=0; bodies: framed 13.49ms; frameless 2.18ms; 
+plain run 2: long-expression warnings=0; bodies: framed 13.47ms; frameless 2.19ms; 
+plain run 3: long-expression warnings=0; bodies: framed 13.53ms; frameless 2.26ms; 
+owing run 1: long-expression warnings=0; bodies: framed 14.13ms; frameless 2.45ms; 
+owing run 2: long-expression warnings=0; bodies: framed 14.41ms; frameless 2.45ms; 
+owing run 3: long-expression warnings=0; bodies: framed 14.43ms; frameless 2.46ms; 
+["a:plain", "b:plain", "c:plain", "commit:owing", "e:plain", "f:plain"]
+["a:plain0", "b:plain0", "commit:owing0", "d:plain0", "e:plain0", "f:plain0"]
