@@ -33,7 +33,7 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
         get async {
             let pendingSends = await webSocket?.pendingSendCount ?? 0
             guard let port = adapterPort else {
-                return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0, pendingSends: pendingSends, detachedCloses: 0, deferredRetires: 0,
+                return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0, pendingSends: pendingSends, detachedCloses: 0,
                                        deferredBatches: await keeper.domain.deferredWork.count)
             }
             return FixtureInFlight(
@@ -41,7 +41,6 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
                 outboundElements: port.outboundQueuedElements,
                 pendingSends: pendingSends,
                 detachedCloses: await port.detachedClosesInFlight,
-                deferredRetires: await port.deferredRetiresPending,
                 deferredBatches: await keeper.domain.deferredWork.count)
         }
     }
@@ -59,11 +58,9 @@ package struct FixtureInFlight: Equatable, Sendable {
     package let pendingSends: Int
     /// Detached closes not yet returned from the transport (#1640 F3).
     package let detachedCloses: Int
-    /// Retires deferred from inside a keeper step and not yet run (#1623).
-    package let deferredRetires: Int
     package let deferredBatches: Int
     package var isIdle: Bool {
-        joinAnswerWork <= 0 && outboundElements == 0 && pendingSends == 0 && detachedCloses == 0 && deferredRetires == 0
+        joinAnswerWork <= 0 && outboundElements == 0 && pendingSends == 0 && detachedCloses == 0
             && deferredBatches == 0
     }
 }
@@ -127,7 +124,6 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
                 guard await within(bound, { await port.waitForJoinAnswerWorkAtRest() }) else { return .hung(notIdle: ["join answer's work"]) }
                 guard await within(bound, { await port.waitForOutboundIdle() }) else { return .hung(notIdle: ["outbound writer"]) }
                 guard await within(bound, { await port.waitForDetachedClosesIdle() }) else { return .hung(notIdle: ["detached closes"]) }
-                guard await within(bound, { await port.waitForDeferredRetiresRun() }) else { return .hung(notIdle: ["deferred retires"]) }
             }
             if let webSocket = cores.webSocket {
                 // Before the markers: a frame queued from here on is counted for the final read;

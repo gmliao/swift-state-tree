@@ -15,7 +15,7 @@ import SwiftStateTurns
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-private enum HostRemovalActionGates {
+enum HostRemovalActionGates {
     private static let keys = KeyedGates(firstKey: 80_000) { TestGate() }
     static func freshKey() -> Int { keys.freshKey() }
     static func gate(_ key: Int) -> TestGate { keys.gate(key) }
@@ -588,8 +588,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
     /// held before its act; the keeper removes the entry and its removal is appended, its wake
     /// held. The detach unbinds before its first mailbox-taking query (`endSessionOwnState`'s
     /// `unbind`), so the removal stepped there finds no binding: the disconnect ends the session,
-    /// and no retire is counted. Red with the unbind after `endInboundQueue` (M13), with H2's
-    /// deferral kept: the actor path isn't in a keeper step.
+    /// and no retire is counted. M13: red with the unbind after `endInboundQueue` alone, on an
+    /// own take: the actor path isn't in a keeper step, and no guard defers it (#1625 PR C).
     @Test("A removal appended between the disconnect's entry and its detach retires nothing (#1069 Codex D3)")
     func removalPendingInTheDetachGap() async throws {
         let f = try await HostRemovalFixture()
