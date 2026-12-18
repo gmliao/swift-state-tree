@@ -16,9 +16,12 @@ package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
+        case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
     }
 
     package enum Input: Sendable {
+        /// A decision without competing output. Production joins still use their provisional owner.
+        case registerMappingForTesting(SessionID, PlayerID, UInt64?)
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -199,8 +202,9 @@ package struct AdapterMachine: FlowHost {
         case freezeResume(token: String)
         case freezeIsCurrent(generation: UInt64)
         case freezeDeferSync
+        /// Clean up the old identity and stage the close in the same step.
+        case endSuperseded(SessionID, generation: UInt64?, denial: Data?, arm: UInt64?)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
-        case registerMappingForTesting(SessionID, PlayerID, UInt64?)
         case waiterCountForTesting(BarrierKey)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
         /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
@@ -411,6 +415,8 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
+        case let .registerMappingForTesting(session, player, generation):
+            turn.owe(.registerMapping(session, player, generation: generation))
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).
@@ -572,9 +578,13 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
-        case let .registerMappingForTesting(session, player, generation):
-            turn.owe(.registerMapping(session, player, generation: generation))
-            return .done
+        case let .endSuperseded(session, generation, denial, arm):
+            if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            let dropped = endInboundQueue(session)
+            lag.removeValue(forKey: session)
+            _ = endActions(session, &turn)
+            turn.owe(.supersedeClose(session, generation: generation, denial: denial))
+            return .count(dropped)
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):

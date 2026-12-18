@@ -108,7 +108,8 @@ extension AdapterMachine {
             return .committed(applyLagCommit(commit, at: commit.at))
         case .lagTick(_, let ended):
             return .tick(lagTick(at: turn.now, ended: ended))
-        case .registerMappingForTesting, .waiterCountForTesting, .lagTimerAfterPass, .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
+        case .endSuperseded, .waiterCountForTesting, .lagTimerAfterPass,
+             .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
              .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }

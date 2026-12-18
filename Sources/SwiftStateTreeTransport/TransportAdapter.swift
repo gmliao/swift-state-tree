@@ -186,6 +186,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         body()
     }
 
+    /// One-shot test seam inside the keeper's step on the shared executor.
+    var beforeSyncPhaseForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+
     /// Tests only: forces the in-turn back-pressure check on (in addition to the real one).
     private var writerBackPressureOverrideForTesting: (@Sendable () -> Bool)?
 
@@ -224,6 +227,36 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             switch command {
             case let .registerMapping(session, player, generation):
                 outboundWriter.enqueueMapping(session, for: player, generation: generation)
+            case let .supersedeClose(session, generation, denial):
+                let closing = ClosingSession(sessionID: session, generation: generation, close: .superseded)
+                let result: OutboundEnqueueResult
+                // A configured log handler can call back. Run it after handoff on refusal.
+                var ceilingLog: (() -> Void)?
+                if let denial {
+                    let frame = SessionFrame(data: denial, sessionID: session, connectionGeneration: generation, kind: .text)
+                    #if DEBUG
+                    noteOutboundInputForTesting([frame])
+                    #endif
+                    result = outboundWriter.enqueue([frame], closingSessions: [closing], log: { ceilingLog = $0 })
+                } else {
+                    result = outboundWriter.enqueueClose([closing])
+                }
+                if result == .accepted {
+                    if tracksDetachedClosesForTesting { queuedCloses.append((session, generation)) }
+                    continue
+                }
+                // The refusal policy is fixed. Never retry the denial or look up the connection again.
+                detachedClosesInFlight += 1
+                let id = tracksDetachedClosesForTesting ? nextDetachedCloseID : nil
+                let task = Task { [ceilingLog] in
+                    ceilingLog?()
+                    await transport.closeWithoutThrowing(session, generation: generation)
+                    if let id { detachedCloseEnded(id) } else { detachedCloseReturned() }
+                }
+                if let id {
+                    nextDetachedCloseID += 1
+                    detachedCloses[id] = task
+                }
             }
         }
     }
@@ -339,7 +372,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `playerID`, in the caller's segment (`endSupersededSession`, with no newer session ID):
     /// no keeper takeover runs, so no row should read it as a full supersede.
     package func supersedeForTesting(_ sessionID: SessionID, of playerID: PlayerID) {
-        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+        _ = endSupersededSession(sessionID, of: playerID, newSessionID: nil)
     }
 
     /// Tests only: marks `sessionID` ended, as a later supersede or close of another session
@@ -762,17 +795,25 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
         /// Resolves the waiter, on its adapter (`adapter` drops the flip timeout on its core).
         func resolve(_ outcome: Result<Void, JoinFlipError>, on adapter: isolated TransportAdapter) {
-            guard result == nil else { return }
-            result = outcome
-            if let arm = timeoutArm {
-                timeoutArm = nil
+            guard let delivery = prepare(outcome) else { return }
+            if let arm = delivery.arm {
                 adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
             }
-            attemptEnd?.endFlip(outcome)
-            if let continuation {
-                self.continuation = nil
-                continuation.resume(with: outcome.mapError { $0 as any Error })
-            }
+            delivery.notify()
+        }
+
+        /// Separate the decision from notification so supersession can end the timer in its cleanup turn.
+        func prepare(_ outcome: Result<Void, JoinFlipError>) -> (arm: UInt64?, notify: () -> Void)? {
+            guard result == nil else { return nil }
+            result = outcome
+            let arm = timeoutArm
+            timeoutArm = nil
+            let resume = continuation
+            continuation = nil
+            return (arm, { [attemptEnd] in
+                attemptEnd?.endFlip(outcome)
+                resume?.resume(with: outcome.mapError { $0 as any Error })
+            })
         }
     }
 
@@ -1902,7 +1943,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Applies `sessionPerPlayerPolicy` for `sessionID`, the player's newest session. Both join
     /// paths call it, in the segment that makes the session a member.
-    private func applySessionPerPlayerPolicy(to playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
+    private func applySessionPerPlayerPolicy(to playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) -> Bool {
         switch sessionPerPlayerPolicy {
         case .replaceOld:
             supersedeSessions(of: playerID, keeping: sessionID, clears: clears)
@@ -1974,7 +2015,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) throws -> Data, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?),
         clears: SyncStreamClearSink? = nil
     ) -> JoinAdmission {
-        applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears)
+        guard applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears) else { return .notAdmitted }
         _ = membershipCoordinator.registerPlayer(
             sessionID: sessionID,
             playerID: playerID,
@@ -2220,6 +2261,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// flips. The record stays (the session remains excluded from recipients) until the
     /// session's disconnect removes it; `removeRecord` removes it now.
     private func failInTurnJoin(sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool = false) {
+        guard let waiter = failingWaiter(sessionID, reason: reason, removeRecord: removeRecord) else { return }
+        logFailedJoin(sessionID, reason: reason)
+        waiter.resolve(.failure(reason), on: self)
+    }
+
+    private func failingWaiter(_ sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool) -> JoinWaiter? {
         discardHeldEvents(of: sessionID, includingQueued: removeRecord)
         discardDeferredInbound(of: sessionID)
         if removeRecord {
@@ -2227,8 +2274,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         } else {
             joiningSessions[sessionID]?.inTurn.failed = true
         }
-        guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return }
+        guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return nil }
         inTurnJoinFailures[reason, default: 0] += 1
+        return waiter
+    }
+
+    private func logFailedJoin(_ sessionID: SessionID, reason: JoinFlipError) {
         let logger = self.logger
         logAfterCommit {
             logger.info("Join failed before it completed", metadata: [
@@ -2236,7 +2287,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "reason": .string("\(reason)"),
             ])
         }
-        waiter.resolve(.failure(reason), on: self)
     }
 
     /// The router answered the flip of `attemptEnd`'s join (#546 B3-3c): its resolved waiter is
@@ -2337,19 +2387,72 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// - the player's per-player sync state (cache, firstSync mark, initial-sync mark) is
     ///   cleared, and the clear recorded, so the new session's firstSync starts from empty like
     ///   a first join. The player slot is kept.
-    private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
+    private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) -> Bool {
         let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
-        guard !superseded.isEmpty else { return }
-        for old in superseded { endSupersededSession(old, of: playerID, newSessionID: sessionID) }
+        guard !superseded.isEmpty else { return true }
+        for old in superseded {
+            guard endSupersededSession(old, of: playerID, newSessionID: sessionID) else { return false }
+        }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, into: clears)
         initialSyncingPlayers.remove(playerID)
+        return true
+    }
+
+    private(set) var supersedeEntryRefusedAfterTake = 0
+    #if DEBUG
+    enum SupersedeRefusal { case preflight, afterTake }
+    var supersedeRefusalForTesting: SupersedeRefusal?
+    var afterSupersedePreflightForTesting: (@Sendable () -> Void)?
+    #endif
+
+    private func refuseSupersede(afterTake: Bool) -> Bool {
+        if afterTake { supersedeEntryRefusedAfterTake += 1 }
+        closeAndNoteOutsideTurn(LandFailure(
+            kind: .keeperReentry, detail: "Supersede cleanup entry refused (after take: \(afterTake))",
+            position: LandFailurePosition(stage: .input)
+        ))
+        return false
     }
 
     /// Ends one superseded session: see `supersedeSessions`.
-    private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) {
-        endServerClosedSession(old, of: playerID, reason: .superseded, close: .superseded) { $0.supersededAnswer }
+    private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) -> Bool {
+        guard !refusesNestedCoreEntry("endSupersededSession", .query) else { return false }
+        guard !core.isInSegment, acceptsEntry(in: domain) else { return refuseSupersede(afterTake: false) }
+        #if DEBUG
+        if supersedeRefusalForTesting == .preflight { return refuseSupersede(afterTake: false) }
+        afterSupersedePreflightForTesting?()
+        #endif
+
+        // INTERIM until PR 1. No core entry until mailbox intake can only see the session unbound.
+        let generation = closeGeneration(of: old)
+        let denial = routerAnswerOwed[old].flatMap { owed in
+            takeRouterAnswer(old, attemptEnd: owed) ? owed.supersededAnswer : nil
+        }
+        let delivery = failingWaiter(old, reason: .superseded, removeRecord: true)?.prepare(.failure(.superseded))
+        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
+        membershipCoordinator.unregisterSession(sessionID: old)
+        sessionTickets.end(SessionLifeKey(old))
+        connectionGenerations.removeValue(forKey: old)
+        memberJoinAttempts.removeValue(forKey: old)
+        endedSessions.insert(old)
+
+        let request = AdapterMachine.Query.endSuperseded(old, generation: generation, denial: denial, arm: delivery?.arm)
+        #if DEBUG
+        let result = supersedeRefusalForTesting == .afterTake ? nil : checkedQuery(request, in: domain)
+        #else
+        let result = checkedQuery(request, in: domain)
+        #endif
+        guard case .count(let dropped)? = result else {
+            defer { delivery?.notify() }
+            return refuseSupersede(afterTake: true)
+        }
+        inboundDroppedForJoiningSessions += dropped
+        if let delivery {
+            delivery.notify()
+            logFailedJoin(old, reason: .superseded)
+        }
         supersededSessionCount += 1
         // Written at once, unless a sync commit is in progress (then when it ends). In a kick's
         // retirement no commit is in progress, so the line is written inside the keeper's step.
@@ -2362,6 +2465,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "supersededTotal": .stringConvertible(total),
             ])
         }
+        return true
     }
 
     /// A keeper entry, by its player and generation.
@@ -2451,7 +2555,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return
         }
         // A retire matches only .entry(g). The kick's in-step retirement ends the old
-        // session with 4017 through endServerClosedSession, which unbinds before its first
+        // session with 4017 through endSupersededSession, which unbinds before its first
         // mailbox-taking query. The kick's .removed(p, g) then finds no matching binding.
         let retired = membershipCoordinator.sessionIDs(for: playerID).filter {
             membershipCoordinator.admittedTicket(for: $0) == .entry(generation)
@@ -2474,7 +2578,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ = clearPlayerStateIfLastSession(playerID)
     }
 
-    /// Ends a bound session the server closes (a supersede, a retire): its join, inbound queue,
+    /// Ends a bound session the host removes (4018): its join, inbound queue,
     /// membership, ticket and lag state, with `reason` for a join still in progress and `close`
     /// for its connection. The player's own state is the caller's.
     ///
@@ -2609,7 +2713,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, clears: SyncStreamClearSink) {
         guard membershipCoordinator.playerID(for: sessionID) == playerID,
               membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
-        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+        guard endSupersededSession(sessionID, of: playerID, newSessionID: nil) else { return }
         // The player's slot is kept here, as a supersede keeps it: a takeover that succeeds
         // never sees it released and allocated again (which could move it). One that fails
         // leaves the player with no session, and then nothing else would release the slot (the
@@ -4377,6 +4481,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         assert(S.self == stateType, "the keeper handed the adapter a state of another land type")
         assert(inTurnSyncStreamDrafts.isEmpty, "sync-stream drafts left from an earlier phase")
         syncPhasesEnteredForTesting += 1
+        if let probe = beforeSyncPhaseForTesting {
+            beforeSyncPhaseForTesting = nil
+            probe(self)
+        }
         let result = runSyncPhaseInTurnResult(state: state, events: events, includeSync: includeSync, recording: recording)
         let drafts = inTurnSyncStreamDrafts
         inTurnSyncStreamDrafts = []
@@ -7605,5 +7713,11 @@ extension Result where Success == TransportAdapter.JoinResult?, Failure == any E
         case .success(let result): result == nil
         case .failure: true
         }
+    }
+}
+
+private extension Transport {
+    func closeWithoutThrowing(_ session: SessionID, generation: UInt64?) async {
+        await closeSession(session, with: .superseded, generation: generation)
     }
 }
