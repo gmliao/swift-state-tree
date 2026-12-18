@@ -621,6 +621,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
         await f.takeNotices()
         #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal stepped at the detach's take didn't own the end")
         #expect(await !f.isJoined("s1"))
+        // The close reaches the connection after the removal returns (a serial run shows it).
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "no close reached the connection")
         #expect(await connection.closes == [SessionClose.Code.removedByHost], "not exactly one close, the removal's")
         let counts = await f.counts()
         #expect(counts.players == 0 && counts.leaves == 1, "OnLeave ran other than once: \(counts)")

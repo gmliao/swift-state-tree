@@ -303,6 +303,32 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 waiter.settle(.failure(.timeout))
             case let .registerMapping(session, player, generation):
                 outboundWriter.enqueueMapping(session, for: player, generation: generation)
+            case let .finalClose(session, generation, frame, spec):
+                let kind = spec.kind, close = spec.close
+                // A final frame and the close behind it, one writer element; with no frame, the
+                // close behind what is queued (#911). Refused: the detached close.
+                let closing = ClosingSession(sessionID: session, generation: generation, close: close)
+                guard let frame else {
+                    closeSessionBehindQueuedFrames(session, generation: generation, with: close)
+                    continue
+                }
+                let element = SessionFrame(data: frame, sessionID: session, connectionGeneration: generation, kind: kind)
+                #if DEBUG
+                noteOutboundInputForTesting([element])
+                #endif
+                // A configured log handler can call back, so no user log line runs inside the
+                // command (#1705, 0a C5): the writer's ceiling line, if any, runs in its own job
+                // after the hand-off, as supersedeClose's (0b G1).
+                var ceilingLog: (() -> Void)?
+                let result = outboundWriter.enqueue([element], closingSessions: [closing], log: { ceilingLog = $0 })
+                if let ceilingLog { Task { ceilingLog() } }
+                if result != .accepted {
+                    closeSessionDetached(session, generation: generation, with: close)
+                }
+            case .droppedWriterClose(let session):
+                // Through the adapter's detached close (a plain close by ID), so a test that
+                // tracks detached closes can await this one too (#1399 M2).
+                closeSessionDetached(session, generation: nil)
             case let .supersedeClose(session, generation, denial):
                 let closing = ClosingSession(sessionID: session, generation: generation, close: .superseded)
                 let result: OutboundEnqueueResult
@@ -324,10 +350,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 // The refusal policy is fixed. Never retry the denial or look up the connection again.
                 detachedClosesInFlight += 1
                 let id = tracksDetachedClosesForTesting ? nextDetachedCloseID : nil
+                // Keep the log on this actor after handoff. Only the short launch job owns self.
                 let task = Task { [ceilingLog] in
                     ceilingLog?()
-                    await transport.closeWithoutThrowing(session, generation: generation)
-                    if let id { detachedCloseEnded(id) } else { detachedCloseReturned() }
+                    self.launchSupersedeClose(session, generation: generation, id: id)
                 }
                 if let id {
                     nextDetachedCloseID += 1
@@ -335,6 +361,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 }
             }
         }
+    }
+
+    private func launchSupersedeClose(_ session: SessionID, generation: UInt64?, id: UInt64?) {
+        let transport = self.transport
+        let close = Task { [weak self] in
+            await transport.closeWithoutThrowing(session, generation: generation)
+            if let id {
+                await self?.detachedCloseEnded(id)
+            } else {
+                await self?.detachedCloseReturned()
+            }
+        }
+        // Replace the launch handle before completion can hop back, so a waiter always sees a task.
+        if let id { detachedCloses[id] = close }
     }
 
     package func refusedOwed(_ dropped: [AdapterMachine.Owed]) {
@@ -777,7 +817,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Membership coordinator (centralizes all membership management).
     /// The authentication each connect carried (#1159), the host part of the membership (plan
     /// §1.1): no decision reads it. Removed with the session's end.
-    private var authInfoBySession: [SessionID: AuthenticatedInfo] = [:]
+    private(set) var authInfoBySession: [SessionID: AuthenticatedInfo] = [:]
 
     /// The adapter's sessions, read between steps: a copy of the model's value (its tables are
     /// copy-on-write, so the copy shares their storage).
@@ -823,6 +863,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// outbound side, and its disconnect can take up to the final-frame timeout to arrive.
     /// Inbound frames deferred while their session's join waited for its flip (#69).
     private(set) var inboundDeferredForJoiningSessions = 0
+    /// Writer drops whose model part a refused nested entry deferred to a task (spec DI-3, row O6).
+    var writersDroppedDeferred = 0
+    #if DEBUG
+    /// Tests (row O6): the drop handler's `checkedQuery` answers nil, as a refused nested entry.
+    var writersDroppedRefusedForTesting = false
+    #endif
     /// Deferred inbound frames dropped: their join failed, or their session ended first (#69).
     /// Inbound frames dropped for a session whose inbound is closed: a join that failed or was
     /// superseded, a drain that stopped, or a lag close (#332). The name predates the last ones.
@@ -1752,7 +1798,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         noteTakeProbeForTesting("detach", "step")
         #endif
         // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
-        guard case .sessionEnded(let facts?)? = lagQuery("disconnectDetach", .endSession(sessionID, generation: generation, marksAttemptLeft: true, flipArm: arm)) else { return none }
+        guard case .sessionEnded(let facts?)? = modelQuery("disconnectDetach", .endSession(sessionID, generation: generation, marksAttemptLeft: true, flipArm: arm)) else { return none }
         profilerCounters?.incrementDisconnects()
         // The player's queued events its invalidate dropped, counted at the version the step
         // read before it (K2).
@@ -2027,7 +2073,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // (G1: a join start that hasn't run never runs), every lag record and inbound queue
         // (a frame a drain has popped is dropped when its dispatch's entry check finds its
         // queue gone), and the joins' failed marks, in its step; no take between them.
-        if case .count(let dropped)? = lagQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing)) {
+        if case .count(let dropped)? = modelQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing)) {
             inboundDroppedForJoiningSessions += dropped
         }
         for sessionID in failing {
@@ -2640,7 +2686,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         noteTakeProbeForTesting("serverClosed", "step")
         #endif
         // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
-        guard case .sessionEnded(let facts?)? = lagQuery("endServerClosedSession", .endSession(old, generation: nil, marksAttemptLeft: false, flipArm: arm)) else { return }
+        guard case .sessionEnded(let facts?)? = modelQuery("endServerClosedSession", .endSession(old, generation: nil, marksAttemptLeft: false, flipArm: arm)) else { return }
         let generation = facts.closeGeneration
         // A routed in-turn join whose router answer was still owed carries that answer,
         // prebuilt, with the close (#1443); the step took it, so the router's later answer finds
@@ -3770,7 +3816,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let sessionID = plan.sessionID
         // One query, the act's first statement (#546 B3-1c PR 1 commit 4c, plan §2.4).
         let arm = joinWaiters[sessionID]?.timeoutArm
-        if case .sessionEnded(let facts?)? = lagQuery("joinEndUndoClosed", .endSession(sessionID, generation: nil, marksAttemptLeft: false, flipArm: arm)) {
+        if case .sessionEnded(let facts?)? = modelQuery("joinEndUndoClosed", .endSession(sessionID, generation: nil, marksAttemptLeft: false, flipArm: arm)) {
             finishSessionEnd(sessionID, facts, failingJoinWith: .disconnected)
         }
         let endedActions = lagQuery("endActions", .actionsEnd(sessionID))
@@ -3878,9 +3924,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if queued.count + 1 > limit.count || queued.bytes + message.count > limit.bytes {
             // The queue ends and counts what it held; this frame is dropped too.
             // Terminal in this segment: no later frame of the session is dispatched.
-            // One query (#546 B3-1c PR 1 commit 4d): the inbound close and the queue's end.
-            if case .count(let dropped)? = lagQuery("queueBehindDrain", .closeInboundQueue(sessionID)) {
-                inboundDroppedForJoiningSessions += dropped
+            // One query (Review N10 on #546 B3-1c PR 1 commit 5): the error is encoded first
+            // (host work, no state), then the inbound close, the queue's end and the final
+            // frame are one step; the warning runs after it (#1705).
+            let error = ErrorPayload(
+                code: .inboundOverflow,
+                message: "Too many frames were sent while the join completed"
+            )
+            let encoded = errorReplyEncodingFaultForTesting ? nil : try? messageEncoder.encode(TransportMessage.error(error))
+            if let data = encoded {
+                inboundDroppedForJoiningSessions += sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID, endsInbound: true)
+            } else {
+                if case .count(let dropped)? = modelQuery("queueBehindDrain", .closeInboundQueue(sessionID)) {
+                    inboundDroppedForJoiningSessions += dropped
+                }
+                closeSessionDetached(sessionID, generation: nil)
             }
             inboundDroppedForJoiningSessions += 1
             inboundOverflowClosures += 1
@@ -3888,16 +3946,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "sessionID": .string(sessionID.rawValue),
                 "queued": .stringConvertible(queued.count),
             ])
-            let error = ErrorPayload(
-                code: .inboundOverflow,
-                message: "Too many frames were sent while the join completed"
-            )
-            if !errorReplyEncodingFaultForTesting,
-               let data = try? messageEncoder.encode(TransportMessage.error(error)) {
-                sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
-            } else {
-                closeSessionDetached(sessionID, generation: nil)
-            }
             return
         }
         coreSend("inboundQueued", .inboundQueued(sessionID, message))
@@ -4704,6 +4752,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         return answer
     }
 
+    /// A query that writes the model, refused only by a nested entry into a recorded or
+    /// replayed core: refused, the decision is lost, so the land fails closed, as
+    /// `sessionsQuery` (#546 B3-1c PR 1 commit 5: the 4c and 4d machine queries had taken
+    /// `lagQuery`'s silent nil).
+    func modelQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
+        guard let answer = lagQuery(entry, query) else {
+            assertionFailure("TransportAdapter.\(entry): the model query was refused (#546 B3-1c PR 1)")
+            closeAndNoteOutsideTurn(LandFailure(kind: .keeperReentry, detail: "Lost adapter decision: model query refused at \(entry)", position: LandFailurePosition(stage: .input)))
+            return nil
+        }
+        return answer
+    }
+
     func knownConnectionGeneration(of sessionID: SessionID) -> UInt64? { sessionsRead { $0.connectionGenerations[sessionID] } }
     func memberJoinAttempt(of sessionID: SessionID) -> UInt64? { sessionsRead { $0.memberJoinAttempts[sessionID] } }
     func isEnded(_ sessionID: SessionID) -> Bool { sessionsRead { $0.ended.contains(sessionID) } }
@@ -5297,7 +5358,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // One query, first after the hold (#546 B3-1c PR 1 commit 4d, plan §2.4): the close set
         // is read in its step, after the take, and every session's end is written there. The
         // close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-        guard case .closeEnds(let ends)? = lagQuery("closeSessionsForLandFailure", .closeEnds(nil)) else { return }
+        guard case .closeEnds(let ends)? = modelQuery("closeSessionsForLandFailure", .closeEnds(nil)) else { return }
         let closes = ends.map { finishCloseEnd($0) }
         logger.error("Land failed; closing its sessions with 4016", metadata: [
             "landID": .string(landID),
@@ -5333,7 +5394,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // more frames to it, nothing it sends after reaches the keeper (its acks are ignored
         // once closing), and a drain of its deferred inbound stops. The close owns the router's
         // answer it ends, with no frame (#546 B3-3d §R6.2).
-        guard case .closeEnds(let ends)? = lagQuery("endAndCloseSession", .closeEnds([sessionID])), let end = ends.first else { return }
+        guard case .closeEnds(let ends)? = modelQuery("endAndCloseSession", .closeEnds([sessionID])), let end = ends.first else { return }
         let generation = finishCloseEnd(end).1
         let transport = self.transport
         // A refused read (the land is ending) closes with the default grace.
