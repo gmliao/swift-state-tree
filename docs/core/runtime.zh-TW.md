@@ -173,7 +173,7 @@ Handler 寫入後不能再拋出錯誤（#586）。`HandleAction`、`HandleEvent
 
 `OnJoin` 與 `OnLeave` 不會失敗：玩家能否加入由 `CanJoin` 決定（[Land DSL：Join 檢查](land-dsl.zh-TW.md#join-檢查)），離開則一定會發生。
 
-`OnInitialize` 可以在 `validate` 階段拒絕，這會讓初始化失敗，此時 `apply` 尚未寫入任何狀態。預設情況下，若 resolver 拋出錯誤，初始化也會在 handler 執行前失敗。若設為 `onResolverFailure: .continue`，handler 仍會執行，但不會取得該組 resolver 的輸出。`OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 本體都不能拋出錯誤。
+使用鏈式寫法的 `OnInitialize` 可以在 `validate` 階段拒絕。此時初始化失敗，`apply` 尚未寫入任何狀態。預設情況下，若 resolver 拋出錯誤，初始化也會在 handler 執行前失敗。若設為 `onResolverFailure: .continue`，handler 仍會執行，但不會取得該組 resolver 的輸出。`OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 本體都不能拋出錯誤。
 
 ### Event Handler 流程
 

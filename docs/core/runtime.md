@@ -173,7 +173,7 @@ A handler can't throw after it writes (#586). The bodies of `HandleAction`, `Han
 
 `OnJoin` and `OnLeave` can't fail: whether a player may join is `CanJoin`'s decision ([Land DSL: Join Checks](land-dsl.md#join-checks)), and a leave always happens.
 
-`OnInitialize` can refuse during `validate`. This fails initialization before `apply` writes any state. By default, a resolver that throws also fails initialization before the handler runs. With `onResolverFailure: .continue`, the handler runs without the resolver group's outputs. The bodies of `OnFinalize` and `DestroyWhenEmpty(after:_:)` cannot throw.
+In the chain form of `OnInitialize`, the `validate` stage can refuse. This fails initialization before `apply` writes any state. By default, a resolver that throws also fails initialization before the handler runs. With `onResolverFailure: .continue`, the handler runs without the resolver group's outputs. The bodies of `OnFinalize` and `DestroyWhenEmpty(after:_:)` cannot throw.
 
 ### Event Handler Flow
 
