@@ -697,18 +697,21 @@ struct JoinPendingInboundTests {
         }
         // `admitJoining` replaces a live ticket and ends the
         // session's inbound queue there (`endInboundQueue`).
-        // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
-        // supersede, a retire) end a member's ticket and its inbound queue with it.
+        // Disconnect and host retirement end the queue directly. Supersession ends it
+        // in the checked endSuperseded query after invalidating the ticket.
         // `abandonJoining` before the join's flip: neither session has a flipped queue (the
         // abandon discards the deferred frames, `discardDeferredInbound`).
         #expect(sites == [
             "endSessionOwnState end",
             "admitJoining issue",
+            "endSupersededSession end", // 0b interim supersede close
             "endServerClosedSession end", "abandonJoining end",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
         #expect(bodies["admitJoining"]?.contains("endInboundQueue(sessionID)") == true, "admission does not end the inbound queue")
         #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
-        #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
+        #expect(bodies["endSupersededSession"]?.contains("AdapterMachine.Query.endSuperseded(old,") == true,
+                "supersession doesn't request inbound queue cleanup")
+        #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "host retirement doesn't end the inbound queue")
         #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")
     }
 
