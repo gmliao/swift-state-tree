@@ -675,6 +675,10 @@ extension LinkWorkerAwaitLint {
         CommandKey(path: adapterPath, command: "supersedeClose"):
             CommandTasks(tasks: [[]],
                          why: "After handoff the actor logs and launches the close without waiting for the transport"),
+        CommandKey(path: adapterPath, command: "finalClose"):
+            CommandTasks(tasks: [[]], why: "Hand the decided element to the writer; the writer's ceiling line runs in its own job with no await (#1705, 0b G1); its refusal fallback is the adapter's detached close (a launcher below)"),
+        CommandKey(path: adapterPath, command: "droppedWriterClose"):
+            CommandTasks(tasks: [], why: "Only the adapter's detached close by ID (a launcher below)"),
     ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
     static let interimCommands: [CommandKey: CommandTasks] = [:]
@@ -688,6 +692,14 @@ extension LinkWorkerAwaitLint {
             "Send the stamped denial and close as one writer element",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueueClose"):
             "Queue a close without a denial on the same consumer",
+        Launcher(path: adapterPath, command: "finalClose", callee: "outboundWriter.enqueue"):
+            "Send the stamped final frame and its close as one writer element (#546 B3-1c PR 1 commit 5)",
+        Launcher(path: adapterPath, command: "finalClose", callee: "closeSessionBehindQueuedFrames"):
+            "An ended session's close behind its queued frames (#911): a writer close, and on refusal the detached close",
+        Launcher(path: adapterPath, command: "finalClose", callee: "closeSessionDetached"):
+            "The decided fallback of a refused enqueue: the close of the captured generation, counted as detached; no adapter state after its await",
+        Launcher(path: adapterPath, command: "droppedWriterClose", callee: "closeSessionDetached"):
+            "The writer drop's close by ID, counted as detached (#1399 M2); no adapter state after its await",
     ]
 
     static func checkCommands(_ files: [(path: String, source: String)],
@@ -803,9 +815,11 @@ struct CommandTaskAwaitLintTests {
                               why: "two ticket-checked entries into the adapter's own core around the leave port"),
     ]
 
-    // The fixture uses an inline close task so it can exercise exact await matching.
+    // The fixture uses an inline close task so it can exercise exact await matching, and copies
+    // only two of the repository's commands (its other arms are its own), so a launcher listed for
+    // a repository-only command isn't stale here.
     static let launchers: [Lint.Launcher: String] = Lint.commandLaunchers.filter {
-        $0.key.callee != "self.launchSupersedeClose"
+        ["registerMapping", "supersedeClose"].contains($0.key.command) && $0.key.callee != "self.launchSupersedeClose"
     }.merging([
         Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
             "Publish mapping only after a successful advance",

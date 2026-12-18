@@ -407,7 +407,7 @@ private extension TransportAdapter {
         coreSend("parkFullQueue", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
     }
 
-    func hasEndMarker(_ session: SessionID) -> Bool { endedSessions.contains(session) }
+    func hasEndMarker(_ session: SessionID) -> Bool { isEnded(session) }
 
     func pendingSequence(_ session: SessionID) -> Int64? {
         lagRead("pendingSequence") { model -> Int64? in

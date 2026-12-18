@@ -53,7 +53,8 @@ extension TransportAdapter {
             }
             return
         }
-        let live = endedSessions.isEmpty ? frames : frames.filter { !endedSessions.contains($0.sessionID) }
+        // One read per batch (#1711 r1, #1698 §1.3's named point), the ended set read in place.
+        let live = sessionsRead { sessions in sessions.ended.isEmpty ? frames : frames.filter { !sessions.ended.contains($0.sessionID) } }
         guard !live.isEmpty else { return }
         writeElement(live, isSyncCycle: isSyncCycle)
     }
@@ -99,15 +100,49 @@ extension TransportAdapter {
                 ])
             }
         }
-        for sessionID in addressed {
-            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-            routerAnswerOwed.removeValue(forKey: sessionID)
-            // By ID, as the close below: the dropped frames' generations aren't the close's.
-            markJoinAttemptClosed(sessionID, generation: nil)
-            endedSessions.insert(sessionID)
-            // Through the adapter's detached close (a plain close by ID), so a test that tracks
-            // detached closes can await this one too (#1399 M2).
-            closeSessionDetached(sessionID, generation: nil)
+        writersDropped(addressed)
+    }
+
+    /// A writer drop's model part (plan #1698 §4): one `checkedQuery(.writersDropped)`, whose
+    /// own branches pick the form from the core's state at the drop: in the adapter's segment
+    /// (its `flush`) the answer steps there and its owes join that segment's hand-off; nested
+    /// under another member's step (the keeper's sync phase) a nested entry, whose end hands
+    /// the owes off before that step returns; otherwise an answered entry. Refused (a nested
+    /// entry into a recorded or replayed core), a task makes the answered entry instead (row
+    /// O6): the fields are marked and the closes owed there.
+    func writersDropped(_ sessions: [SessionID]) {
+        guard !sessions.isEmpty else { return }
+        #if DEBUG
+        let answer = writersDroppedRefusedForTesting ? nil : checkedQuery(.writersDropped(sessions), in: domain)
+        #else
+        let answer = checkedQuery(.writersDropped(sessions), in: domain)
+        #endif
+        guard case .closeEnds(let ends)? = answer else {
+            writersDroppedDeferred += 1
+            Task { self.writersDroppedLater(sessions) }
+            return
+        }
+        finishWriterDropEnds(ends)
+    }
+
+    /// The refused-nested fallback's answered entry (row O6).
+    private func writersDroppedLater(_ sessions: [SessionID]) {
+        defer {
+            writersDroppedLaterRuns += 1
+            let waiters = writersDroppedLaterWaiters
+            writersDroppedLaterWaiters = []
+            for waiter in waiters { waiter.resume() }
+        }
+        guard case .closeEnds(let ends)? = modelQuery("writersDropped", .writersDropped(sessions)) else { return }
+        finishWriterDropEnds(ends)
+    }
+
+    /// The host parts of a writer drop's ends: the started attempts' cancels and the owed
+    /// answers' end objects.
+    private func finishWriterDropEnds(_ ends: [CloseEndFacts]) {
+        for end in ends {
+            if let key = end.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
+            dropRouterAnswerHost(end.owedKey)
         }
     }
 
@@ -129,44 +164,41 @@ extension TransportAdapter {
     /// A `generation` other than the one recorded for the session is an older connection's: a
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
-    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
-        if let generation, let current = connectionGenerations[sessionID], current != generation { return }
-        // The same for an older connection's close while a later connection's join under the
-        // ID is before its registration (#1097, I1): nothing is recorded in
-        // `connectionGenerations` yet, and the join's record has the generation.
-        // While that record is live, any other generation isn't its connection's; after its
-        // connection left or was closed, only an older one is turned away (generations grow).
-        if let generation, connectionGenerations[sessionID] == nil,
-           let record = joinAttempts[sessionID], let own = record.connectionGeneration,
-           record.isLive ? generation != own : generation < own { return }
-        // A waiter-backed attempt's answer: taken first, in this segment (#546 B3-3d §R6.2). A
-        // failed take (the supersede, a close, the disconnect or the commit answered first)
-        // sends nothing and closes nothing.
-        if let attemptEnd, !takeRouterAnswer(sessionID, attemptEnd: attemptEnd) { return }
-        let generation = generation ?? closeGeneration(of: sessionID)
-        // Before the early return below: an ID that ended once and joins again is still in
-        // `endedSessions` until its registration.
-        markJoinAttemptClosed(sessionID, generation: generation)
-        guard !endedSessions.contains(sessionID) else {
-            closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
-            return
-        }
-        let frame = SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: kind)
+    /// `endsInbound`: the session's inbound closes and its queue ends in the same step; the
+    /// frames that queue held are returned (an inbound overflow's close).
+    @discardableResult
+    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil, endsInbound: Bool = false) -> Int {
+        // One query, the site's first statement (Review SHOULD-4 on #546 B3-1c PR 1): the
+        // older-connection checks (#911; #1097, I1), the close generation, the owed answer's take
+        // (#546 B3-3d §R6.2: a failed take sends and closes nothing), the attempt's close mark and
+        // the ended mark are its step. Marking ended before the enqueue below is the same: no
+        // take sits between them, and this enqueue isn't filtered by the ended set.
         #if DEBUG
-        noteOutboundInputForTesting([frame])
+        noteTakeProbeForTesting("finalFrame", "start")
         #endif
-        let result = outboundWriter.enqueue(
-            [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
-        )
-        endedSessions.insert(sessionID)
-        if result != .accepted {
-            closeSessionDetached(sessionID, generation: generation, with: close)
-        }
+        let owedBy: UInt64?? = attemptEnd.map { $0.membershipItemKey }
+        // The model part is `.finalClose`'s step, which owes the writer element (plan #1698 §4,
+        // #546 B3-1c PR 1 commit 5): the frame with its close, or the close behind the queued
+        // frames for a session that had ended (#911); its command enqueues it, and on a refused
+        // enqueue closes detached.
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "step")
+        #endif
+        guard case .finalFrame(let facts?)? = modelQuery("sendFinalFrameAndClose", .finalClose(sessionID, generation: generation, owedBy: owedBy, frame: data, FinalCloseSpec(kind: kind, close: close), endsInbound: endsInbound)) else { return 0 }
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "after")
+        #endif
+        if case let key?? = owedBy { dropRouterAnswerHost(key) }
+        if let key = facts.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "end")
+        #endif
+        return facts.inboundDropped
     }
 
     /// A frame for `sessionID`, stamped with the connection generation recorded for it.
     func sessionFrame(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID) -> SessionFrame {
-        SessionFrame(data: data, sessionID: sessionID, connectionGeneration: connectionGenerations[sessionID], kind: kind)
+        SessionFrame(data: data, sessionID: sessionID, connectionGeneration: knownConnectionGeneration(of: sessionID), kind: kind)
     }
 
     /// A frame for `sessionID` from encoded bytes that carry their frame type.
@@ -361,11 +393,19 @@ public struct SyncSkipCounts: Sendable, Equatable {
 /// connection that reuses the `SessionID`. Bounded: late frames follow the end within moments,
 /// so only the most recent `capacity` sessions are kept, and the insertion log is compacted
 /// when stale entries (from `remove` and re-insert of a reused `SessionID`) pile up.
-struct EndedSessionSet {
+@PlainData
+struct EndedSessionSet: Sendable {
+    /// One insertion, in the log: its session and its sequence (#546 B3-1c PR 1: a named struct,
+    /// so the set is plain model data).
+    @PlainData
+    struct Entry: Sendable {
+        let sessionID: SessionID
+        let seq: UInt64
+    }
     /// Session → insertion sequence; eviction only removes the entry it inserted.
     private var members: [SessionID: UInt64] = [:]
-    private var order: [(sessionID: SessionID, seq: UInt64)] = []
-    private var head = 0
+    private var order: [Entry] = []
+    private var head: Int = 0
     private var nextSeq: UInt64 = 0
     let capacity: Int
 
@@ -383,7 +423,7 @@ struct EndedSessionSet {
         guard members[sessionID] == nil else { return }
         nextSeq += 1
         members[sessionID] = nextSeq
-        order.append((sessionID, nextSeq))
+        order.append(Entry(sessionID: sessionID, seq: nextSeq))
         while members.count > capacity, head < order.count {
             let oldest = order[head]
             head += 1

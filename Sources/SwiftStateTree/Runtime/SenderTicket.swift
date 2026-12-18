@@ -1,3 +1,5 @@
+import SwiftStateTurns
+
 /// The membership a client input's sender was admitted under, carried from the transport's
 /// check to the keeper's intake (#1055).
 ///
@@ -7,6 +9,7 @@
 /// checked against the current epoch (Kleppmann 2016, "How to do distributed locking"), so
 /// the input of a membership that ended is refused instead of applied as a non-member or as
 /// the new membership.
+@PlainData
 package enum SenderTicket: Sendable, Hashable, CustomStringConvertible {
     /// The keeper entry generation the sender was admitted under (`KeeperPlayerEntry.generation`,
     /// minted at the join's insert and published with the transport's admission).

@@ -97,8 +97,8 @@ extension TransportAdapter {
 }
 
 extension TransportAdapter {
-    /// Whether `session`'s end marker is still kept (`endedSessions`).
-    func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { endedSessions.contains(session) }
+    /// Whether `session`'s end marker is still kept (`AdapterSessions.ended`).
+    func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { sessionsRead { $0.ended.contains(session) } }
 }
 
 @Suite("A removal pending through a keeper step's port call is received after the borrow (#1625 PR C)")

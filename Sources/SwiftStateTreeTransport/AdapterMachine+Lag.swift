@@ -107,10 +107,14 @@ extension AdapterMachine {
         case .lagCommit(let commit):
             return .committed(applyLagCommit(commit, at: commit.at))
         case .lagTick(_, let ended):
-            return .tick(lagTick(at: turn.now, ended: ended))
+            // The ended sessions are read here, after the take (#1711 r1); `ended` adds any the
+            // caller names.
+            var endedNow = ended
+            for session in lag.keys where sessions.ended.contains(session) { endedNow.insert(session) } // unordered: into-set-or-dict
+            return .tick(lagTick(at: turn.now, ended: endedNow))
         case .endSuperseded, .waiterCountForTesting, .lagTimerAfterPass,
              .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
-             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd:
+             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd, .sessions, .endSession, .closeEnds, .teardownEnds, .closeInboundQueue, .finalClose, .writersDropped, .lagCloseEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }

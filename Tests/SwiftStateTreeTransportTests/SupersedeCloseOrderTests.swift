@@ -640,7 +640,7 @@ struct CloseDecisionOrderTests {
         // The replacement still gets its frames through the adapter's send path, whose
         // ended-session filter would drop them had the stale call marked the ID ended, and isn't
         // closed. (The writer alone doesn't check that filter.)
-        #expect(await !f.adapter.endedSessions.contains(a), "the stale final frame marked the replacement ended")
+        #expect(await !f.adapter.isEnded(a), "the stale final frame marked the replacement ended")
         let hello = Data("hello".utf8)
         let frame = await f.adapter.sessionFrame(hello, kind: .text, to: a)
         await f.adapter.enqueueFrames([frame])
@@ -763,14 +763,14 @@ private extension TransportAdapter {
 #if DEBUG
 private extension TransportAdapter {
     func exerciseSupersede(_ session: SessionID, player: PlayerID, generation: Epoch,
-                           refusal: SupersedeRefusal? = nil, afterPreflight: (@Sendable () -> Void)? = nil) {
+                           refusal: SupersedeRefusal? = nil, mailAtTake: Bool = false, afterPreflight: (@Sendable () -> Void)? = nil) {
         coreSend("parkInbound", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
         _ = lagQuery("trackLag", .lagStart(session, seq: 1))
         let before = core.nextOrdinalForTesting
         AdapterTestPort.withSupersedeProbes(on: self, refusal: refusal, afterPreflight: afterPreflight) { adapter in
             adapter.retire(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"))
         }
-        if refusal == nil {
+        if refusal == nil, !mailAtTake {
             #expect(core.nextOrdinalForTesting == before + 1)
             #expect(inboundDroppedForJoiningSessions == 1)
             let clean = lagRead("afterRetirement") { $0.lag[session] == nil && $0.inboundQueueView(session) == nil }
@@ -785,28 +785,39 @@ private final class PostedFlag: Sendable {
 }
 
 extension SupersedeCloseOrderTests {
-    @Test("K1 prefix: a removal posted during the prefix observes the completed unbind")
+    /// Was "K1 prefix: … observes the completed unbind" (the interim order, unbind before any
+    /// take). Superseded by #1698 §2.4's row D-mail (#546 B3-1c PR 1 commit 4c): the supersede
+    /// is one query, its first statement, so a removal appended before it is stepped at its take
+    /// as if it arrived before the call. The removal owns the end; the supersede's step finds no
+    /// member and ends nothing. What it guards: exactly one end, one close (the removal's 4018),
+    /// no denial, no second close (the fixture records closes instead of sending them, so the count
+    /// is `queuedClosesForTesting`'s; the removal's ownership is `sessionsRemovedByHost`). The M13-style guard (a take after the site's first write) is
+    /// the take-probe row "caller host: a supersede" and its mutant.
+    @Test("D-mail: a removal appended before the supersede's query owns the end; the supersede ends nothing")
     func concurrentRemovalDuringPrefix() async throws {
         let f = await SupersedeFixture()
         let old = HeldSendConnection()
         try await f.join(a, ca, old)
         let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
         await f.adapter.trackDetachedClosesForTesting()
-        // The removal is appended to the mailbox during the prefix; its delivery needs the
-        // executor the prefix holds. `post` is nonisolated and non-blocking, the same insertion
-        // on any thread, so it is called here inline: no other executor and no blocking wait (a
-        // semaphore in an async test parks a cooperative-pool thread; it timed out on CI, #1711,
-        // #1721).
+        // The removal is appended during the supersede's preflight, before its query's take
+        // (D-mail). `post` is synchronous and nonisolated: no other executor and no blocking
+        // wait (a semaphore in an async test parked a pool thread under load, #1711, #1721).
         let posted = PostedFlag()
-        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation) {
+        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation, mailAtTake: true) {
             posted.value.withLock { $0 = f.adapter.post(.entryRemoved(f.player, generation)) }
         }
         #expect(posted.value.withLock { $0 }, "control: the removal wasn't appended")
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
-        #expect(await f.adapter.sessionsRemovedByHost == 0)
-        #expect(await f.adapter.queuedClosesForTesting().count == 1)
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal stepped at the supersede's take didn't own the end")
+        #expect(await f.adapter.supersededSessionCount == 0, "the supersede ended a session the removal had ended")
+        #expect(await f.adapter.queuedClosesForTesting().count == 1, "not exactly one close")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        // The one close is the removal's (#1711 r1).
+        #expect(await withinHangBound { await old.closedSignal.waitForArrivals(1) }, "no close reached the connection")
+        let closes = await old.events.filter { if case .closed = $0 { return true } else { return false } }
+        #expect(closes == [.closed(SessionClose.Code.removedByHost)], "\(closes)")
         await f.keeper.forceShutdown()
     }
 
@@ -823,7 +834,10 @@ extension SupersedeCloseOrderTests {
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == (afterTake ? 1 : 0))
         #expect(await f.adapter.supersededSessionCount == 0)
         #expect(await f.adapter.queuedClosesForTesting().isEmpty)
-        #expect(await f.adapter.membershipSessionIDs(for: f.player) == (afterTake ? [] : [a]))
+        // Refused at its query (afterTake), the supersede wrote nothing: the unbind is the
+        // refused step's (#546 B3-1c PR 1 commit 4c; was "unbound before the take"), so the session
+        // stays bound and the land fails closed. No denial, no second close.
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
         await f.keeper.forceShutdown()
     }
 }
@@ -990,3 +1004,168 @@ extension OwedMappingTests {
         await h.keeper.forceShutdown()
     }
 }
+
+// MARK: - #546 B3-1c PR 1 commit 5: the outbound split (spec §1, DI-3; rows O1, O3–O6)
+
+#if DEBUG
+private extension TransportAdapter {
+    /// A final frame from host code (class (1): no adapter entry encloses it), with the entries
+    /// (mailbox takes) it made.
+    func finalFrameCountingEntries(_ data: Data, to session: SessionID, generation: UInt64?) -> UInt64 {
+        let before = core.entryTakesForTesting
+        sendFinalFrameAndClose(data, kind: .text, to: session, generation: generation)
+        return core.entryTakesForTesting - before
+    }
+
+    /// A frame to `session` whose writer element is dropped, from host code (class (1)), with
+    /// the entries it made.
+    func droppedFrameCountingEntries(_ session: SessionID, refusedNested: Bool = false) -> UInt64 {
+        writersDroppedRefusedForTesting = refusedNested
+        defer { writersDroppedRefusedForTesting = false }
+        let before = core.entryTakesForTesting
+        dropNextWriterElementForTesting()
+        enqueueOutbound(Data("dropped".utf8), to: session, kind: .text)
+        return core.entryTakesForTesting - before
+    }
+
+    func endedForTesting(_ session: SessionID) -> Bool { isEnded(session) }
+}
+
+@Suite("The outbound helpers' model parts (#546 B3-1c PR 1 commit 5, rows O1, O3–O6)", .timeLimit(.minutes(2)))
+struct OutboundSplitTests {
+    let a = SessionID("a"), ca = ClientID("ca")
+    let last = Data("a's last frame".utf8)
+
+    private func closes(_ connection: HeldSendConnection) async -> [HeldSendConnection.Event] {
+        await connection.events.filter { if case .closed = $0 { return true } else { return false } }
+    }
+
+    @Test("O1: a final frame from host code is one answered entry; the frame, then its close")
+    func finalFrameIsOneEntry() async throws {
+        let f = await SupersedeFixture()
+        let connection = HeldSendConnection()
+        let generation = try await f.join(a, ca, connection)
+        let entries = await f.adapter.finalFrameCountingEntries(last, to: a, generation: generation)
+        #expect(entries == 1, "the final frame made \(entries) entries")
+        #expect(await f.adapter.endedForTesting(a))
+        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "no close")
+        let events = await connection.events
+        #expect(events.suffix(2) == [.sent(last), .closed(1000)], "\(events)")
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("O1: an older connection's final frame is refused in the step: no frame, no close, the session not ended")
+    func olderConnectionsFinalFrameIsRefused() async throws {
+        let f = await SupersedeFixture()
+        let connection = HeldSendConnection()
+        let generation = try await f.join(a, ca, connection)
+        let entries = await f.adapter.finalFrameCountingEntries(last, to: a, generation: generation &+ 1)
+        #expect(entries == 1)
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await !f.adapter.endedForTesting(a), "an older connection's close ended the current one")
+        #expect(await !connection.events.contains(.sent(last)))
+        #expect(await closes(connection).isEmpty)
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("O5: a writer drop from host code (class (1)) is one answered entry: the session ended and closed once")
+    func dropFromHostCodeIsOneEntry() async throws {
+        let f = await SupersedeFixture()
+        let connection = HeldSendConnection()
+        _ = try await f.join(a, ca, connection)
+        let entries = await f.adapter.droppedFrameCountingEntries(a)
+        #expect(entries == 1, "the drop made \(entries) entries")
+        #expect(await f.adapter.endedForTesting(a))
+        #expect(await f.adapter.writersDroppedDeferred == 0)
+        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "no close")
+        await f.adapter.waitForDetachedClosesForTesting()
+        #expect(await closes(connection).count == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("O4: a writer drop in the adapter's flush steps in its segment: no entry of its own, the session ended and closed once")
+    func dropInTheFlushJoinsTheSegment() async throws {
+        let f = await SupersedeFixture()
+        let connection = HeldSendConnection()
+        _ = try await f.join(a, ca, connection)
+        let session = a
+        let ran = TestGate()
+        let entries = Mutex<UInt64?>(nil)
+        await f.adapter.runInCoreSegmentForTesting { adapter in
+            // Entries are counted by their mailbox takes: an in-segment query is a step (it moves
+            // the ordinal) but no entry.
+            let before = adapter.core.entryTakesForTesting
+            adapter.dropNextWriterElementForTesting()
+            adapter.enqueueOutbound(Data("dropped".utf8), to: session, kind: .text)
+            entries.withLock { $0 = adapter.core.entryTakesForTesting - before }
+            Task { await ran.arrive() }
+        }
+        #expect(await ran.waitForArrivals(1), "control: the flush never ran the body")
+        #expect(entries.withLock { $0 } == 0, "the drop in the flush made an entry of its own")
+        #expect(await f.adapter.endedForTesting(a))
+        #expect(await f.adapter.writersDroppedDeferred == 0)
+        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "no close")
+        await f.adapter.waitForDetachedClosesForTesting()
+        #expect(await closes(connection).count == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("O6: a refused nested entry still marks the session, through a task's answered entry, and closes it once")
+    func refusedNestedEntryFallsBackToATask() async throws {
+        let f = await SupersedeFixture()
+        let connection = HeldSendConnection()
+        _ = try await f.join(a, ca, connection)
+        _ = await f.adapter.droppedFrameCountingEntries(a, refusedNested: true)
+        #expect(await f.adapter.writersDroppedDeferred == 1, "control: the refusal wasn't simulated")
+        // The task's entry first, then its marks, then the close (#1711 r1).
+        #expect(await withinHangBound { await f.adapter.waitForDeferredWriterDropsForTesting() }, "the deferred drop's task never ran")
+        #expect(await f.adapter.endedForTesting(a), "the deferred drop left the session unmarked")
+        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "the deferred drop never closed the session")
+        await f.adapter.waitForDetachedClosesForTesting()
+        #expect(await closes(connection).count == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    /// O3: every caller of the outbound helpers' model parts, with its class (spec §1's table).
+    /// A command (class (3), `runOwed`) never calls them: 0a's C5 trap would stop one at its
+    /// query; this row keeps the list honest.
+    @Test("O3: the outbound helpers' callers are the census's, and no command calls them")
+    func outboundCensus() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources/SwiftStateTreeTransport")
+        var callers: [String: Set<String>] = [:]
+        var runOwedBody = ""
+        let files = try FileManager.default.contentsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }.sorted()
+        for file in files {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            var function = ""
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                if let range = line.range(of: #"\bfunc\s+\w+"#, options: .regularExpression) {
+                    function = String(line[range].split(separator: " ").last ?? "")
+                }
+                if function == "runOwed" { runOwedBody += line + "\n" }
+                for helper in ["sendFinalFrameAndClose", "enqueueFrames", "writeElement"]
+                where line.contains("\(helper)(") && !line.contains("func \(helper)(") {
+                    callers[helper, default: []].insert("\(file):\(function)")
+                }
+            }
+        }
+        // Class (1) (host code, an answered entry) and class (2) (the flush, an in-segment
+        // query; the keeper's sync phase, a nested entry).
+        #expect(callers["sendFinalFrameAndClose"] == [
+            "LandRouter.swift:answerJoinBudgetTimeout", "LandRouter.swift:answerSupersededJoin", "LandRouter.swift:answerFlipFailure",
+            "TransportAdapter.swift:answerJoinBudget", "TransportAdapter.swift:queueBehindDrain",
+        ], "a new caller of sendFinalFrameAndClose: class it in spec §1's table")
+        #expect(callers["enqueueFrames"] == [
+            "TransportAdapter+Outbound.swift:enqueueOutbound", "TransportAdapter.swift:commitSyncPhaseAfterCheck",
+        ], "a new caller of enqueueFrames: class it in spec §1's table")
+        #expect(callers["writeElement"] == ["TransportAdapter+Outbound.swift:enqueueFrames"])
+        #expect(!runOwedBody.isEmpty, "control: runOwed not found")
+        for helper in ["sendFinalFrameAndClose(", "enqueueOutbound(", "enqueueFrames(", "writeElement(", "writersDropped("] {
+            #expect(!runOwedBody.contains(helper), "a command calls \(helper)")
+        }
+    }
+}
+#endif

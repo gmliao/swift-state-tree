@@ -166,7 +166,7 @@ struct JoinEndChainTests {
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
         expectFlippedJoinAnswer(answer, "a flipped join disconnected during its transport step")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the transport mapped a removed connection")
-        #expect(await f.adapter.connectionGenerations[f.session] == nil, "no generation for a mapping the transport refused")
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) == nil, "no generation for a mapping the transport refused")
         #expect(await f.keeper.currentState().leaves == 1, "the end didn't leave the entry it refused")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the end bound an ended connection")
 
@@ -177,7 +177,7 @@ struct JoinEndChainTests {
         #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
         #expect(await f.keeper.playerCount() == 0, "the keeper still holds the entry")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
-        #expect(await f.adapter.connectionGenerations[f.session] == nil)
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) == nil)
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
@@ -201,7 +201,7 @@ struct JoinEndChainTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the end mapped the player onto the later connection")
-        #expect(await f.adapter.connectionGenerations[f.session] != later, "the end bound the later connection's generation")
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) != later, "the end bound the later connection's generation")
 
         let forwarded = Task { await deferred.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
@@ -270,7 +270,7 @@ struct JoinEndChainTests {
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
         #expect(await f.keeper.playerCount() == 0, "the keeper still holds the entry")
-        #expect(await f.adapter.connectionGenerations[f.session] == nil)
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) == nil)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
         // The session's membership binding is the admission's, and what ended the admission owns
         // it: after a teardown, the transport's stop disconnects every session, and that
@@ -338,7 +338,7 @@ struct JoinEndChainTests {
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the refused bind's mapping stayed")
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused bind's hold stayed")
-        #expect(await f.adapter.connectionGenerations[f.session] == nil)
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) == nil)
         let state = await f.keeper.currentState()
         #expect(state.leaves == state.joins, "an entry of the ended admission wasn't left")
     }
@@ -463,7 +463,7 @@ struct JoinStartMappingTests {
         #expect(await f.adapter.endedConnectionAdmissionsRefused == 1, "the admission's ledger read didn't refuse the mapped generation")
         #expect(await f.adapter.inTurnAdmissionCountForTesting == 0, "the keeper's step admitted a join mapped on an ended connection")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
-        #expect(await f.adapter.connectionGenerations[f.session] == nil)
+        #expect(await f.adapter.knownConnectionGeneration(of: f.session) == nil)
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the start's hold stayed")
         // The join end's own admission refused it too (Codex S1 on #1553): had it admitted, the
         // bind's ledger read would have undone it, counted here.

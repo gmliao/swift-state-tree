@@ -17,6 +17,11 @@ package struct AdapterMachine: FlowHost {
     package enum Owed: Sendable {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
+        /// A final frame and its close, one writer element (`frame` nil: the close behind the
+        /// queued frames); refused, the detached close (#546 B3-1c PR 1 commit 5, plan #1698 §4).
+        case finalClose(SessionID, generation: UInt64?, frame: Data?, FinalCloseSpec)
+        /// A session the writer dropped frames of: closed by ID, detached.
+        case droppedWriterClose(SessionID)
     }
 
     package enum Input: Sendable {
@@ -203,7 +208,9 @@ package struct AdapterMachine: FlowHost {
         case freezeIsCurrent(generation: UInt64)
         case freezeDeferSync
         /// Clean up the old identity and stage the close in the same step.
-        case endSuperseded(SessionID, generation: UInt64?, denial: Data?, arm: UInt64?)
+        /// `owedKey`: the attempt whose owed router answer `denial` answers; the denial goes only
+        /// when that attempt still owes it here (#546 B3-1c PR 1).
+        case endSuperseded(SessionID, denial: Data?, owedKey: UInt64?, arm: UInt64?)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
@@ -217,6 +224,42 @@ package struct AdapterMachine: FlowHost {
         /// are stepped, and their outputs flushed, when it returns. `.done`.
         case takeMailbox
         case actionsEnd(SessionID)
+        /// One site's writes to the adapter's sessions (#546 B3-1c PR 1, plan §2.1, §2.4): the
+        /// whole write of the site, in this one step, with its guards.
+        /// `endingFlipTimer`: a join waiter's flip timer the same step ends (a session end that
+        /// failed its join with `prepare`, so no `.cancelFlipTimeout` send takes the mailbox
+        /// before the unbind, #1069 r1).
+        case sessions(SessionsWrite, endingFlipTimer: UInt64?)
+        /// A session's end, one step (#546 B3-1c PR 1 commit 4c): `AdapterSessions.endSession`,
+        /// the join waiter's flip timer `flipArm` (while live), its inbound queue and its lag.
+        case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?, entry: EntryGuard?, clearsInboundClosed: Bool)
+        /// Closes' ends (#546 B3-1c PR 1 commit 4d): `nil`, every connected or joined session,
+        /// the set read in the step (the land failure's close); else the sessions named. Each
+        /// session's `AdapterSessions.closeEnd` and its inbound queue's end. `.closeEnds`.
+        case closeEnds([SessionID]?)
+        /// The land's teardown, one step (#546 B3-1c PR 1 commit 4d): every ticket, the
+        /// membership epoch, every lag record and inbound queue, and the failed marks of the
+        /// joins in `failing`. `.count` of the inbound frames dropped.
+        case teardownEnds(failing: [SessionID])
+        /// A terminal lag close (4010, 4011) and the session's close end, one step (#1711 r1):
+        /// the lag record's close, then `AdapterSessions.closeEnd` and the inbound queue's end.
+        /// `.closeEnds`, empty when the lag close didn't apply (untracked, or closing already).
+        case lagCloseEnd(SessionID, code: UInt16, at: TurnInstant?)
+        /// An inbound overflow's close (#546 B3-1c PR 1 commit 4d): the session's inbound closed
+        /// and its queue ended, one step. `.count` of the frames dropped.
+        case closeInboundQueue(SessionID)
+        /// A final frame's model part (plan #1698 §4, `finalClose`): the older-connection checks, the
+        /// owed answer's take, the attempt's close mark and the ended mark, then the writer
+        /// element owed. `.finalFrame`.
+        /// `endsInbound`: the session's inbound closes and its queue ends in the same step (an
+        /// inbound overflow's close, Review N10 on #546 B3-1c PR 1 commit 5). The inbound end
+        /// runs before `finalFrame`'s guards, and a refused final frame (`.finalFrame(nil)`)
+        /// drops the queue's count: unreachable for the one caller, which passes no generation
+        /// and no owed key. A caller that passes either returns the count in the nil case too.
+        case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec, endsInbound: Bool)
+        /// A writer drop's model part (plan #1698 §4, `writersDropped`): each session's owed answer
+        /// ended, its attempt's close mark and its ended mark, and its close owed. `.closeEnds`.
+        case writersDropped([SessionID])
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -238,12 +281,13 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer stopped or restarted since the wake the query answers.
         case stopped
         case count(Int)
-        /// `.endSuperseded`: the inbound frames dropped and the actions ended (main's P12 row
-        /// traces the second after the query).
-        case superseded(dropped: Int, actionsEnded: Int)
         case freezeAdmitted(FreezeAdmission)
         case freezeResumed(FreezeResumeAnswer)
         case joinAnswer(JoinAnswer?)
+        case sessions(SessionsAnswer)
+        case sessionEnded(SessionEndFacts?)
+        case closeEnds([CloseEndFacts])
+        case finalFrame(FinalFrameFacts?)
     }
 
     @TurnKey
@@ -356,6 +400,8 @@ package struct AdapterMachine: FlowHost {
     package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
 
     /// Flipped sessions' deferred inbound frames (#1312 M1, `AdapterMachine+Inbound.swift`).
+    /// The adapter's sessions: membership as the one copy (#546 B3-1c PR 1).
+    package var sessions: AdapterSessions = AdapterSessions()
     package var inboundQueues: [SessionID: InboundQueue] = [:]
     /// The last inbound drain ID the machine assigned.
     package var nextInboundDrain: UInt64 = 0
@@ -581,13 +627,22 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
-        case let .endSuperseded(session, generation, denial, arm):
+        case let .endSuperseded(session, prebuiltDenial, owedKey, arm):
+            // The supersede's whole end, one step (#546 B3-1c PR 1 commit 4c): the unbind, the
+            // session's own state and its owed answer (`AdapterSessions.endSession`), its flip
+            // timer, inbound queue, lag and actions, and the close command. The denial goes
+            // only when the attempt `owedKey` still owed the answer here.
+            // Another owner ended it first (a removal stepped at this query's take, row D-mail):
+            // nothing to end, no second denial or close.
+            guard sessions.players[session] != nil,
+                  var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false, clearsInboundClosed: false) else { return .sessionEnded(nil) }
+            let denial = owedKey != nil && facts.owedKey == owedKey ? prebuiltDenial : nil
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
-            let dropped = endInboundQueue(session)
+            facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
-            let actionsEnded = endActions(session, &turn)
-            turn.owe(.supersedeClose(session, generation: generation, denial: denial))
-            return .superseded(dropped: dropped, actionsEnded: actionsEnded)
+            facts.actionsEnded = endActions(session, &turn)
+            turn.owe(.supersedeClose(session, generation: facts.closeGeneration, denial: denial))
+            return .sessionEnded(facts)
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):
@@ -598,6 +653,61 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
+        case .closeEnds(let named):
+            let targets = named ?? Array(Set(sessions.clients.keys).union(sessions.players.keys)).sorted { $0.rawValue < $1.rawValue }
+            return .closeEnds(targets.map { s in
+                var facts = sessions.closeEnd(s)
+                facts.inboundDropped = endInboundQueue(s)
+                return facts
+            })
+        case let .finalClose(s, generation, owedBy, frame, spec, endsInbound):
+            var dropped = 0
+            if endsInbound {
+                _ = sessions.apply(.closeInbound(s))
+                dropped = endInboundQueue(s)
+            }
+            guard var facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
+            facts.inboundDropped = dropped
+            turn.owe(.finalClose(s, generation: facts.generation, frame: facts.wasEnded ? nil : frame, spec))
+            return .finalFrame(facts)
+        case .writersDropped(let dropped):
+            return .closeEnds(dropped.map { s in
+                let facts = sessions.writerDropEnd(s)
+                turn.owe(.droppedWriterClose(s))
+                return facts
+            })
+        case let .lagCloseEnd(s, code, at):
+            guard case .applied(true) = answerLag(.lagClose(s, code: code, at: at), &turn) else { return .closeEnds([]) }
+            var facts = sessions.closeEnd(s)
+            facts.inboundDropped = endInboundQueue(s)
+            return .closeEnds([facts])
+        case .closeInboundQueue(let s):
+            _ = sessions.apply(.closeInbound(s))
+            return .count(endInboundQueue(s))
+        case .teardownEnds(let failing):
+            _ = sessions.apply(.endAllTickets)
+            endMembershipEpoch(&turn)
+            lag.removeAll()
+            let dropped = endAllInboundQueues()
+            _ = sessions.apply(.markJoinsFailed(failing))
+            // The epilogue of `.membershipTeardown`'s input step, which this step replaced: the
+            // epoch's end frees lanes, handed off here.
+            drainLanes(&turn)
+            releaseSettledWaits(&turn)
+            return .count(dropped)
+        case let .endSession(s, generation, marks, arm, entry, clearsInboundClosed):
+            guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks,
+                                                  entry: entry, clearsInboundClosed: clearsInboundClosed) else { return .sessionEnded(nil) }
+            if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            facts.inboundDropped = endInboundQueue(s)
+            lag.removeValue(forKey: s)
+            // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
+            // no second entry after the step.
+            facts.actionsEnded = endActions(s, &turn)
+            return .sessionEnded(facts)
+        case let .sessions(write, arm):
+            if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            return .sessions(sessions.apply(write))
         case .takeMailbox:
             return .done
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:

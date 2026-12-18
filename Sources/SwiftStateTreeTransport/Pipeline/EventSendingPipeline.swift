@@ -47,7 +47,7 @@ struct EventSendingPipeline: Sendable {
         eventBody: MessagePackValue,
         target: SwiftStateTree.EventTarget,
         pendingEventManager: inout PendingEventManager,
-        membershipCoordinator: MembershipCoordinator,
+        membershipCoordinator: borrowing AdapterSessions,
         digest: CanonicalSyncEvent? = nil
     ) -> Bool {
         switch target {
@@ -93,7 +93,7 @@ struct EventSendingPipeline: Sendable {
     func prepareImmediateSend(
         event: AnyServerEvent,
         target: SwiftStateTree.EventTarget,
-        membershipCoordinator: MembershipCoordinator
+        membershipCoordinator: borrowing AdapterSessions
     ) throws -> SendDecision? {
         let transportMsg = TransportMessage.event(event: .fromServer(event: event))
         encodeCounts?.countOwnFrame()
