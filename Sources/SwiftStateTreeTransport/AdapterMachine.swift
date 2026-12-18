@@ -221,7 +221,10 @@ package struct AdapterMachine: FlowHost {
         case actionsEnd(SessionID)
         /// One site's writes to the adapter's sessions (#546 B3-1c PR 1, plan §2.1, §2.4): the
         /// whole write of the site, in this one step, with its guards.
-        case sessions(SessionsWrite)
+        /// `endingFlipTimer`: a join waiter's flip timer the same step ends (a session end that
+        /// failed its join with `prepare`, so no `.cancelFlipTimeout` send takes the mailbox
+        /// before the unbind, #1069 r1).
+        case sessions(SessionsWrite, endingFlipTimer: UInt64?)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -607,7 +610,8 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
-        case .sessions(let write):
+        case let .sessions(write, arm):
+            if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             return .sessions(sessions.apply(write))
         case .takeMailbox:
             return .done

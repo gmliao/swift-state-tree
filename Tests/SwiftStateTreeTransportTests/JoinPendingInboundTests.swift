@@ -691,7 +691,7 @@ struct JoinPendingInboundTests {
             }
             bodies[function, default: ""] += line + "\n"
             // The ticket's writes are `sessions` queries since #546 B3-1c PR 1 (commit 4a).
-            for (pattern, kind) in [(".issueTicket(", "issue"), (".endOwnState(", "end"), (".endTicketAndGeneration(", "end"), (".endServerClosed(", "end"), (".endTicket(", "end")] {
+            for (pattern, kind) in [(".issueTicket(", "issue"), (".endOwnState(", "end"), (".endTicketAndGeneration(", "end"), (".endServerClosed(", "end"), (".endTicket(", "end"), (".abandonJoin(", "end")] {
                 let count = line.components(separatedBy: pattern).count - 1
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }

@@ -1575,14 +1575,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // The disconnect owns the router's answer it ends, with no frame (#546 B3-3d §R6.2): in
         // `.endOwnState`'s step below.
         // Its in-turn join's record goes in `.endOwnState`'s step, after the unbind (#1069 r1).
-        failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true, writesModel: false)
+        // Prepared, not resolved: its flip timer ends in `.endOwnState`'s step and the waiter
+        // resumes after it, so no `.cancelFlipTimeout` send takes the mailbox before the unbind
+        // (#1069 r1; Review SHOULD-1 on #546 B3-1c PR 1).
+        let failed = failingWaiter(sessionID, reason: .disconnected, removeRecord: true, writesModel: false)?.prepare(.failure(.disconnected))
         unbind()
         // A drain in progress stops at its next step (its queue's entry goes); what it still
         // holds is dropped now.
         // Its connection generation, tombstone, inbound mark and ticket, after `unbind` (#546
         // B3-1c PR 1 commit 4a: at the site's first take today, the inbound queue's end).
-        if case .owedKey(let key)? = sessionsQuery("endSessionOwnState", .endOwnState(sessionID, leaving: leaving)) { dropRouterAnswerHost(key) }
+        if case .owedKey(let key)? = sessionsQuery("endSessionOwnState", .endOwnState(sessionID, leaving: leaving), endingFlipTimer: failed?.arm) { dropRouterAnswerHost(key) }
         joiningHosts.removeValue(forKey: sessionID)
+        if let failed {
+            failed.notify()
+            logFailedJoin(sessionID, reason: .disconnected)
+        }
         endInboundQueue(sessionID)
         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
         _ = lagQuery("endActions", .actionsEnd(sessionID))
@@ -2069,7 +2076,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 preconditionFailure("an owed router answer for an attempt with no start key (#546 B3-1c PR 1, S1)")
             }
             routerAnswerEnds[key] = attemptEnd
-            sessionsQuery("startJoinWaiter", .oweRouterAnswer(sessionID, startKey: key))
+            // A replaced obligation's end goes with it (Review SHOULD-3).
+            if case .owedKey(let replaced?)? = sessionsQuery("startJoinWaiter", .oweRouterAnswer(sessionID, startKey: key)) {
+                dropRouterAnswerHost(replaced)
+            }
         }
         let deadline = Self.flipDeadline(joinDeadline: joinDeadline)
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
@@ -2571,19 +2581,27 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // owner takes the answer first, so the router's later answer finds it taken and sends
         // nothing (#1451): exactly once rests on the obligation, not on `endedSessions`.
         // Read here, taken after the unbind below by its start key (#1069 r1: no take before).
+        // Exactly once holds because the stretch from this read to the query is entry-free: the
+        // join's failure is prepared (no `.cancelFlipTimeout` send), the unbind is a host write,
+        // so no flip commit can be flushed in between and take the answer first.
         let owedKey = sessionsRead({ $0.routerAnswerOwed[old] })
         let prebuiltAnswer = owedKey.flatMap { routerAnswerEnds[$0] }.flatMap(prebuilt)
         // Before the membership goes: its queued targeted events still match it, and are
         // counted with its held ones.
-        failInTurnJoin(sessionID: old, reason: reason, removeRecord: true, writesModel: false)
+        // Prepared, as the disconnect's (#1069 r1): its flip timer ends in the query below.
+        let failed = failingWaiter(old, reason: reason, removeRecord: true, writesModel: false)?.prepare(.failure(reason))
         // The binding goes before the first core query (#1069 r1, F1): a query takes the core's
         // mailbox first, and a removal notice stepped there would retire this session again
         // (a second close) while this end is half done. Unbound, a nested retire finds nothing.
         membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: old)
         var answer: Data?
-        let serverClosed = sessionsQuery("endServerClosedSession", .endServerClosed(old, owedKey: owedKey))
+        let serverClosed = sessionsQuery("endServerClosedSession", .endServerClosed(old, owedKey: owedKey), endingFlipTimer: failed?.arm)
         joiningHosts.removeValue(forKey: old)
+        if let failed {
+            failed.notify()
+            logFailedJoin(old, reason: reason)
+        }
         if case .took(true)? = serverClosed {
             dropRouterAnswerHost(owedKey)
             answer = prebuiltAnswer
@@ -2809,22 +2827,27 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
         guard let joining = joiningSession(of: sessionID) else { return }
-        sessionsQuery("abandonJoining", .dropJoining(sessionID))
-        joiningHosts.removeValue(forKey: sessionID)
         // The router answers this refusal through its ordinary error path; the abandon settles
         // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
-        // §R6.2, transitional until PR 1c's cell 4b operation).
-        if let end = joining.attemptEnd {
-            let took = takeRouterAnswer(sessionID, attemptEnd: end)
-            #if DEBUG
-            abandonTakesForTesting[sessionID] = took
-            #endif
-            _ = took
-        }
-        // The join's caller gets the join's error; nobody awaits this waiter.
-        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected), on: self)
-        sessionsQuery("abandonJoin", .endTicket(joining.ticket))
+        // §R6.2). One query after the unbind (Review SHOULD-2, #1069 r1): the record, the owed
+        // answer (by its start key) and the ticket go in its step, and the waiter's flip timer
+        // ends there. The join's caller gets the join's error; nobody awaits this waiter, which
+        // resumes after the query.
+        let owedKey = joining.attemptEnd?.membershipItemKey
+        let failed = joinWaiters.removeValue(forKey: sessionID)?.prepare(.failure(.disconnected))
         membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
+        let took: Bool
+        if case .took(let taken)? = sessionsQuery("abandonJoining", .abandonJoin(sessionID, ticket: joining.ticket, owedKey: owedKey), endingFlipTimer: failed?.arm) {
+            took = taken
+        } else {
+            took = false
+        }
+        joiningHosts.removeValue(forKey: sessionID)
+        if took { dropRouterAnswerHost(owedKey) }
+        #if DEBUG
+        if joining.attemptEnd != nil { abandonTakesForTesting[sessionID] = took }
+        #endif
+        failed?.notify()
         releasePlayerSlotIfUnused(joining.playerID, endingAttemptOf: sessionID)
     }
     
@@ -4813,8 +4836,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `refusesNestedCoreEntry`, or a nested entry into a recorded core, which no production
     /// adapter makes): the site's decision is lost, and the land fails here too.
     @discardableResult
-    func sessionsQuery(_ entry: String, _ write: SessionsWrite) -> SessionsAnswer? {
-        guard case .sessions(let answer)? = lagQuery(entry, .sessions(write)) else {
+    func sessionsQuery(_ entry: String, _ write: SessionsWrite, endingFlipTimer arm: UInt64? = nil) -> SessionsAnswer? {
+        guard case .sessions(let answer)? = lagQuery(entry, .sessions(write, endingFlipTimer: arm)) else {
             assertionFailure("TransportAdapter.\(entry): the sessions query was refused (#546 B3-1c PR 1)")
             closeAndNoteOutsideTurn(LandFailure(kind: .keeperReentry, detail: "Lost adapter decision: sessions query refused at \(entry)", position: LandFailurePosition(stage: .input)))
             return nil

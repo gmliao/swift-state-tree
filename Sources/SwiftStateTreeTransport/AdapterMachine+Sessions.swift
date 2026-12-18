@@ -153,7 +153,11 @@ package enum SessionsWrite: Sendable {
     case recordJoinStart(UInt64, JoinStartProjection)
     case refuseJoinStartByCheck(UInt64)
     case dropJoinStart(UInt64)
+    /// Answers `.owedKey` with the start key it replaced (nil when none or the same).
     case oweRouterAnswer(SessionID, startKey: UInt64)
+    /// A failed join's abandon, after its unbind: the record goes, the owed answer is taken by
+    /// `owedKey` (`.took`), and the ticket ends.
+    case abandonJoin(SessionID, ticket: SessionTicket, owedKey: UInt64?)
     /// Takes the session's owed answer when the attempt `startKey` owes it: `.took`.
     case takeRouterAnswer(SessionID, startKey: UInt64)
     /// A close's end of the session, with no frame: the owed answer goes (`.owedKey`), the
@@ -276,7 +280,13 @@ extension AdapterSessions {
         case let .noteFlippedSlot(s, slot):
             if case .admitted? = joinAttempts[s]?.state { joinAttempts[s]?.flippedSlot = slot }
         case let .oweRouterAnswer(s, key):
-            routerAnswerOwed[s] = key
+            let replaced = routerAnswerOwed.updateValue(key, forKey: s)
+            return .owedKey(replaced == key ? nil : replaced)
+        case let .abandonJoin(s, ticket, owedKey):
+            joining.removeValue(forKey: s)
+            let took = owedKey.map { takeOwed(s, $0) } ?? false
+            _ = tickets.end(ticket)
+            return .took(took)
         case let .takeRouterAnswer(s, key):
             return .took(takeOwed(s, key))
         case let .endWithoutAnswer(s, closesInbound, closingAttempt):
