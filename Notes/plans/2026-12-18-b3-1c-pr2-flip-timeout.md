@@ -1,6 +1,6 @@
 # B3-1c PR 2: the flip timeout decides in its commit link and owes one command (#546)
 
-Status: open · rev 0 · plan only.
+Status: open · rev 0.1 · plan only. Rev 0.1 follows #1698's rev 0.2 (`7eb366fe9`): PR 1 is one PR, and its §2.4 takes the mailbox at each host and act query (see Rev 0.1 below).
 
 - **Base:** main `930ba822b`.
 - **Spec:** v6.14 §2 "flipTimeout (PR 2)", §0 and §3 (`origin/plan/b31c-v6` @ `c5748d0a8`).
@@ -29,16 +29,16 @@ This plan settles for Review what the spec leaves open:
 | 0a (#1694) | `Turn.owe`, the one `runOwed` hand-off at an entry's end, C5 (no entry from inside `runOwed`) | in review (r4) |
 | 0b | `AdapterMachine.Owed` and `TransportAdapter.runOwed`, its arm list and C8/launcher lint (`LinkWorkerAwaitLintTests`' command-task rows, astra's 0b) | implementing |
 | flow-commit-owes (`feat/flow-commit-owes` @ `7d86f4d14`, plan GO) | the frameless owing `.validate(_:yields:commits:…)` overload: an apply that returns `FlowOwing<Next, M.Owed>`; the engine stages the owes with the step, so a refused or settled step drops them | code done locally, PR after 0a merges |
-| PR 1, as 1b (#1698's plan, `plan/b31c-pr1-model-move` @ `675897a15`) | `AdapterMachine.sessions.joining: SortedMap<SessionID, JoiningDecision>` (`ticket`, `inTurn.failed`), the model function behind `.sessions(.failJoin(session, ticket, reason))`, and the host table `joiningHosts[SessionID]` (held events, deferred inbound), checked against the ticket | plan in review |
+| PR 1 (#1698's plan, rev 0.2, `plan/b31c-pr1-model-move` @ `7eb366fe9`; one PR) | `AdapterMachine.sessions.joining: SortedMap<SessionID, JoiningDecision>` (`ticket`, `inTurn.failed`), the model function behind `.sessions(.failJoin(session, ticket, reason))`, and the host table `joiningHosts[SessionID]` (held events, deferred inbound), checked against the ticket | plan in review |
 
-PR 2 stacks on 1b's code and on flow-commit-owes. Nothing in it needs 0b's two existing commands; it adds a third arm beside them.
+PR 2 stacks on PR 1's code and on flow-commit-owes. Nothing in it needs 0b's two existing commands; it adds a third arm beside them.
 
 ## D1. The item carries the ticket (G2)
 
 - `MembershipItem` (MI:23, `@PlainData`, `FlowValue`) gains `flipTicket: SessionTicket?`. `SessionTicket` is `Ticket<SessionLifeKey>` (AdapterTicketKeys.swift:50), plain (spec rev 6.10, `Generations.swift`).
 - `runFlipTimeout` (TA:2070–2079) sets `item.flipTimeout = true` and `item.flipTicket = ticket`, then `sendAndWait(.membership(item), cancellation: .ignoresCancel)` as today.
 - **Deleted:** `PendingFlipTimeout`, `pendingFlipTimeouts` and `nextFlipTimeoutKey` (TA:3779–3784), the insert and the `defer` remove (TA:2071–2074), and `item.key` for this chain (TA:2077). `item.key` stays for the join start (TA:3033).
-- `pendingChainRendezvousCountForTesting` (TA:5001) becomes `pendingJoinStarts.count` (1b's `joinStarts.count`) plus the engine's live `flipTimeout` instances. The engine count is read with `core.read`, from the flow table's records whose definition is `AdapterFlows.flipTimeout`. The function's name and meaning ("chains that haven't answered") stay. Its 4 uses in 3 test files keep working (P1 (i)).
+- `pendingChainRendezvousCountForTesting` (TA:5001) becomes `pendingJoinStarts.count` (PR 1's `joinStarts.count`) plus the engine's live `flipTimeout` instances. The engine count is read with `core.read`, from the flow table's records whose definition is `AdapterFlows.flipTimeout`. The function's name and meaning ("chains that haven't answered") stay. Its 4 uses in 3 test files keep working (P1 (i)).
 
 ## D2. The decision: `run`, the commit link
 
@@ -46,7 +46,7 @@ PR 2 stacks on 1b's code and on flow-commit-owes. Nothing in it needs 0b's two e
 .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<Void> in
     model.flipTimeoutVerdict(gated.value)                 // E1, E2
 } apply: { model, gated, _ in
-    model.sessions.failJoin(gated.value.session, ...)      // E3: inTurn.failed = true (1b's model function)
+    model.sessions.failJoin(gated.value.session, ...)      // E3: inTurn.failed = true (PR 1's model function)
     return FlowOwing(gated.value, owes: [.flipTimedOut(session:, ticket:)])  // E4–E7
 }
 ```
@@ -55,18 +55,18 @@ PR 2 stacks on 1b's code and on flow-commit-owes. Nothing in it needs 0b's two e
   - The refusal reaches `onFailure` → `.failed(error)` (spec J11's path), and `runFlipTimeout` ignores the answer as today (`try?`).
   - A refused round stages nothing (flow-commit-owes A2).
 - **An already-failed record is accepted, as today.** `timeOutJoin` (TA:2187–2189) checks the ticket only. `failInTurnJoin` then re-marks `failed`, repeats the discards (no-ops by then) and returns at the resolved waiter, so no second count or log. Keeping the validate to the ticket keeps that; the command's waiter check (D3) keeps "no second count". Refusing an already-failed record would also be correct, but it would be a behaviour change with no row asking for it.
-- **E3 (apply):** the same model write `failInTurnJoin` makes for this reason (TA:2211, `removeRecord: false`), through 1b's model function, inside the commit's step. No query: the apply runs in an adapter step and writes `self`.
+- **E3 (apply):** the same model write `failInTurnJoin` makes for this reason (TA:2211, `removeRecord: false`), through PR 1's model function, inside the commit's step. No query: the apply runs in an adapter step and writes `self`.
 - **E4–E7 (apply's owes):** one `.flipTimedOut(session: SessionID, ticket: SessionTicket)` (D3), through the owing overload, so it is staged with the step and handed to `runOwed` at that entry's end only if the step commits.
 - **The `timeout` link is deleted** (F:225–227): its prepare, its worker and its `interimAct` (ActFreezeLint 6 → 5). The flow's reply type becomes `MembershipItem` (the commit's value) instead of `Bool`. Its only reader, `runFlipTimeout`, ignores it.
 - **Deleted with it:**
   - `flipTimeoutAct` on the access (F:56–59) and on the adapter (TA:2091–2093);
   - `timeOutJoin` (TA:2187–2190);
-  - 1b's act query `.sessions(.failJoin(session, ticket, .timeout))` inside the act (#1698 §4's FT row). Its model write is now the apply's.
+  - PR 1's act query `.sessions(.failJoin(session, ticket, .timeout))`, the first statement of the act's segment, whose step takes the adapter's mailbox and checks the ticket (#1698 rev 0.2 §2.4's `flipTimeoutAct` row, §4's FT row). Its ticket check is now the validate's and its write the apply's, both in the commit's step, so PR 2 removes one of §2.4's mailbox-taking act sites and adds none: the commit's step is already an entry of the flow's own (see D5).
 
 ## D3. The command `.flipTimedOut(session, ticket)`
 
 `runOwed`'s arm, synchronous host work only. It runs at the hand-off of the entry whose step committed `run`:
-1. **Held and deferred (E4).** If `joiningHosts[session]` matches `ticket`, discard its held events (not the queued ones: `includingQueued: false`, as TA:2206 for this reason) and its deferred inbound, with today's counters. The helpers are today's `discardHeldEvents(of:includingQueued:)` and `discardDeferredInbound(of:)`, on 1b's host table.
+1. **Held and deferred (E4).** If `joiningHosts[session]` matches `ticket`, discard its held events (not the queued ones: `includingQueued: false`, as TA:2206 for this reason) and its deferred inbound, with today's counters. The helpers are today's `discardHeldEvents(of:includingQueued:)` and `discardDeferredInbound(of:)`, on PR 1's host table.
 2. **The waiter (E5–E7).** `guard let waiter = joinWaiters[session], waiter.ticket == ticket, waiter.result == nil else { return }`, then:
    - `inTurnJoinFailures[.timeout] += 1` (E5);
    - the log through `logAfterCommit` (E6, G3);
@@ -113,7 +113,7 @@ Today the same three hold from the act's segment on; the act runs in a later ste
 |---|---|---|
 | F:222–224 `run` | accept, pass the item on | validate E1–E2 on the model; apply E3 and owes `.flipTimedOut` |
 | F:225–227 `timeout` | prepare + worker `interimAct` → `flipTimeoutAct` | deleted |
-| F:56–59, TA:2091–2093 `flipTimeoutAct` | act; after 1b, one `.sessions(.failJoin(…, .timeout))` query plus host work | deleted (act → in-step apply + command) |
+| F:56–59, TA:2091–2093 `flipTimeoutAct` | act; after PR 1, `.sessions(.failJoin(…, .timeout))` first in its segment (a top-level query: it takes the mailbox, and its step checks the ticket, #1698 §2.4), then host work | deleted: the ticket check moves to `run`'s validate and the write to its apply, in the commit's step (no extra entry, no extra take); the host work moves to the command |
 | TA:2187–2190 `timeOutJoin` | ticket check, `failInTurnJoin(.timeout)` | deleted (validate + apply + command) |
 | TA:2070–2079 `runFlipTimeout` | rendezvous insert/remove, `item.key` | `item.flipTicket`; no table |
 | TA:3779–3784 | `PendingFlipTimeout`, the table, its key counter | deleted |
@@ -147,7 +147,7 @@ Mutants T1–T8 are source mutants, listed in the code PR's body for the cloud k
 
 ## MUST NOT
 
-- No write of `joining` (or any moved field) outside the apply or 1b's model functions; the command writes host tables only.
+- No write of `joining` (or any moved field) outside the apply or PR 1's model functions; the command writes host tables only.
 - No core entry from the command: no `resolve`, `coreSend`, `lagQuery`, `query`, `send` (C5).
 - No owe from the validate, the lane links or the gate.
 - No change to the other four `resolve` callers or to `failInTurnJoin`'s other reasons (their PRs).
@@ -168,7 +168,7 @@ Mutants T1–T8 are source mutants, listed in the code PR's body for the cloud k
 |---|---|---|
 | B3-1c PR 2 (one PR, one commit per step: D1, D2, D3, D5's pins and seams) | D1–D5; rows T1–T9, X1 | T1–T9 green on the Mac and in CI; their mutants red in the cloud; ActFreezeLint 5; LinkWorkerAwaitLint 14; the implicit-order sweep |
 
-One PR: the spec has one per flow, and every step here changes the one flow. It opens after 0a, 0b, 1b and flow-commit-owes merge.
+One PR: the spec has one per flow, and every step here changes the one flow. It opens after 0a, 0b, PR 1 and flow-commit-owes merge.
 
 ## Open questions
 
@@ -194,9 +194,20 @@ One PR: the spec has one per flow, and every step here changes the one flow. It 
   - D4's three guards;
   - D5's table.
 - **Assumptions**, each with the row that checks it:
-  - 1b's names (`sessions.joining`, `failJoin`, `joiningHosts`) are #1698's plan as of `675897a15`; the code PR follows 1b as merged.
+  - PR 1's names (`sessions.joining`, `failJoin`, `joiningHosts`) are #1698's plan as of rev 0.2 `7eb366fe9` (unchanged from rev 0); the code PR follows PR 1 as merged.
   - The adapter's final check can be failed during the timeout's commit step for T4: assumed from the engine's settlement rule (flow-commit-owes A3); T4 is written red-first.
   - 0b's hold at the `runOwed` hand-off exists for T5 (spec H7); if it doesn't, T5 adds it as a test seam.
   - The engine exposes a per-definition live-instance count readable by `core.read` (D1): unverified; Q2 offers the alternative.
 
 Probes: P1 — rev 0: a git grep census at main `930ba822b` (`P1-flip-timeout-sites.sh`, output `P1-flip-timeout-sites.out`); no build (the plan changes documentation only).
+
+Probes: none — rev 0.1 re-reads #1698's rev 0.2 at `7eb366fe9` (§1.2's names, §2.4's `flipTimeoutAct` row, §6's one PR); no new source fact.
+
+## Rev 0.1 (#1698 moved to rev 0.2)
+
+| Point | Change |
+|---|---|
+| Dependency | PR 1 is one PR (#1698 rev 0.2 @ `7eb366fe9`), not 1b; every "1b" reads "PR 1" |
+| Names | `sessions.joining`, `failJoin`, `joiningHosts` are unchanged in rev 0.2 (its §1.2) |
+| The `flipTimeoutAct` site | It is one of §2.4's act sites: PR 1 makes its `.failJoin(…, .timeout)` query the first statement of the act's segment, taking the mailbox, with the ticket check in its step. PR 2 deletes that site: the check and the write move into `run`'s commit step, which is already an entry, so PR 2 adds no mailbox take (D2, D5) |
+
