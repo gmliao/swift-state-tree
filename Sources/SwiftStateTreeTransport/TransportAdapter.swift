@@ -274,10 +274,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 // The refusal policy is fixed. Never retry the denial or look up the connection again.
                 detachedClosesInFlight += 1
                 let id = tracksDetachedClosesForTesting ? nextDetachedCloseID : nil
+                // Keep the log on this actor after handoff. Only the short launch job owns self.
                 let task = Task { [ceilingLog] in
                     ceilingLog?()
-                    await transport.closeWithoutThrowing(session, generation: generation)
-                    if let id { detachedCloseEnded(id) } else { detachedCloseReturned() }
+                    self.launchSupersedeClose(session, generation: generation, id: id)
                 }
                 if let id {
                     nextDetachedCloseID += 1
@@ -285,6 +285,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 }
             }
         }
+    }
+
+    private func launchSupersedeClose(_ session: SessionID, generation: UInt64?, id: UInt64?) {
+        let transport = self.transport
+        let close = Task { [weak self] in
+            await transport.closeWithoutThrowing(session, generation: generation)
+            if let id {
+                await self?.detachedCloseEnded(id)
+            } else {
+                await self?.detachedCloseReturned()
+            }
+        }
+        // Replace the launch handle before completion can hop back, so a waiter always sees a task.
+        if let id { detachedCloses[id] = close }
     }
 
     package func refusedOwed(_ dropped: [AdapterMachine.Owed]) {
