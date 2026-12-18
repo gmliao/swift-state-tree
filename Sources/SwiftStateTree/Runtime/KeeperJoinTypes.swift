@@ -4,6 +4,7 @@
 
 import Foundation
 import Synchronization
+import SwiftStateTurns
 
 /// A join a keeper refuses before any of its handlers runs.
 package enum KeeperJoinRefusal: Error, Equatable, Sendable {
@@ -110,6 +111,10 @@ package struct KeeperJoinOutcome: Sendable {
 /// A join's intake signal (#1097, I1): set once, when the join has taken its place in the
 /// keeper's order or has ended. A step only sets it; it never waits on it.
 final class KeeperJoinIntake: @unchecked Sendable {
+    let answerWork: HostWork?
+
+    init(answerWork: HostWork? = nil) { self.answerWork = answerWork }
+
     private let lock = NSLock()
     private var fired = false
     private var waiters: [CheckedContinuation<Void, Never>] = []

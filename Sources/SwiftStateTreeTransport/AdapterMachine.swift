@@ -15,13 +15,14 @@ import SwiftStateTurns
 package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
+        case startJoin(StartJoin)
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case flipTimedOut(session: SessionID, ticket: SessionTicket)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
     }
 
     package enum Input: Sendable {
-        /// A decision without competing output. Production joins still use their provisional owner.
+        /// A decision without competing output. Production joins register only after binding.
         case registerMappingForHarness(SessionID, PlayerID, UInt64?)
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
@@ -67,8 +68,7 @@ package struct AdapterMachine: FlowHost {
         case joinAnswerLeaveCompleted(SessionID, PlayerID)
         /// A router join's budget expired with its start not yet started (#1295): the start whose
         /// item has `itemKey` ends if it is still before its commit (it leaves its queues, and its
-        /// caller is refused); one past its commit is kept, and `joinStartAct`'s `isEnded`
-        /// check refuses it.
+        /// caller is refused); the command checks the end marker again at its advance.
         case endQueuedJoinStart(itemKey: UInt64)
         /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): a caller's second entry,
         /// answered once span `generation` settled, or with how it ended (plan §2.2).
@@ -212,6 +212,7 @@ package struct AdapterMachine: FlowHost {
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
         /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
         case takeJoinAnswer(JoinAttemptIdentity)
+        case joinAnswered(JoinAnswer)
         /// The session's inbound queue ends (#1312 M1): `.count` of the frames it still held.
         case inboundQueueEnd(SessionID)
         /// Every inbound queue ends (the land's teardown): `.count` of the frames they held.
@@ -248,9 +249,6 @@ package struct AdapterMachine: FlowHost {
     package enum Mail: Sendable {
         case entryRemoved(PlayerID, Epoch)
         case entriesListed([PlayerID: Epoch], mark: Epoch)
-        /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
-        /// intake reserved, by its owed command's one exit: every return, throw and cancel.
-        case joinAnswered(JoinAnswer)
     }
 
     package enum Answer: Sendable {
@@ -631,6 +629,21 @@ package struct AdapterMachine: FlowHost {
             return .sessionEnded(facts)
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
+        case .joinAnswered(let answer):
+            let identity = answer.identity
+            let session = identity.sessionID
+            let start = sessions.joinStarts.removeValue(forKey: identity.key)
+            if case .staleRefused = answer.ended,
+               let start, let number = start.joinAttempt,
+               sessions.joinAttempts[session]?.startKey == identity.key,
+               sessions.memberJoinAttempts[session] == number {
+                sessions.memberJoinAttempts[session] = start.priorMemberAttempt
+            }
+            // The decision must stay in this flush. Its session queries take no new mail.
+            joinAnswers[identity] = answer
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.decideJoinAnswer(identity), for: .joinAnswers)
+            return .done
         case .takeJoinAnswer(let identity):
             return .joinAnswer(joinAnswers.removeValue(forKey: identity))
         case .actionsEnd(let sessionID):
@@ -698,14 +711,6 @@ package struct AdapterMachine: FlowHost {
             if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }
             turn.emit(.recoverEntryNotices, for: .entryRetires)
             turn.emit(.retireSessionsOfEntry(player, generation), for: .entryRetires)
-        case .joinAnswered(let answer):
-            // Record the answer before asking for its decision (§R5.4 step 1).
-            joinAnswers[answer.identity] = answer
-            // The key goes live with the first answer, never ends while the adapter lives, so an
-            // answer taken after the membership teardown still reaches its flush (§R6.11 rev 8).
-            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
-            turn.emit(.recoverEntryNotices, for: .joinAnswers)
-            turn.emit(.decideJoinAnswer(answer.identity), for: .joinAnswers)
         }
     }
 

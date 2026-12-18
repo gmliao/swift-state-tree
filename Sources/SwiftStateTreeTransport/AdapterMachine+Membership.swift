@@ -57,16 +57,14 @@ package struct MembershipItem: FlowValue, Equatable {
     }
 }
 
-/// The transport's answer to a join start's map, carried to the act that starts the keeper's
-/// join (#546 B3-3d D2d, 1c-2a).
-package enum JoinStartMapping: Sendable, Equatable {
-    /// The transport doesn't map sessions: the bind reads the registration, as before.
-    case notAsked
-    /// Nothing mapped: no keeper join runs when the ledger says the accepted connection ended;
-    /// with nothing known, the join goes on unmapped.
-    case unmapped
-    /// Mapped at `generation`, under the hold `owner`, which the join's end settles.
-    case held(generation: UInt64, owner: UInt64)
+/// A validated join handed to the host. Mapping waits for a bound decision.
+@PlainData
+package struct StartJoin: Sendable {
+    let key: UInt64
+    let session: SessionID
+    let player: PlayerID
+    let client: ClientID
+    let attempt: UInt64?
 }
 
 /// What a join answer's decision owes after its segment (#546 B3-3d 1c-2e): the entry to leave,
@@ -310,8 +308,10 @@ extension AdapterMachine {
 package struct JoinAttemptIdentity: Hashable, Sendable {
     package let sessionID: SessionID
     package let attempt: UInt64?
+    package let key: UInt64
 
-    package init(sessionID: SessionID, attempt: UInt64?) {
+    package init(sessionID: SessionID, attempt: UInt64?, key: UInt64) {
+        self.key = key
         self.sessionID = sessionID
         self.attempt = attempt
     }
@@ -322,6 +322,7 @@ package struct JoinAttemptIdentity: Hashable, Sendable {
 /// answer (`TransportAdapter.joinAnswerErrors`); the decision reads only these facts.
 @PlainData
 package enum JoinAnswerEnd: Equatable, Sendable {
+    case staleRefused
     /// The keeper answered: allowed (with the inserted entry's generation) or not.
     case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
     /// The keeper's join threw.

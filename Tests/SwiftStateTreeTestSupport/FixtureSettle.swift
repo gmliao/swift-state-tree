@@ -37,7 +37,7 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
                                        deferredBatches: await keeper.domain.deferredWork.count)
             }
             return FixtureInFlight(
-                joinAnswerWork: await port.joinAnswerWorkBusy,
+                joinAnswerWork: await port.joinWork.busy,
                 outboundElements: port.outboundQueuedElements,
                 pendingSends: pendingSends,
                 detachedCloses: await port.detachedClosesInFlight,
@@ -114,6 +114,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             // Cover the wait and every subsequent hop. Both enqueue and
             // delivery advance the generation, even if the queue is idle again.
             let generation = await domain.deferredWork.generation
+            let joinProgress = await cores.adapterPort?.joinWork.progress
             guard await within(bound, { await domain.waitForDelivery() }) else {
                 return .hung(notIdle: ["deferred batches"])
             }
@@ -139,6 +140,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             guard await cores.inFlight.isIdle else { continue }
             // A drained batch may have launched work on an executor we already checked.
             guard await domain.deferredWork.generation == generation else { continue }
+            guard await cores.adapterPort?.joinWork.progress == joinProgress else { continue }
             return .settled(passes: pass)
         }
         return .hung(notIdle: ["no pass stayed quiet (\(maxPasses) passes)"])

@@ -4,6 +4,7 @@ import Testing
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 import SwiftStateTurnsTesting
+import SwiftStateTurns
 
 @StateNodeBuilder
 struct JoinEndFailureState: StateNodeProtocol {
@@ -50,7 +51,7 @@ struct JoinEndFailureTests {
         let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        return try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        return try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
     }
 
     /// Starts a join held at the keeper's facade; returns its task once it arrived there.
@@ -77,10 +78,18 @@ struct JoinEndFailureTests {
         let h = try await Self.harness()
         let gate = TestGate()
         defer { gate.open() }
+        let inTransit = TestGate()
+        defer { inTransit.open() }
+        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await inTransit.arrive() })
         let join = try await Self.heldJoin(h, gate: gate)
+        #expect(await h.adapter.hostWork.busy == 1)
         await h.land.keeper.failLandForTesting(LandFailure(kind: .responseEncode, detail: "probe", position: LandFailurePosition(stage: .actionResponse)))
         gate.open()
+        try #require(await inTransit.waitForArrivals(1))
+        #expect(await h.adapter.hostWork.busy == 1)
+        inTransit.open()
         let answer = CallerAnswer(await join.result)
+        #expect(await h.adapter.hostWork.outstanding == 0)
         print("P16.4-c landFailed:", answer)
         #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
         // C-M2 (Codex on 2c): a failure answers no leave by generation; the failed land's
@@ -100,7 +109,7 @@ struct JoinEndFailureTests {
                 OnJoin { state, _ in state.joins += 1 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
         let misses = CensusMisses()
         await h.adapter.setJoinEndCensusMissForTesting { misses.append($0) }
         let session = SessionID("s"), client = ClientID("c")
@@ -130,7 +139,7 @@ struct JoinEndFailureTests {
                 OnLeave { state, _ in state.joins -= 100 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
         let session = SessionID("s"), client = ClientID("c")
         await h.adapter.onConnect(sessionID: session, clientID: client)
         var caught: (any Error)?
@@ -183,7 +192,7 @@ struct JoinEndFailureTests {
                 OnJoin { state, _ in state.joins += 1 }
             }
         }
-        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), transport: UntypedPayloadTransport(), landID: "join-end-failure")
         let session = SessionID("s"), client = ClientID("c")
         await h.adapter.onConnect(sessionID: session, clientID: client)
         var caught: (any Error)?

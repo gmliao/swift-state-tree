@@ -74,3 +74,99 @@ struct JoinStartCommitTests {
         }
     }
 }
+
+private enum StartOutcome: CaseIterable, Sendable { case success, denial, thrown, tick, cancelled }
+private struct StartError: Error {}
+
+@Suite("Join answer ownership (#1666)")
+private struct JoinAnswerOwnershipTests {
+    @Test("The fixture covers the transfer from keeper to join answer", arguments: StartOutcome.allCases)
+    func transit(_ outcome: StartOutcome) async throws {
+        let definition = Land("answer-transit", using: SettleFixtureState.self) {
+            Rules {
+                CanJoin { _, _, _ in
+                    if outcome == .thrown { throw StartError() }
+                    if outcome == .denial { return .deny(reason: "test") }
+                    return .allow
+                }
+                OnJoin { state, _ in state.joins += 1 }
+            }
+            if outcome == .tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
+        let fixture = FixtureSettle(cores)
+        let gate = TestGate(), intake = TestGate()
+        defer { gate.open(); intake.open() }
+        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await gate.arrive() })
+        if outcome == .cancelled {
+            await h.keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
+        }
+        let call = h.begin(join: "p", session: "s")
+        if outcome == .cancelled {
+            try #require(await intake.waitForArrivals(1))
+            #expect(await cores.inFlight.joinAnswerWork == 1)
+            await h.adapter.cancelJoinAttemptForClose(SessionID("s"), generation: nil)
+            intake.open()
+        }
+        if outcome == .tick {
+            try #require(await h.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+            #expect(await fixture.settle().isSettled)
+            #expect(await h.adapter.hostWork.outstanding == 1)
+            #expect(await h.adapter.hostWork.busy == 0)
+            await h.keeper.stepTickOnce() // keeper-entry: allow observe the transition before the held answer returns
+        }
+        try #require(await gate.waitForArrivals(1))
+        #expect(await cores.inFlight.joinAnswerWork == 1)
+        #expect(await h.adapter.hostWork.busy == 1)
+        #expect(!call.isEnded)
+        gate.open()
+        if outcome == .thrown {
+            await #expect(throws: StartError.self) { _ = try await h.reply(of: call) }
+        } else if outcome == .cancelled {
+            _ = try? await h.reply(of: call)
+            #expect(call.isEnded)
+        } else {
+            let answer = try await h.reply(of: call)
+            #expect((answer != nil) == (outcome != .denial))
+        }
+        #expect(await fixture.settle().isSettled)
+        #expect(await h.adapter.hostWork.outstanding == 0)
+        try await h.land.finish()
+    }
+
+    @Test("Two direct starts of one session retain independent answers across a fixture pass")
+    func twoDirectStarts() async throws {
+        let definition = Land("two-starts", using: SettleFixtureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
+        let gate = TestGate()
+        defer { gate.open() }
+        let port = AdapterTestPort(adapter: h.adapter)
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) {
+            await port.parked(on: gate)
+        }.hook)
+        let first = h.begin(join: "p", session: "s")
+        try #require(await gate.waitForArrivals(1))
+        let held = await h.adapter.hostWork
+        #expect(held.outstanding == 1 && held.isAtRest)
+        var settle = FixtureSettle(cores)
+        settle.afterMarkers = {
+            gate.open()
+            do { let answer = try await h.reply(of: first); #expect(answer?.playerID == PlayerID("p")) } catch { Issue.record(error) }
+        }
+        // The busy interval fits between two observations. Even when both read idle,
+        // the pass that crossed the transfer must retry.
+        guard case .settled(let passes) = await settle.settle() else {
+            Issue.record("first answer never settled")
+            return
+        }
+        #expect(passes > 1)
+        #expect(first.isEnded)
+        #expect(await FixtureSettle(cores).settle().isSettled)
+        #expect(await h.adapter.hostWork.outstanding == 0)
+        try await h.land.finish()
+    }
+}
