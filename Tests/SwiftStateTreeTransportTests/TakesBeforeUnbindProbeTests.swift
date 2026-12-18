@@ -96,5 +96,26 @@ struct TakesBeforeUnbindProbeTests {
         #expect(takes == 0, "the supersede took the mailbox \(String(describing: takes)) time(s) before its unbind")
         await f.keeper.forceShutdown()
     }
+
+    @Test("the host's removal of a joining session's keeper entry (the retire, from the notice's flush)")
+    func hostRemoval() async throws {
+        let f = try await TakeProbeFixture()
+        guard await f.joining("s1", as: "p1") != nil else {
+            Issue.record("control: no flip timer was armed")
+            await f.keeper.forceShutdown()
+            return
+        }
+        guard let generation = await f.keeper.entryGenerationForRetireTests(PlayerID("p1")) else {
+            Issue.record("control: the joining session's player has no keeper entry")
+            await f.keeper.forceShutdown()
+            return
+        }
+        try await f.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        let takes = await f.takesBeforeUnbind("serverClosed")
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the removal didn't retire the session")
+        #expect(takes == 0, "the host removal took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        await f.keeper.forceShutdown()
+    }
 }
 #endif

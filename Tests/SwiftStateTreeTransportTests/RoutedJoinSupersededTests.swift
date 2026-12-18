@@ -1643,6 +1643,12 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         // obligation existed before the refusal and wasn't settled by anything else first.
         let abandonTook = await adapter.abandonTakesForTesting[session]
         #expect(abandonTook == true, "the abandon didn't take an owed answer: \(String(describing: abandonTook))")
+        // No mailbox take between the abandon's start and its unbind (#546 B3-1c PR 1, #1069 r1;
+        // its caller is the join answer's flush, in the segment).
+        let probe = await adapter.takeProbeForTesting.filter { $0.hasPrefix("abandon ") }
+        print("TAKE-PROBE abandon (flush): \(probe)")
+        let counts = ["start", "unbind"].map { point in probe.last { $0.hasPrefix("abandon \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") } }
+        #expect(counts[0] != nil && counts[0] == counts[1], "the abandon took the mailbox before its unbind: \(probe)")
         #expect(await adapter.owedRouterAnswer(of: session) == nil, "the owed answer outlived the refused attempt")
         #expect(events.filter { $0.hasPrefix("error:") } == ["error:\(ErrorCode.joinDenied.rawValue):landClosed"], "the keeper's refusal, mapped: \(events)")
         await h.transport.handleDisconnection(sessionID: session)
