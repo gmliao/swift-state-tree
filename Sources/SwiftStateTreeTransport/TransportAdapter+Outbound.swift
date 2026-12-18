@@ -53,7 +53,8 @@ extension TransportAdapter {
             }
             return
         }
-        let live = noSessionEnded ? frames : frames.filter { !isEnded($0.sessionID) }
+        // One read per batch (#1711 r1, #1698 §1.3's named point), the ended set read in place.
+        let live = sessionsRead { sessions in sessions.ended.isEmpty ? frames : frames.filter { !sessions.ended.contains($0.sessionID) } }
         guard !live.isEmpty else { return }
         writeElement(live, isSyncCycle: isSyncCycle)
     }
@@ -102,7 +103,7 @@ extension TransportAdapter {
         writersDropped(addressed)
     }
 
-    /// A writer drop's model part (spec §1, DI-3): one `checkedQuery(.writersDropped)`, whose
+    /// A writer drop's model part (plan #1698 §4): one `checkedQuery(.writersDropped)`, whose
     /// own branches pick the form from the core's state at the drop: in the adapter's segment
     /// (its `flush`) the answer steps there and its owes join that segment's hand-off; nested
     /// under another member's step (the keeper's sync phase) a nested entry, whose end hands
@@ -126,6 +127,12 @@ extension TransportAdapter {
 
     /// The refused-nested fallback's answered entry (row O6).
     private func writersDroppedLater(_ sessions: [SessionID]) {
+        defer {
+            writersDroppedLaterRuns += 1
+            let waiters = writersDroppedLaterWaiters
+            writersDroppedLaterWaiters = []
+            for waiter in waiters { waiter.resume() }
+        }
         guard case .closeEnds(let ends)? = modelQuery("writersDropped", .writersDropped(sessions)) else { return }
         finishWriterDropEnds(ends)
     }
@@ -166,19 +173,25 @@ extension TransportAdapter {
         // (#546 B3-3d §R6.2: a failed take sends and closes nothing), the attempt's close mark and
         // the ended mark are its step. Marking ended before the enqueue below is the same: no
         // take sits between them, and this enqueue isn't filtered by the ended set.
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "start")
+        #endif
         let owedBy: UInt64?? = attemptEnd.map { $0.membershipItemKey }
-        // The model part is `.finalClose`'s step, which owes the writer element (spec §1,
+        // The model part is `.finalClose`'s step, which owes the writer element (plan #1698 §4,
         // #546 B3-1c PR 1 commit 5): the frame with its close, or the close behind the queued
         // frames for a session that had ended (#911); its command enqueues it, and on a refused
         // enqueue closes detached.
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "step")
+        #endif
         guard case .finalFrame(let facts?)? = modelQuery("sendFinalFrameAndClose", .finalClose(sessionID, generation: generation, owedBy: owedBy, frame: data, FinalCloseSpec(kind: kind, close: close), endsInbound: endsInbound)) else { return 0 }
         #if DEBUG
-        noteTakeProbeForTesting("finalFrame", "start")
+        noteTakeProbeForTesting("finalFrame", "after")
         #endif
         if case let key?? = owedBy { dropRouterAnswerHost(key) }
         if let key = facts.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
         #if DEBUG
-        noteTakeProbeForTesting("finalFrame", "step")
+        noteTakeProbeForTesting("finalFrame", "end")
         #endif
         return facts.inboundDropped
     }

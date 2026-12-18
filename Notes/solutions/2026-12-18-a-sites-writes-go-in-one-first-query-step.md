@@ -37,6 +37,14 @@ handler is user code too. When a log line ran in the middle of a site, the handl
 public `retireSessionInStep`, which found the old binding still in place and queued a close ahead
 of the denial (#1705).
 
+## Root cause
+
+Each top-level query (an entry outside any segment and not nested) takes the mailbox before its
+step, and each log line can run user code. A site that writes its state across several queries,
+or logs between writes, exposes the half-written state at each of those points. Nested and
+in-segment queries take nothing, so the same site can be safe from one caller and unsafe from
+another.
+
 ## Fix
 
 Plan #1698 §2.4, for every host or act site:
@@ -53,9 +61,15 @@ Its caller decides whether a query takes at all: a nested entry (inside the keep
 in-segment query (the adapter's flush) take nothing, so a probe row needs a caller that runs
 outside both.
 
-## Rule
+## Prevention
 
 Look at the stretch between a site's first write and its last one. A mailbox-taking query or a
 user-visible log line there is the bug. Fold the writes into one step. When a site needs a second
 query, make it keyed and idempotent (a start key, a ticket) so mail between the two can only find
 its work already done.
+
+A claim that a site has this shape needs the site's whole list of entries, not only the first:
+an entry after the step (a separate actions end after a session's end) and a loop whose pick
+precedes per-item queries (a retirement that picks its sessions, then ends each in its own query)
+break it as surely as a take before the step. Such a loop re-checks its pick in each item's step
+(#1711 r1).

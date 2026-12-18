@@ -18,7 +18,7 @@ package struct AdapterMachine: FlowHost {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
         /// A final frame and its close, one writer element (`frame` nil: the close behind the
-        /// queued frames); refused, the detached close (#546 B3-1c PR 1 commit 5, spec §1).
+        /// queued frames); refused, the detached close (#546 B3-1c PR 1 commit 5, plan #1698 §4).
         case finalClose(SessionID, generation: UInt64?, frame: Data?, FinalCloseSpec)
         /// A session the writer dropped frames of: closed by ID, detached.
         case droppedWriterClose(SessionID)
@@ -232,7 +232,7 @@ package struct AdapterMachine: FlowHost {
         case sessions(SessionsWrite, endingFlipTimer: UInt64?)
         /// A session's end, one step (#546 B3-1c PR 1 commit 4c): `AdapterSessions.endSession`,
         /// the join waiter's flip timer `flipArm` (while live), its inbound queue and its lag.
-        case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?)
+        case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?, entry: EntryGuard?, clearsInboundClosed: Bool)
         /// Closes' ends (#546 B3-1c PR 1 commit 4d): `nil`, every connected or joined session,
         /// the set read in the step (the land failure's close); else the sessions named. Each
         /// session's `AdapterSessions.closeEnd` and its inbound queue's end. `.closeEnds`.
@@ -241,10 +241,14 @@ package struct AdapterMachine: FlowHost {
         /// membership epoch, every lag record and inbound queue, and the failed marks of the
         /// joins in `failing`. `.count` of the inbound frames dropped.
         case teardownEnds(failing: [SessionID])
+        /// A terminal lag close (4010, 4011) and the session's close end, one step (#1711 r1):
+        /// the lag record's close, then `AdapterSessions.closeEnd` and the inbound queue's end.
+        /// `.closeEnds`, empty when the lag close didn't apply (untracked, or closing already).
+        case lagCloseEnd(SessionID, code: UInt16, at: TurnInstant?)
         /// An inbound overflow's close (#546 B3-1c PR 1 commit 4d): the session's inbound closed
         /// and its queue ended, one step. `.count` of the frames dropped.
         case closeInboundQueue(SessionID)
-        /// A final frame's model part (spec §1, `finalClose`): the older-connection checks, the
+        /// A final frame's model part (plan #1698 §4, `finalClose`): the older-connection checks, the
         /// owed answer's take, the attempt's close mark and the ended mark, then the writer
         /// element owed. `.finalFrame`.
         /// `endsInbound`: the session's inbound closes and its queue ends in the same step (an
@@ -253,7 +257,7 @@ package struct AdapterMachine: FlowHost {
         /// drops the queue's count: unreachable for the one caller, which passes no generation
         /// and no owed key. A caller that passes either returns the count in the nil case too.
         case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec, endsInbound: Bool)
-        /// A writer drop's model part (spec §1, `writersDropped`): each session's owed answer
+        /// A writer drop's model part (plan #1698 §4, `writersDropped`): each session's owed answer
         /// ended, its attempt's close mark and its ended mark, and its close owed. `.closeEnds`.
         case writersDropped([SessionID])
     }
@@ -631,7 +635,7 @@ package struct AdapterMachine: FlowHost {
             // Another owner ended it first (a removal stepped at this query's take, row D-mail):
             // nothing to end, no second denial or close.
             guard sessions.players[session] != nil,
-                  var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false) else { return .sessionEnded(nil) }
+                  var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false, clearsInboundClosed: false) else { return .sessionEnded(nil) }
             let denial = owedKey != nil && facts.owedKey == owedKey ? prebuiltDenial : nil
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             facts.inboundDropped = endInboundQueue(session)
@@ -672,6 +676,11 @@ package struct AdapterMachine: FlowHost {
                 turn.owe(.droppedWriterClose(s))
                 return facts
             })
+        case let .lagCloseEnd(s, code, at):
+            guard case .applied(true) = answerLag(.lagClose(s, code: code, at: at), &turn) else { return .closeEnds([]) }
+            var facts = sessions.closeEnd(s)
+            facts.inboundDropped = endInboundQueue(s)
+            return .closeEnds([facts])
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
@@ -686,11 +695,15 @@ package struct AdapterMachine: FlowHost {
             drainLanes(&turn)
             releaseSettledWaits(&turn)
             return .count(dropped)
-        case let .endSession(s, generation, marks, arm):
-            guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks) else { return .sessionEnded(nil) }
+        case let .endSession(s, generation, marks, arm, entry, clearsInboundClosed):
+            guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks,
+                                                  entry: entry, clearsInboundClosed: clearsInboundClosed) else { return .sessionEnded(nil) }
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             facts.inboundDropped = endInboundQueue(s)
             lag.removeValue(forKey: s)
+            // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
+            // no second entry after the step.
+            _ = endActions(s, &turn)
             return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
