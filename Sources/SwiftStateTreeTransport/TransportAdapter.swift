@@ -23,7 +23,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// it returned (#546 B3-3d 1c, r29f): the join admitted (or refused), its outcome not yet
     /// published to the attempt.
     case keeperJoinOutcomeBeforeReturn
-    /// The owed command with its answer in hand, before its credited post (#546 B3-3d 1c-2c,
+    /// The owed command with its answer in hand, before its answered query (#546 B3-3d 1c-2c,
     /// §R16.4.7). The answer's decision runs after the post.
     case joinAnswerStep
     /// A join answer's owed leave by generation (#546 B3-3d 1c-2c), before its keeper call: the
@@ -99,9 +99,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A join's start, after the transport's answer to its map and before the act that starts
     /// the keeper's join.
     case joinMapAnswered
-    /// A join end's chain, after a bind act that bound and before the
-    /// transport's `commitMapping` (#546 B3-4 r1t): a `stop` here removes the connection after
-    /// the bind's ledger read, so the commit finds its hold gone.
+    /// The FIFO consumer has reached the bound marker but has not registered the session.
     case registrationBound
 }
 
@@ -1499,6 +1497,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         self.outboundWriter = OutboundWriter(
             transport: transport,
             maxBytes: envConfig.outboundWriterMaxBytes,
+            mappingHolds: flowBehavior.holds,
             logger: self.logger,
             onSent: onSent
         )
@@ -3102,7 +3101,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///   OnJoin runs. The join does not complete. This call throws `LandInputRejection.landClosed`
     ///   on a tickless land or `JoinError.landShuttingDown` on a ticking land.
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
+    /// the writer's registration marker, which can run before or after this call returns.
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
@@ -3159,7 +3158,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
+    /// the writer's registration marker, which can run before or after this call returns.
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3395,13 +3394,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         joinAnswerLedgerEnded = ledgerEnded
         defer { joinAnswerLedgerEnded = nil }
         // §R6.3's cell, from the state before any write: it decides the obligations (the leave,
-        // the hold's commit or undo, the last-session clear) and, with §3's one answer function,
+        // the bound mapping, the last-session clear) and, with §3's one answer function,
         // the caller's answer (#546 B3-3d 1c-2e).
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = JoinEndPlan(sessionID: sessionID, playerID: record.requestedPlayer)
-        // The start's mapping (#546 B3-3d 1c-2a), taken before the keeper's join: the owed calls
-        // commit it in cell 5 and undo it in every other.
-        plan.mappingOwner = nil
         var followUp: JoinEndFollowUp?
         let answerResult: Result<JoinResult?, any Error>
         switch Self.keeperResult(answer.ended, thrown: thrown) {
@@ -3434,8 +3430,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller, answerResult))
         } else {
-            caller.resume(with: answerResult)
-            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
+            let queued = runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
+            caller.resume(with: queued == .droppedAfterFinish ? .failure(JoinFlipError.landClosed) : answerResult)
         }
     }
 
@@ -3491,7 +3487,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ cell: JoinAnswerCell, _ record: JoinAttemptRecord, _ plan: inout JoinEndPlan, ledgerEnded: Bool
     ) -> (Result<JoinResult?, any Error>, JoinEndFollowUp?) {
         let sessionID = plan.sessionID
-        let mapped = plan.mappingOwner != nil
         guard let entryGeneration = plan.entryGeneration else { preconditionFailure("an inserted join names its entry") }
         let flippedAnswer = record.flippedSlot.map { flippedJoinAnswer(sessionID: sessionID, playerID: plan.playerID, slot: $0) }
         switch cell {
@@ -3517,19 +3512,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return (.failure(JoinFlipError.notAttached), nil)
         case .waiterFailed:
             // 4a (C-M3): the waiter already failed (a flip timeout or an overflow beside the
-            // held answer): nothing is bound, the start's hold is undone, the entry is left, and
+            // held answer): nothing is bound, no registration is queued, the entry is left, and
             // the caller is answered the waiter's failure: the join never completed, and nothing
             // waits on its flip after this.
             sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
             undoBindInStep(record, sessionID: sessionID)
             plan.leaveGeneration = entryGeneration
-            return (takeEndedAdmissionFailure(sessionID).map { .failure($0) } ?? staleJoinAnswer(), JoinEndFollowUp(undoMapping: mapped))
+            return (takeEndedAdmissionFailure(sessionID).map { .failure($0) } ?? staleJoinAnswer(), JoinEndFollowUp())
         case .retired, .failedAfterAdmission:
             // 2: its ender ended the binding (a disconnect, a takeover's kick, a teardown, a
             // supersede). 4b is a cell production doesn't reach (C-F1): it ends as 2 does.
             assert(cell == .retired, "cell 4b: a keeper join failed after its insert (C-F1)")
             // Still a member under the entry, flipped or joining: the admission's ticket ended
-            // under it (a teardown), and the entry is left after the hold's undo, as the bind
+            // under it (a teardown), and the entry is left as the bind
             // found it. Otherwise the binding went first, and the entry is left first.
             var ticketEndedUnderTheMember = false
             if case .admitted(let generation) = record.state, members.admittedTicket(for: sessionID) == SenderTicket.entry(generation) {
@@ -3539,7 +3534,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             undoBindInStep(record, sessionID: sessionID)
             let answer = flippedAnswer ?? takeEndedAdmissionFailure(sessionID).map { .failure($0) } ?? staleJoinAnswer()
             if ticketEndedUnderTheMember {
-                return (answer, JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration))
+                return (answer, JoinEndFollowUp(leaveGeneration: entryGeneration))
             }
             plan.leaveGeneration = entryGeneration
             return (answer, nil)
@@ -3569,7 +3564,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 answer = flippedAnswer ?? takeEndedAdmissionFailure(sessionID).map { .failure($0) } ?? .success(nil)
             }
             joinEndUndoClosed(plan)
-            return (answer, JoinEndFollowUp(undoMapping: mapped, undoClosed: true))
+            return (answer, JoinEndFollowUp(undoClosed: true))
         case .bound:
             return bindJoin(record, plan: &plan)
         }
@@ -3579,7 +3574,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// (T), so the resolve below can't fail.
     private func bindJoin(_ record: JoinAttemptRecord, plan: inout JoinEndPlan) -> (Result<JoinResult?, any Error>, JoinEndFollowUp?) {
         let sessionID = plan.sessionID, playerID = plan.playerID
-        let mapped = plan.mappingOwner != nil
         guard let entryGeneration = plan.entryGeneration else { preconditionFailure("a bound join names its entry") }
         let flipped = record.flippedSlot != nil
         let joining = joiningSession(of: sessionID)
@@ -3590,7 +3584,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             assertionFailure("cell 5 read a current ticket in this segment")
             sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
             undoBindInStep(record, sessionID: sessionID)
-            return (staleJoinAnswer(), JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration))
+            return (staleJoinAnswer(), JoinEndFollowUp(leaveGeneration: entryGeneration))
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         // Ready once registered (and its OnJoin consumed): a land without periodic sync runs
@@ -3602,6 +3596,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // #1328 (§R16.2.4): a join its commit step's sync pass flipped (a tick land's commit
         // tick, a tickless land's OnJoin turn) asks for no sync turn. One still joining (a
         // held flip) asks for the turn that flips it.
+        plan.mappingRequested = record.mappingRequested
         return (.success(result), JoinEndFollowUp(requestSync: stillJoining))
     }
 
@@ -3644,13 +3639,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     // MARK: - The join answer's decision ends here
 
     /// The calls a join answer's decision owes, in the chain's order, after its segment: the
-    /// leave by generation, the hold's commit or undo, the bind's leave, the closed admission's
+    /// leave by generation, the bound mapping, the bind's leave, the closed admission's
     /// leave and its last-session clear, the join's sync. None decides anything.
+    @discardableResult
     private func runJoinAnswerOwed(
         _ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?, clearAfterLeave: Bool,
         answerAfterLeave: (JoinAnswerSlot, Result<JoinResult?, any Error>)?
-    ) {
-        let keeper = keeper, transport = transport, holds = holds
+    ) -> OutboundEnqueueResult? {
+        // Option B (#546). Only a bound decision queues a marker. FIFO places it after
+        // any join frames the keeper committed before publishing the outcome.
+        let mapping = plan.mappingRequested.map { generation in
+            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
+        }
+        let keeper = keeper, holds = holds
         joinAnswerOwedInFlight += 1
         let followUpWork = beginHostWork(category: .joinFollowUp)
         Task {
@@ -3659,14 +3660,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
             if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
             if let followUp {
-                if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
-                    if followUp.undoMapping {
-                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
-                    } else {
-                        await holds.at(.registrationBound)
-                        _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
-                    }
-                }
                 if let generation = followUp.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
                 if followUp.undoClosed {
                     if let generation = plan.entryGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
@@ -3678,12 +3671,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     await JoinWorkContext.$current.withValue(followUpWork) { await holds.at(.joinSyncRequested) }
                     await keeper.requestJoinSyncTurn()
                 }
-            } else if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
-                // The start's hold on an answer that binds nothing (r18).
-                await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
             }
-            await self.joinAnswerOwedEnded()
+            self.joinAnswerOwedEnded()
         }
+        return mapping
     }
 
     /// The flush of `.clearPlayerAfterJoinLeave`: the closed admission's last-session clear.

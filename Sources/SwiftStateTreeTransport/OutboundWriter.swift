@@ -197,6 +197,7 @@ final class OutboundWriter: @unchecked Sendable {
     init(
         transport: any Transport,
         maxBytes: Int,
+        mappingHolds: AdapterHoldBox? = nil,
         logger: Logger,
         onSent: (@Sendable (Duration, Int) -> Void)? = nil
     ) {
@@ -213,6 +214,7 @@ final class OutboundWriter: @unchecked Sendable {
                 case let .barrierForHarness(hold):
                     await hold()
                 case let .mapping(session, player, generation):
+                    await mappingHolds?.at(.registrationBound)
                     if let socket = transport as? WebSocketTransport {
                         _ = await socket.registerSession(session, for: player, connectionGeneration: generation)
                     } else if let sink = transport as? any AdapterHarnessMappingSink {

@@ -281,8 +281,12 @@ Probes: none — rev 0.3 records the maintainer's decision.
 
 ## Rev 0.4 (direct joins)
 
-Q1 withdrawn under Q2 (ii). A direct start reads the model's ended set. It needs no
-connection ledger read and adds no public API. With an accepted generation, the ledger
+Q1 withdrawn under Q2 (ii). A direct start reads the model's ended set. It adds no public API.
+For a direct join the ledger worker takes main's mapSession generation answer without
+the hold, a synchronous package WebSocketTransport read under its existing lock.
+Other transports give nil as main's cast did. This snapshot never refuses the start.
+Admission, the bind decision and the bound FIFO marker use the snapshot to fence a replacement.
+With an accepted generation, the ledger
 prepare reads `isLiveConnection` and only a known mismatch refuses. J1 keeps the current
 behavior when a direct session has no ledger entry and has not ended. Its mutant refuses
 that join. J2 checks an ended direct session and an explicitly stale generation.

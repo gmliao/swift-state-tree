@@ -59,8 +59,6 @@ package struct AdapterAccess {
 /// What a join end's bind leaves its worker to do after the act (#546 B3-2a): the calls its
 /// answer needs, made after the commit's act, outside the adapter.
 package struct JoinEndFollowUp: Sendable, Equatable {
-    /// Undo the mapping this chain inserted: the bind refused, or didn't run.
-    package var undoMapping = false
     /// Leave the keeper's entry of this generation: the admission ended (Review 6291879680 S).
     package var leaveGeneration: Epoch? = nil
     /// Undo the closed admission (`joinEndUndoClosed`, the entry's leave, `clearPlayerAfterJoinLeave`, the leave's completion input).
@@ -68,8 +66,7 @@ package struct JoinEndFollowUp: Sendable, Equatable {
     /// Request the in-turn join's sync (`requestJoinSyncTurn`).
     package var requestSync = false
 
-    package init(undoMapping: Bool = false, leaveGeneration: Epoch? = nil, undoClosed: Bool = false, requestSync: Bool = false) {
-        self.undoMapping = undoMapping
+    package init(leaveGeneration: Epoch? = nil, undoClosed: Bool = false, requestSync: Bool = false) {
         self.leaveGeneration = leaveGeneration
         self.undoClosed = undoClosed
         self.requestSync = requestSync
@@ -122,6 +119,7 @@ struct StartReads: FlowValue {
     let item: MembershipItem
     let connectionLive: Bool?
     let attemptEnded: Bool
+    var mappingGeneration: UInt64? = nil
 }
 
 /// The adapter machine's behavior: its flows and what their workers read.
@@ -297,7 +295,11 @@ extension AdapterFlowBehavior {
                 let end = item.key.flatMap { key in
                     worker.behavior.joinStartHosts.withLock { $0[key]?.attemptEnd }
                 }
-                return StartReads(item: item, connectionLive: connectionLive, attemptEnded: end?.isEnded == true)
+                // Preserve the old mapSession generation answer for admission and bind.
+                // An absent socket does not refuse a direct start.
+                let generation = item.generation ?? (transport as? WebSocketTransport)?.joinGenerationSnapshot(item.session)
+                return StartReads(item: item, connectionLive: connectionLive, attemptEnded: end?.isEnded == true,
+                                  mappingGeneration: generation)
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, reads in
                 model.sessions.validateStart(reads)

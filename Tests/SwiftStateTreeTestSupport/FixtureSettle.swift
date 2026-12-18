@@ -108,6 +108,30 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
         await run(includeKeeper: false, bound: bound)
     }
 
+    /// For a test deliberately holding a FIFO marker. Nothing here drains the writer.
+    package func settleCores(within bound: Duration = testHangBound) async -> FixtureSettleOutcome {
+        for pass in 1...maxPasses {
+            let generation = await cores.keeper.domain.deferredWork.generation
+            let progress = await cores.adapterPort?.joinWork.progress
+            guard await within(bound, { await cores.keeper.domain.waitForDelivery() }) else {
+                return .hung(notIdle: ["deferred batches"])
+            }
+            if let stop = await settleKeeper(bound) { return stop }
+            if let stop = await settleAdapter(bound) { return stop }
+            if let port = cores.adapterPort {
+                guard await within(bound, { await port.waitForJoinAnswerWorkAtRest() }) else {
+                    return .hung(notIdle: ["join answer's work"])
+                }
+            }
+            if let stop = await settleKeeper(bound) { return stop }
+            if let stop = await settleAdapter(bound) { return stop }
+            guard await cores.keeper.domain.deferredWork.generation == generation else { continue }
+            guard await cores.adapterPort?.joinWork.progress == progress else { continue }
+            return .settled(passes: pass)
+        }
+        return .hung(notIdle: ["cores"])
+    }
+
     private func run(includeKeeper: Bool, bound: Duration) async -> FixtureSettleOutcome {
         let domain = cores.keeper.domain
         for pass in 1...maxPasses {

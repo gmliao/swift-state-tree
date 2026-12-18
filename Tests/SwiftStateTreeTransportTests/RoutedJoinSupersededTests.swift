@@ -1832,8 +1832,7 @@ extension RoutedJoinSupersededAtFlipTests {
         let fixture = FixtureSettle(FixtureCores(keeper: h.container.keeper, adapter: adapter, webSocket: h.transport))
         let settled = await fixture.settle()
         try #require(settled.isSettled, "the fixture never settled: \(settled)")
-        #expect(await h.transport.mappingHoldsTaken == 1)
-        #expect(await h.transport.mappingHoldsSettled + h.transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
+        #expect(await h.transport.mappingAttempts == 0)
     }
 }
 

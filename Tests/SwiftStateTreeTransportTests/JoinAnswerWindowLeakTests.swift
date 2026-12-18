@@ -74,13 +74,22 @@ struct JoinAnswerWindowLeakTests {
         _ = await withinHangBound { _ = await j2.result }
         let bound = TestGate()
         defer { bound.open() }
-        // Parked: the owed commit stopped here is at rest for the fixture's settle.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }.hook)
+        // The writer is deliberately blocked from here until the disconnect has run.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        func stepWithHeldWriter() async throws {
+            try await requireSettledCores()
+            await keeper.stepTickOnce() // keeper-entry: allow a manual tick with the mapping marker held
+            try await requireSettledCores()
+        }
+        func requireSettledCores() async throws {
+            let result = await fixture.settleCores()
+            try #require(result.isSettled, "\(result)")
+        }
         let j1 = try await join("p1", s1, "c2")
-        for _ in 0 ..< 8 where bound.arrivalCount == 0 { await settleAndStep() }
+        for _ in 0 ..< 8 where bound.arrivalCount == 0 { try await stepWithHeldWriter() }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "p1's owed commit was never reached")
         await transport.handleDisconnection(sessionID: s1)
-        for _ in 0 ..< 4 { await settleAndStep() }
+        for _ in 0 ..< 4 { try await stepWithHeldWriter() }
         bound.open()
         _ = await withinHangBound { _ = await j1.result }
         for _ in 0 ..< 6 { await settleAndStep() }
@@ -88,7 +97,7 @@ struct JoinAnswerWindowLeakTests {
         for _ in 0 ..< 3 { await settleAndStep() }
         let state = await keeper.currentState()
         let players = await keeper.playerCount()
-        #expect(await transport.mappingRecordForTesting(s1, for: p1) == nil, "the late commit left a mapping for the removed connection")
+        #expect(await transport.playerSessionsForTesting(p1).contains(s1) == false)
         #expect(players == 1, "p1 stayed in the keeper after its disconnect")
         #expect(state.joins == 2 && state.leaves == 1)
         #expect(await !adapter.isJoined(sessionID: s1))

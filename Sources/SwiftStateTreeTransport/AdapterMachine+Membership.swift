@@ -80,9 +80,8 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var leaveGeneration: Epoch? = nil
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
-    /// The owner token of the transport's hold on this end's mapping (#1274, #546 B3-4 D2):
-    /// committed after a bind that bound, undone otherwise.
-    package var mappingOwner: UInt64? = nil
+    /// Only the successful bind requests a mapping. A direct join can have no generation.
+    package var mappingRequested: UInt64?? = nil
 
     package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID
@@ -302,8 +301,7 @@ extension AdapterMachine {
 }
 
 
-/// A join attempt's identity: its session and attempt number (plan §R5.4, §R16.4.1). Nil
-/// attempt: a direct join, which has no attempt number.
+/// The start key distinguishes even consecutive direct joins with no attempt number.
 @PlainData
 package struct JoinAttemptIdentity: Hashable, Sendable {
     package let sessionID: SessionID
@@ -406,7 +404,7 @@ package struct JoinEndUnexpectedError: Error, Sendable, CustomStringConvertible 
 }
 
 /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1, D2e): what its owed command learned,
-/// posted on the credit its intake reserved, by the command's one exit.
+/// delivered by the command's answered query.
 @PlainData
 package struct JoinAnswer: Equatable, Sendable {
     package let identity: JoinAttemptIdentity

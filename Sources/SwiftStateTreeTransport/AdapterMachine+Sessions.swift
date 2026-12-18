@@ -336,7 +336,7 @@ extension AdapterSessions {
         var attempt = JoinAttemptProjection(
             attempt: start.joinAttempt, connectionGeneration: item.generation, requestedPlayer: player, startKey: key
         )
-        attempt.mappingRequested = .some(item.generation)
+        attempt.mappingRequested = .some(reads.mappingGeneration)
         joinAttempts[session] = attempt
         if let number = start.joinAttempt { memberJoinAttempts[session] = number }
         return StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)
