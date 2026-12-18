@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 import Logging
 import Synchronization
@@ -66,7 +65,9 @@ private struct TimeoutFixture {
             logger: Logger(label: "timeout") { _ in TimeoutLog(lines: lines) },
             adapterOptions: AdapterTestOptions(clock: clock)
         ) { adapter in
+            #if DEBUG
             await adapter.recordTimeouts()
+            #endif
             await adapter.setJoinFlipLimitsForTesting(timeout: .seconds(3600), budget: nil)
         }
     }
@@ -91,6 +92,7 @@ private struct TimeoutFixture {
 
 @Suite("Flip timeout commit and handoff", .timeLimit(.minutes(2)))
 struct FlipTimeoutCommitTests {
+    #if DEBUG
     @Test("Both timeout log callbacks run after the owed handoff")
     func timeoutLogHandoff() async throws {
         let f = try await TimeoutFixture()
@@ -114,6 +116,7 @@ struct FlipTimeoutCommitTests {
         #expect(!events.contains("inside timeout"))
         await f.harness.keeper.forceShutdown()
     }
+    #endif
 
     @Test("T1 A current timer fails the waiter once and discards both buffers")
     func currentTimer() async throws {
@@ -128,18 +131,22 @@ struct FlipTimeoutCommitTests {
         try #require(await f.clock.waitForSleep(until: due))
         f.clock.advance(to: due)
         await #expect(throws: JoinFlipError.timeout) { try await adapter.awaitJoined(sessionID: session) }
-        #expect(await adapter.isJoinFailedForTesting(session))
+        #expect(await adapter.joiningSession(of: session)?.inTurn.failed == true)
         #expect(await adapter.joiningSession(of: session)?.heldEvents.isEmpty == true)
         #expect(await adapter.joiningSession(of: session)?.deferredInbound.isEmpty == true)
         #expect(await adapter.eventsDroppedForJoiningSessions == 1)
         #expect(await adapter.inboundDroppedForJoiningSessions == 1)
+        #expect(await adapter.joiningSession(of: session)?.ticket == ticket)
+        #if DEBUG
         #expect(await adapter.flipTimeoutDeliveriesForTesting?[ticket] == 1)
+        #endif
         #expect(await adapter.inTurnJoinFailures[.timeout] == 1)
         try #require(await f.lines.log.waitFor("timeout"))
         #expect(f.lines.log.events.filter { $0 == "timeout" }.count == 1)
         await f.harness.keeper.forceShutdown()
     }
 
+    #if DEBUG
     @Test("T2 A reused session refuses the old ticket before command delivery")
     func staleTicket() async throws {
         let f = try await TimeoutFixture()
@@ -263,8 +270,10 @@ struct FlipTimeoutCommitTests {
         await #expect(throws: JoinFlipError.timeout) { try await f.adapter.awaitJoined(sessionID: f.session) }
         await f.harness.keeper.forceShutdown()
     }
+    #endif
 }
 
+#if DEBUG
 private extension TransportAdapter {
     func recordTimeouts() {
         flipTimeoutDeliveriesForTesting = [:]
