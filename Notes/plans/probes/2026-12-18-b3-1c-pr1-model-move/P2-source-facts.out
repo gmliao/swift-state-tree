@@ -1,0 +1,80 @@
+# commit 8c93fcbc3d190dcf435e96ee38c1741d4ed06256 · git version 2.42.0
+== main 7f465b162
+== (a) the ID types: none is Comparable
+7f465b162:Sources/SwiftStateTree/Land/Types.swift:11:public struct ClientID: Hashable, Codable, Sendable, CustomStringConvertible {
+7f465b162:Sources/SwiftStateTree/Land/Types.swift:47:public struct SessionID: Hashable, Codable, Sendable, CustomStringConvertible {
+7f465b162:Sources/SwiftStateTree/Sync/PlayerID.swift:13:public struct PlayerID: Hashable, Codable, Sendable, CustomStringConvertible {
+(no Comparable conformance)
+== (b) SortedMap: @PlainData, Key: Comparable; production users outside its file; a SortedSet type
+7f465b162:Sources/SwiftStateTurns/SortedMap.swift-19-@PlainData
+7f465b162:Sources/SwiftStateTurns/SortedMap.swift:20:public struct SortedMap<Key: Comparable, Value> {
+(no SortedMap user outside its file)
+(no SortedSet type)
+== (c) today's orders by rawValue on the adapter's paths
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift:181:        for (sessionID, session) in lag.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !ended.contains(sessionID) {
+7f465b162:Sources/SwiftStateTreeTransport/LandRouter.swift:2002:        sessionToBound.filter { $0.value.landID == landID }.keys.sorted { $0.rawValue < $1.rawValue }
+7f465b162:Sources/SwiftStateTreeTransport/MembershipCoordinator.swift:265:        sessionToClient.filter { $0.value == clientID }.keys.sorted { $0.rawValue < $1.rawValue }.first
+7f465b162:Sources/SwiftStateTreeTransport/MembershipCoordinator.swift:272:        sessionToPlayer.filter { $0.value == playerID }.keys.sorted { $0.rawValue < $1.rawValue }
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:1915:        for sessionID in joinWaiters.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:5261:            .sorted { $0.rawValue < $1.rawValue }
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:5543:            let viewDrops = seed.drops.sorted { $0.rawValue < $1.rawValue }
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:5898:        for (sessionID, frames) in held.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !holdEvents(frames, for: sessionID) {
+7f465b162:Sources/SwiftStateTreeTransport/WebSocketTransport.swift:400:        let queues = sessionQueues.sorted { $0.key.rawValue < $1.key.rawValue }
+== (d) the coordinator's eight maps and its change counter
+39:     nonisolated(unsafe) private var sessionToPlayer: [SessionID: PlayerID] = [:]
+40:     nonisolated(unsafe) private var sessionToClient: [SessionID: ClientID] = [:]
+41:     nonisolated(unsafe) private var sessionToAuthInfo: [SessionID: AuthenticatedInfo] = [:]
+42:     
+43:     /// The keeper membership each bound session was admitted under (#1055): written by every
+44:     /// `registerPlayer`, removed with the binding (`unregisterSession`, `removeJoinedPlayer`,
+45:     /// `invalidateMembership`). A bound session always has one.
+46:     nonisolated(unsafe) private var admittedTickets: [SessionID: SenderTicket] = [:]
+47: 
+48:     // Membership versioning (for stale operation prevention)
+49:     nonisolated(unsafe) private var membershipVersionByPlayer: [PlayerID: UInt64] = [:]
+50:     nonisolated(unsafe) private var membershipVersionBySession: [SessionID: UInt64] = [:]
+51: 
+52:     /// Incremented on every join, leave or session removal (any membership change).
+53:     nonisolated(unsafe) private(set) var membershipEpoch: UInt64 = 0
+54:     
+55:     // PlayerSlot allocation
+56:     nonisolated(unsafe) private var slotToPlayer: [Int32: PlayerID] = [:]
+57:     nonisolated(unsafe) private var playerToSlot: [PlayerID: Int32] = [:]
+== (e) plain-data status of the types the move reads
+7f465b162:Sources/SwiftStateTree/Runtime/SenderTicket.swift-9-/// the new membership.
+7f465b162:Sources/SwiftStateTree/Runtime/SenderTicket.swift:10:package enum SenderTicket: Sendable, Hashable, CustomStringConvertible {
+--
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift-307-@PlainData
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:308:package struct JoinAttemptIdentity: Hashable, Sendable {
+--
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift-363-/// when stale entries (from `remove` and re-insert of a reused `SessionID`) pile up.
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:364:struct EndedSessionSet {
+--
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift-621-    /// A session admitted by a join (#69) whose initial sync hasn't started yet.
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:622:    struct JoiningSession: Sendable {
+--
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift-700-    /// first committed full sync phase after it is ready (`isReadyToFlip`).
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:701:    struct InTurnJoin: Sendable {
+--
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift-834-    /// session's disconnect, the closes outside the queue and the router's budget.
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:835:    struct JoinAttemptRecord {
+--
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift-3072-    /// the request, and what the start's act made.
+7f465b162:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3073:    struct PendingJoinStart {
+--
+7f465b162:Sources/SwiftStateTurns/Generations.swift-119-@PlainData
+7f465b162:Sources/SwiftStateTurns/Generations.swift:120:package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
+== (f) an interim act runs between steps: flowActIsolated reads the core and calls the body; no entry
+3954:     package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, stale: FlowStaleNote?, _ body: @Sendable (borrowing Access) -> T) -> T? {
+3955:         var value: T?
+3956:         if flowAct(seam, stale: stale, { value = withAccess(body) }) { return value }
+3957:         if core.read({ $0.mutant(.refusedActRunsBody) }) { return withAccess(body) }
+3958:         return nil
+3959:     }
+== (g) the model's existing per-session tables (AdapterMachine), for the layout
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:309:    package var lag: [SessionID: SyncLagSession] = [:]
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:321:    package var sessionLanes: [SessionID: MembershipLane] = [:]
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:335:    package var freedSessionLanes: [SessionID] = []
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:346:    package var inboundQueues: [SessionID: InboundQueue] = [:]
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:351:    package var inboundDrainsOut: [UInt64: SessionID] = [:]
+7f465b162:Sources/SwiftStateTreeTransport/AdapterMachine.swift:357:    package var actionsBySession: [SessionID: Set<UInt64>] = [:]
