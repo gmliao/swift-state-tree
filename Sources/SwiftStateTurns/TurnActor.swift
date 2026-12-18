@@ -293,13 +293,15 @@ extension TurnActor {
     /// and a batch or an `afterDelivery` body there enters this core again. A step that owes is
     /// never clean (`Turn.owe` marks the segment dirty), so its queue runs inside the segment,
     /// where such an entry queues instead. The outer entry has nothing owed then; its hand-off,
-    /// `[]`, runs here, before the inner entry opens, and its own end finds no entry open.
+    /// `[]`, runs here, before the inner entry opens; the inner entry's end re-opens it, so its
+    /// later steps (a completion entry's segment after its clean step) hand off at its own end.
     @inlinable func noteEntryBegan() {
         let core = self.core
         precondition(core.owed.isEmpty, "TurnActor: an entry began with \(core.owed.count) owed command(s) not handed off (#546 B3-1c 0a C2)")
         if core.entryOpen {
             core.entryOpen = false
             handOffOwed()
+            core.preemptedEntries += 1
         }
         core.entryOpen = true
     }
@@ -314,6 +316,12 @@ extension TurnActor {
         guard core.entryOpen else { return }
         core.entryOpen = false
         handOffOwed(refusing: refusing)
+        // An inner entry that preempted an open one re-opens it: the outer entry's later steps
+        // (a completion entry's segment after its clean step) still hand off at its end.
+        if core.preemptedEntries > 0 {
+            core.preemptedEntries -= 1
+            core.entryOpen = true
+        }
     }
 
     /// Swaps the owed list out and runs it: `runOwed` with the domain's (or the core's)

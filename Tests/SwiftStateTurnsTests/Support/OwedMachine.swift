@@ -56,7 +56,9 @@ struct OwedMachine {
         _ = turn.isLive(Self.outKey) ? false : turn.start(Self.outKey)
         switch input {
         case .script(let ops): run(ops, &turn)
-        case .done(let label): turn.owe("done \(label)")
+        case .done(let label):
+            // A clean completion step that calls the step hook (#1694 round 2): it owes nothing.
+            if label == "clean" { StepHooks.duringStep?() } else { turn.owe("done \(label)") }
         case .timerFired(let label): turn.owe("timer \(label)")
         }
     }

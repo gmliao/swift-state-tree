@@ -26,7 +26,11 @@ actor OwedMember: TurnActor, DomainMember {
         self.mailbox = core.mailbox
     }
 
-    @concurrent nonisolated func perform(_ effect: OwedMachine.Effect) async -> OwedMachine.Input? { nil }
+    @concurrent nonisolated func perform(_ effect: OwedMachine.Effect) async -> OwedMachine.Input? {
+        switch effect {
+        case .work(let label): return .done(label)
+        }
+    }
 
     func flush(_ outputs: consuming [String]) {
         let batch: [String] = outputs
@@ -79,6 +83,14 @@ actor OwedMember: TurnActor, DomainMember {
     /// A step on this member that calls `body` while it runs.
     func outer(owing: String? = nil, _ body: @escaping @Sendable () -> Void) {
         StepHooks.$duringStep.withValue(body) { send(.script((owing.map { [.owe($0)] } ?? []) + [.hook])) }
+    }
+
+    /// One entry with two steps outside a segment (#1694 round 2): `send` runs `.work("clean")`,
+    /// whose completion entry steps `.done("clean")`, a clean step that calls `body`; the entry
+    /// then runs its segment, which takes the mailbox. The worker is a `Task` made inside this
+    /// scope, so it inherits the task-local hook, and so does its `complete` on this actor.
+    func cleanCompletion(_ body: @escaping @Sendable () -> Void) {
+        StepHooks.$duringStep.withValue(body) { send(.script([.run("clean")])) }
     }
 
     /// R10's observer on the domain's executor: a caller on this member waits for `other`'s

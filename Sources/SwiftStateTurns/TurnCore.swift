@@ -217,6 +217,13 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var entryOpen = false
+    /// Entries preempted by an entry that began inside them (`noteEntryBegan`): each inner
+    /// entry's end re-opens the one it preempted, so a later step of that outer entry still
+    /// hands off at its end (#1694 round 2).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var preemptedEntries = 0
     /// This core's step path reported itself unspecialized (`TurnDiagnostics`): once per core.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)

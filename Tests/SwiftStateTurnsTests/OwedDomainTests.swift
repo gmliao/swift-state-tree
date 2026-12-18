@@ -203,7 +203,38 @@ extension OwedDomainTests {
         await a.outer {
             a.enter { $0.afterDelivery { $0.send(.script([.owe("callback")])) } }
         }
-        #expect(await a.handOffs == [[], ["callback"]])
+        // The root's entry is re-opened at the callback's end, so its own end hands off once more.
+        let handOffs = await a.handOffs
+        #expect(handOffs == [[], ["callback"], []], "\(handOffs)")
+    }
+
+    /// The entry preempted by an inner one is re-opened at the inner one's end (#1694 round 2).
+    /// A completion's entry steps a clean completion (`.done("clean")`) outside a segment, so its
+    /// `leaveStep` runs the domain callback, whose send to the same core is an inner entry: it
+    /// hands the completion entry's `[]` off and opens its own. The callback then posts "late".
+    /// After the step, `complete` runs its segment, which takes "late" and owes "mail late" for
+    /// the completion's entry, re-opened at the inner entry's end, so its own end hands it off.
+    /// Mutant (no re-open): "mail late" is stranded and the next entry stops at C2.
+    @Test("H1: an entry preempted by an inner one is re-opened, and its later step's commands hand off at its end")
+    func preemptedEntryReopens() async {
+        let domain = TurnDomain()
+        let a = OwedMember(domain)
+        await a.cleanCompletion {
+            a.enter {
+                $0.afterDelivery {
+                    $0.send(.script([.owe("inner")]))
+                    _ = $0.post("late")
+                }
+            }
+        }
+        #expect(await a.fixture.reach("owed mail late"))
+        // The send's entry, the completion's hand-off at the preemption, the inner entry's, and
+        // the completion's own end. The post's wake may add an empty entry after them.
+        let handOffs = await a.handOffs
+        #expect(Array(handOffs.prefix(4)) == [[], [], ["inner"], ["mail late"]], "\(handOffs)")
+        await a.send(.script([.owe("next")]))
+        let commands = await a.handOffs.filter { !$0.isEmpty }
+        #expect(commands == [["inner"], ["mail late"], ["next"]], "\(commands)")
     }
 
     /// R10 (P3's observers, plan rows 171-176): a resumed `sendAndWait` caller's first read sees
