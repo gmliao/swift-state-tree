@@ -13,7 +13,7 @@ enum ActFreezeLint {
     /// The call sites per file, outside the engine's own definitions (`Flow.swift`). Lower a count
     /// when a site goes; never raise one (#1427).
     static let frozen: [String: Int] = [
-        "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift": 6,
+        "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift": 5,
     ]
 
     /// The engine's file, whose `act` and `actPlain` are the definitions, not call sites.
