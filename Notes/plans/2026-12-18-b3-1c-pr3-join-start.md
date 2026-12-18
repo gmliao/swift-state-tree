@@ -1,6 +1,6 @@
 # B3-1c PR 3: the join start decides in its commit link and owes `.startJoin` (#546)
 
-Status: open · rev 0.2 · plan only. Rev 0.1 records Main's approval of Q1; rev 0.2 folds Review's GO (Q2–Q4 answered, one should; see Rev 0.2 below).
+Status: open · rev 0.3 (option B supersedes the mapping instructions below) · plan only. Rev 0.1 records Main's approval of Q1; rev 0.2 folds Review's GO (Q2–Q4 answered, one should; see Rev 0.2 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "joinStart (PR 3)", H1–H8, DI-4, DI-5 and DI-7 (`origin/plan/b31c-v6` @ `c5748d0a8`), and #546's design inputs D4, D5, D7 and D11 (issuecomment-7826691206).
@@ -263,3 +263,18 @@ Probes: none — rev 0.2 folds Review's answers; the facts it adds are Review's,
 | Q4 | A new `HostWorkCategory` `.joinAnswer` (D4) |
 | Should (D4 step 1) | It names `beginHostWork` (in the arm, before the task) and `endHostWork` (in the task, after `joinAnswered`), and says why `hostWorkChanged`'s `afterDelivery` enters no core (C5) |
 
+## Rev 0.3 (option B)
+
+The [maintainer's decision on #546](https://github.com/gmliao/swift-state-tree/issues/546#issuecomment-7833035016)
+on 2026-12-18 supersedes the mapping portions of D3–D7 and the rows above.
+Only a bound decision owes a FIFO mapping element. The start captures the generation and the
+writer checks it again at registration. D11 handles a finished writer at the decision.
+A refusal has nothing to undo, so DI-7, J14 and the unmapping element go away.
+F1 checks ordering across the decision. A player send during CanJoin must never reach a denied
+joiner. A late registration after disconnect must leave no record. Move the registration hold
+to the writer before mapping and retain the join response and first-state ordering (#1274 MF6).
+BindFence r5, r5b and r7d retire because no rejection undo exists under option B.
+The last-hold test r7 retires with the hold implementation. Keep public registration and
+stop cleanup, and check r7c at the writer's generation fence.
+
+Probes: none — rev 0.3 records the maintainer's decision.
