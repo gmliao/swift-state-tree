@@ -2664,10 +2664,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 && joiningSession(of: $0)?.inTurn.ownLeaveReturned != true
         }
         guard !retired.isEmpty else { return }
-        // Keep the trace hook as an observation. MF2's per-session guard in endServerClosedSession
-        // still decides each end after the query takes mail.
         #if DEBUG
-        _ = adapterTraceForTesting?(.retireMatch(playerID, generation, retired))
+        if adapterTraceForTesting?(.retireMatch(playerID, generation, retired)) == true { return }
         #endif
         // The pick is the host's read; each end re-checks it in its step (#1711 r1 MF2), so a
         // session a flush stepped at an earlier end's take already retired isn't ended twice.
@@ -3396,9 +3394,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     private var answerSlots: [UInt64: JoinAnswerSlot] = [:]
-    /// A join's caller, waiting for its answer's decision (#546 B3-3d 1c-2c, §R16.4.1): by the
-    /// attempt's identity, so two attempts of one session never read each other's answer.
-    private var joinAnswerCallers: [JoinAttemptIdentity: CheckedContinuation<JoinResult?, any Error>] = [:]
     /// A user-thrown error's object for its caller (#546 B3-3d 1c-2c, P16.4-b), by the attempt's
     /// identity: stored before the answered query, taken by the answer's
     /// decision, which answers the caller with it. The transport's own object for its caller;

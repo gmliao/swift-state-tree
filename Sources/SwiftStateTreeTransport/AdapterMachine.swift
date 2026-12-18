@@ -724,7 +724,7 @@ package struct AdapterMachine: FlowHost {
             lag.removeValue(forKey: s)
             // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
             // no second entry after the step.
-            _ = endActions(s, &turn)
+            facts.actionsEnded = endActions(s, &turn)
             return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
