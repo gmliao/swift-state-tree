@@ -1,0 +1,134 @@
+# commit 66b52bfec2e80985ff7b3a6ada89f1bb81ce658d · git grep, no build
+## (a) the flow: lane links, detach (prepare + act), keeperLeave (commit, worker: keeper leave, act)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:250:    static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, Mem
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:252:            .prepare("detach", resolving: LeavePlan.self, yields: LeavePlan.self) { _, gated in gated.value } run: { item, wo
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:256:                await holds.at(.disconnectBeforeDetach)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:258:                    access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:261:            .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } ru
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:263:                let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:264:                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+## (b) the caller and the acts
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1590:    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1597:            _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1614:    private func endSessionOwnState(_ sessionID: SessionID, unbind: () -> Void) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1643:    private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1659:    func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1727:    static func keeperLeave(_ plan: LeavePlan, keeper: any AdapterKeeperPort) async -> (any Error)? {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1752:    func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
+## (c) detach's guards and writes (in endSessionOwnState and around it)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:373:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1617:        connectionGenerations.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1618:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1619:        memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1621:        routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1622:        failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1627:        endInboundQueue(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1628:        inboundClosedSessions.remove(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1629:        sessionTickets.end(SessionLifeKey(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1630:        _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1631:        let endedActions = lagQuery("endActions", .actionsEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1663:        if let generation, let current = connectionGenerations[sessionID], current != generation { return none }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1672:           record.isLive ? generation != attemptGeneration : generation < attemptGeneration { return none }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1673:        profilerCounters?.incrementDisconnects()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1684:            record.left = true
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1686:            if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1692:        if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1702:                droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1705:                membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1707:            membershipCoordinator.unregisterSession(sessionID: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1962:        _ = lagQuery("endSyncLag", .lagEndAll)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2025:        endInboundQueue(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2080:        routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2238:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2517:        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2521:        _ = lagQuery("endSyncLag", .lagEnd(old))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2523:        let endedActions = lagQuery("endActions", .actionsEnd(old))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2576:        if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2630:              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2739:        if record.clearedEndedMark { endedSessions.insert(sessionID) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3426:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3436:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3451:                memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3455:        memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3485:                    memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3489:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3502:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3514:            if case .admitted(let generation) = record.state, membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3517:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3570:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3609:            let memberUnderEntry = membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket.entry(generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3703:            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3834:            membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: plan.playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3835:            membershipCoordinator.unregisterSession(sessionID: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3935:            endInboundQueue(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4020:                    guard let ticket = membershipCoordinator.admittedTicket(for: sessionID) else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5305:            routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5307:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5309:            endInboundQueue(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5343:        routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5347:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5350:        endInboundQueue(sessionID)
+## (d) the session's ends on the core: inbound, lag, actions (Turn needed only for actions)
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:27:        var connectionEnded: Bool = false
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:44:                turn.end(.action(id))
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:59:                if actions[id]?.connectionEnded == true { retireAction(id, &turn) }
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:93:        turn.end(.action(id))
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:97:    mutating func endActions(_ sessionID: SessionID, _ turn: inout Turn<AdapterMachine>) -> Int {
+Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:100:            actions[id]?.connectionEnded = true
+Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:141:    mutating func endInboundQueue(_ sessionID: SessionID) -> Int {
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:175:        case lagEnd(SessionID)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:209:        case actionsEnd(SessionID)
+## (e) the lanes: owner type, release at an exit, the handoff, the prune, the epoch
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:120:package struct MembershipLane: Equatable {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:121:    package var owner: UInt64? = nil
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:131:package struct MembershipLanesSnapshot: Sendable, Equatable {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:197:    mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:232:    func ownsLanes(_ item: MembershipItem) -> Bool {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:239:    mutating func releaseMembershipLane(_ hold: String, of item: MembershipItem) {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:265:    mutating func drainLanes(_ turn: inout Turn<AdapterMachine>) {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:291:    func checkLanesDrained() {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:297:    private mutating func pruneMembershipInstances() {
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:675:        releaseMembershipLane(hold, of: item)
+## (f) the leave plan and the keeper port's leaves
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:95:package struct LeavePlan: FlowValue, Equatable {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:105:    package var droppedPlayerEvents: Int
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:53:    func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:54:    func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:57:    func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws
+## (g) the waiter resolve on a disconnect (cancel send today; 0b's prepare/notify)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2761:        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected), on: self)
+## (h) pins: interimAct sites, and the detach/keeperLeave/queued lint entries
+interimAct sites in Sources/SwiftStateTreeTransport at main: 6
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:219:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 4 
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:220:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:221:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546"
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:222:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:229:        Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 2 
+## (i) test users of the seams PR 4 moves (K5, K6)
+disconnectBeforeDetach: 2 test files, 4 uses
+holds.at(.membershipQueued: 0 test files, 0 uses
+membershipQueued: 9 test files, 23 uses
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:89:    case disconnectBeforeDetach
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:92:    case membershipQueued
+## (j) the callers that await onDisconnect, and what each does after it returns
+Sources/KeeperStepBench/StepWorkload.swift:63:            await adapter.onDisconnect(sessionID: session, clientID: client)
+Sources/SwiftStateTreeTransport/LandRouter.swift:410:                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+Sources/SwiftStateTreeTransport/LandRouter.swift:595:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1213:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1712:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift:13:        await _onDisconnectImpl(sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift:20:        await _onDisconnectImpl(sessionID: sessionID, clientID: clientID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:69:        await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:427:            await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:668:        await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/LandRouter.swift:404:            disconnectForwardsInFlight += 1
+Sources/SwiftStateTreeTransport/LandRouter.swift:411:                    await holds.at(.disconnectForwarded)
+Sources/SwiftStateTreeTransport/LandRouter.swift:596:            leaveFinished()
+tests calling onDisconnect: 114 calls in 62 files
+## (k) LinkWorkerAwaitLint entries by PR, and the ActFreezeLint pin
+   1 removedBy: "B3-1c PR 2 (flipTimeout)"
+   1 removedBy: "B3-1c PR 2 and PR 4 (the lane links flipTimeout and disconnect share; the later one removes it)"
+   6 removedBy: "B3-1c PR 3 (joinStart)"
+   4 removedBy: "B3-1c PR 4 (disconnect)"
+   3 removedBy: "B3-1c PR 5 (lagSync)"
+Tests/SwiftStateTurnsMacrosTests/ActFreezeLintTests.swift:42:        #expect(ActFreezeLint.callSites(in: fixture) == 3)
