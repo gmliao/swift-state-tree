@@ -75,7 +75,7 @@ private func insert(_ label: String = "insert") -> FlowLink<FlowProbeMachine> {
 }
 
 /// A link that moves the host's generation in the begin's own step.
-private let bump: FlowLink<FlowProbeMachine> = .apply("bump") { model, _, value in
+private let bump: FlowLink<FlowProbeMachine> = .apply("bump") { (model: inout FlowProbeMachine, value: any FlowValue) -> any FlowValue in
     model.epoch += 1
     return value
 }

@@ -112,9 +112,11 @@ package enum FlowHarness {
         func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, acquires: String? = nil) -> LinkRun<M> {
             LinkRun(outcome: outcome, model: model, claims: claims, acquires: acquires, frame: frame)
         }
-        func decided(_ result: Result<any FlowValue, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
+        // The harness answers with the next value; what a commit link owes (#546 B3-1c) is the
+        // engine's to stage and commit, and no part of the link's answer here.
+        func decided(_ result: Result<FlowApplied<M>, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
             switch result {
-            case .success(let value): done(.next(value), claims: claims, acquires: hold)
+            case .success(let applied): done(.next(applied.value), claims: claims, acquires: hold)
             case .failure(let error): done(.refused(error))
             }
         }
@@ -122,7 +124,7 @@ package enum FlowHarness {
         if index == 0, let wrong = flow.call?.mismatch(carried, link: 0) { return done(.mismatch(wrong)) }
         switch link {
         case .apply(_, let apply):
-            return done(.next(apply(&model, &frame, carried)))
+            return done(.next(apply(&model, &frame, carried).value))
         case .validate(_, let supersedes, let acquires, let decision):
             // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }

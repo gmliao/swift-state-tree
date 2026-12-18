@@ -55,7 +55,7 @@ struct PrologueFailedEntryTests {
         }
         let trigger = FlowDefinition<KeeperModel>(
             name: "post-before-final-check",
-            links: [.apply("post") { _, _, value in box.note(failure); return value }],
+            links: [.apply("post") { _, _, value in box.note(failure); return FlowApplied(value) }],
             hasCaller: false,
             onDrain: { _, _ in .failed(CancellationError()) },
             onSuperseded: { _, _ in .failed(CancellationError()) },
