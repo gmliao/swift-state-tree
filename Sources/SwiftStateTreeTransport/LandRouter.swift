@@ -1292,6 +1292,13 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
+            // R3 / F3 (#1710), pending M3d. The admission can return before the failure
+            // close reaches the transport. Keep 4016 as the sole answer in that window.
+            if adapter.outputGate.isClosed {
+                endAttempt(sessionID)
+                logger.info("Join ended by land failure: session=\(sessionID.rawValue)")
+                return
+            }
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinDenied, "\(error)")
             // As for no join: the budget's timeout, waiting for the adapter, answers it.
