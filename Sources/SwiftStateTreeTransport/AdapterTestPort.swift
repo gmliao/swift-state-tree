@@ -100,16 +100,6 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForDetachedClosesIdle()
     }
 
-    /// Retires deferred from inside a keeper step (#1623) and not yet run.
-    package var deferredRetiresPending: Int {
-        get async { await adapter.deferredRetiresPending }
-    }
-
-    /// Returns once no retire is deferred.
-    package func waitForDeferredRetiresRun() async {
-        await adapter.waitForDeferredRetiresRun()
-    }
-
     /// Elements the outbound writer holds and hasn't handed to the transport.
     package var outboundQueuedElements: Int { adapter.outboundWriter.queuedElements }
 

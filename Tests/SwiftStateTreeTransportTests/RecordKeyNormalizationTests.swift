@@ -117,8 +117,7 @@ private func recordKeyNormalizationRun(
 
     // A tick land joins through the router's path, as ActionJobReplayOrderTests' does.
     let session = SessionID("s-key")
-    let joined = try #require(try await land.join("p-key", session: session.rawValue, client: "c-key"))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join("p-key", session: session.rawValue, client: "c-key"))
     try await land.land.advance(ticks: 1)
 
     let codec = encoding.makeCodec()

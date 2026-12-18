@@ -171,7 +171,9 @@ Handler 寫入後不能再拋出錯誤（#586）。`HandleAction`、`HandleEvent
 - 它不發出任何東西：`validate` 不能發出 event，`apply` 也不會執行；
 - 它和其他 input 一樣被錄製，並列為 rejected，因此 replay 會再執行它的 `validate`，並檢查拒絕的是相同的 input（[Reevaluation：被拒絕的 input](reevaluation.zh-TW.md#被拒絕的-input35)）。
 
-`OnJoin` 與 `OnLeave` 不會失敗：玩家能否加入由 `CanJoin` 決定（[Land DSL：Join 檢查](land-dsl.zh-TW.md#join-檢查)），離開則一定會發生。`OnInitialize` 與 destroy 階段的 handler（`OnFinalize`、`OnDestroyWhenEmpty`）仍可拋出錯誤，並保留拋出前寫入的內容。
+`OnJoin` 與 `OnLeave` 不會失敗：玩家能否加入由 `CanJoin` 決定（[Land DSL：Join 檢查](land-dsl.zh-TW.md#join-檢查)），離開則一定會發生。
+
+使用鏈式寫法的 `OnInitialize` 可以在 `validate` 階段拒絕。此時初始化失敗，`apply` 尚未寫入任何狀態。預設情況下，若 resolver 拋出錯誤，初始化也會在 handler 執行前失敗。若設為 `onResolverFailure: .continue`，handler 仍會執行，但不會取得該組 resolver 的輸出。`OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 本體都不能拋出錯誤。
 
 ### Event Handler 流程
 

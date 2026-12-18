@@ -1,0 +1,122 @@
+# commit 2d51781d257e9b9020315cddf13264e97156827a · git version 2.42.0
+== main ccebdb6ed, 0a head c52b6b9bf
+== (a) the keeper's caller: the drain flow's failureNotice prepare link, its run awaits the port; no commits: link; uncancellable
+ccebdb6ed:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:82:            .prepare("failureNotice", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,
+ccebdb6ed:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:87:                if let failure = progress.failure { await port?.landDidFail(failure) }
+ccebdb6ed:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:140:            .uncancellable()
+== (b) today's adapter call and the direct branch's body
+144:     public func landDidFail(_ failure: LandFailure) async {
+145:         if let landFailureHook, await landFailureHook() { return }
+146:         await closeSessionsForLandFailure(failure)
+147:     }
+5257:     func closeSessionsForLandFailure(_ failure: LandFailure) async {
+5258:         await holds.at(.landFailureClose)
+5259:         let sessions = membershipCoordinator.connectedSessions
+5260:             .union(membershipCoordinator.joinedSessions)
+5261:             .sorted { $0.rawValue < $1.rawValue }
+5262:         var closes: [(SessionID, UInt64?)] = []
+5263:         for sessionID in sessions {
+5264:             let generation = closeGeneration(of: sessionID)
+5265:             closes.append((sessionID, generation))
+5266:             // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+5267:             routerAnswerOwed.removeValue(forKey: sessionID)
+5268:             markJoinAttemptClosed(sessionID, generation: generation)
+5269:             endedSessions.insert(sessionID)
+5270:             inboundClosedSessions.insert(sessionID)
+5271:             endInboundQueue(sessionID)
+5272:         }
+5273:         logger.error("Land failed; closing its sessions with 4016", metadata: [
+5274:             "landID": .string(landID),
+5275:             "sessions": .stringConvertible(closes.count),
+5276:             "failure": .string(failure.description),
+5277:         ])
+5278:         let transport = self.transport
+5279:         await withTaskGroup(of: Void.self) { group in
+5280:             for (sessionID, generation) in closes {
+5281:                 group.addTask {
+5282:                     await transport.closeSession(sessionID, with: .landFailed, generation: generation)
+5283:                 }
+5284:             }
+5285:         }
+5286:     }
+== (c) hidden entries in the body: endInboundQueue is a core query (spec v6 §0's helper rule)
+685:     private func endInboundQueue(_ sessionID: SessionID) {
+686:         if case .count(let dropped)? = lagQuery("endInboundQueue", .inboundQueueEnd(sessionID)) {
+687:             inboundDroppedForJoiningSessions += dropped
+688:         }
+689:     }
+2549:     func closeGeneration(of sessionID: SessionID) -> UInt64? {
+2550:         connectionGenerations[sessionID] ?? joinAttempts[sessionID].flatMap { $0.isLive ? $0.connectionGeneration : nil }
+2551:     }
+== (d) the .landFailureClose hold and its users
+ccebdb6ed:Sources/SwiftStateTreeTransport/TransportAdapter.swift:52:    case landFailureClose
+ccebdb6ed:Sources/SwiftStateTreeTransport/TransportAdapter.swift:5258:        await holds.at(.landFailureClose)
+ccebdb6ed:Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift:220:    /// goes out. The close is held at `.landFailureClose` so each order is the one the row says.
+ccebdb6ed:Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift:232:            land, "\(encoding)", holds: HoldRegistry().on(.landFailureClose) { await close.arrive() }
+ccebdb6ed:Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift:550:            .on(.landFailureClose) { await close.arrive() }.hook)
+== (e) 0a: query computes the answer, then the entry's end hands off (runOwed) before it returns
+150:     @inlinable public func query(_ query: M.Query) -> M.Answer {
+151:         self.query(query, entry: .ordinary)
+152:     }
+153: 
+154:     @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
+155:         let core = self.core
+156:         assertNoOwedHandOff()
+157:         // In a segment (a collaborator's query from `flush`) it is no entry: its commands stay
+158:         // in the list for the enclosing entry's hand-off.
+159:         let began = !core.inSegment
+160:         defer { if began { endEntryIfOpen() } }
+161:         if began { beginEntry(entry) }
+162:         let answer = core.stepAnswer(query)
+163:         if !core.inSegment, core.rt.dirty { runSegment() }
+164:         return answer
+165:     }
+166: 
+167:     /// Crossing into an attached core is checked before touching its mail or ordinal.
+168:     /// The caller maps refusal to its own result rather than fabricating an M.Answer.
+169:     @inlinable package func acceptsEntry(in domain: TurnDomain, diagnoseOnly: Bool = false) -> Bool {
+170:         guard let binding = core.binding, binding.domain === domain else {
+329:     @inlinable func handOffOwed(refusing: Bool = false) {
+330:         let core = self.core
+331:         var taken: [M.Owed] = []
+332:         swap(&taken, &core.owed)
+333:         let refused = refusing && !taken.isEmpty
+334:         if refused {
+335:             assertionFailure("TurnActor: a nested send owed \(taken.count) command(s) (#546 B3-1c 0a H3)")
+336:             core.counters.owedRefused += taken.count
+337:         }
+338:         // `refusedOwed` is host code under C5 too: it enters no core of the domain. The flag is
+339:         // saved and restored, not cleared: a forbidden nested hand-off in a release build must
+340:         // not clear an outer one's (#1694 MF2). No row shows it: in a debug build the first
+341:         // forbidden entry traps, and no release-build code reads the flag (C5 is a debug check).
+342:         // The restore keeps the flag right for any later reader.
+343:         let binding = core.binding
+344:         let saved = binding?.delivery.runningOwed ?? core.runningOwed
+345:         if let binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
+346:         if refused { refusedOwed(taken) } else if !refusing || taken.isEmpty { runOwed(taken) }
+347:         if let binding { binding.delivery.runningOwed = saved } else { core.runningOwed = saved }
+348:         precondition(core.owed.isEmpty, "TurnActor: a command staged an owed command (#546 B3-1c 0a C5)")
+349:     }
+350: 
+== (f) 0a C5 on the hook: may launch a task; never enters a core of its domain
+43:     /// The commands the entry's committed steps owe, in commit order (#546 B3-1c 0a H1/H2):
+44:     /// called once at the end of every entry, `[]` included, before the entry returns. It runs
+45:     /// host code only (0a C5): it decides nothing, never awaits, may enqueue writer elements,
+46:     /// may `post` to its own core or to another member's mailbox, and may launch a task that
+47:     /// submits later; it never enters a core of its domain (`send`, `query`, a member's turn).
+48:     /// A machine that owes nothing (`Owed == Never`) gets a default that is never called.
+49:     func runOwed(_ owed: [M.Owed])
+== (g) M2 settled the pending sequence's consumer (action-reply-fence plan :205)
+ccebdb6ed:Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift:335:    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read")
+ccebdb6ed:Tests/SwiftStateTurnsTests/AbandonedWorkerCancellationTests.swift:193:    func abandonedBeforeTheLaunch(path: String) async {
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:58:                _ = turn.request(.actionAwait(id, context, sequence), for: .action(id))
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift:59:                if actions[id]?.connectionEnded == true { retireAction(id, &turn) }
+== (h) the model already keys plain data by SessionID (a close plan of SessionID and UInt64? is plain)
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:50:        inboundQueues[sessionID].map { InboundQueueView(count: $0.frames.count, bytes: $0.bytes) }
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:61:            guard var queue = inboundQueues[sessionID] else {
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:68:            inboundQueues[sessionID] = queue
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift-20-@PlainData
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:21:package struct InboundQueue: Equatable, Sendable {
+--
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift-38-/// What the ingress reads of a session's queue (`TransportAdapter._onMessageImpl`'s step 4).
+ccebdb6ed:Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift:39:package struct InboundQueueView: Sendable, Equatable {

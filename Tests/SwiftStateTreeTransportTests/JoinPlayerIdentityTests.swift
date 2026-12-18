@@ -427,10 +427,9 @@ struct ConnectReplacesCachedAuthenticationTests {
         await adapter.onConnect(sessionID: session, clientID: oldClient, authInfo: AuthenticatedInfo(playerID: "old"))
         let first = await adapter.preparePlayerSession(sessionID: session, clientID: oldClient, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(first.playerID == "old" && first.isVerified, "the control: the connection's own authentication, \(first)")
-        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+        _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: first, clientID: oldClient, sessionID: session, authInfo: nil,
             joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         #expect(await adapter.getPlayerID(for: session) == PlayerID("old"))
         await adapter.onDisconnect(sessionID: session, clientID: oldClient)
         #expect(!(await adapter.isJoined(sessionID: session)), "the disconnect didn't end the join")
@@ -527,6 +526,7 @@ private actor ReuseConnection: WebSocketConnection {
         switch message.payload {
         case .joinResponse(let payload): log.append("\(name) join \(payload.success ? "ok" : "failed") \(payload.playerID ?? "-")")
         case .error(let payload): log.append("\(name) error \(payload.code)")
+        case .actionResponse(let payload): log.append("\(name) action \(payload.requestID)")
         default: break
         }
     }
@@ -543,12 +543,16 @@ private func reuseJoin(_ instance: String, playerID: String?) -> Data {
     ))
 }
 
-private func reuseRouter(authenticating: Bool) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+private func reuseRouter(authenticating: Bool, withAction: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
     let transport = WebSocketTransport()
     let registry = try LandTypeRegistry<RouterTestState>(
         landFactory: { _, _ in
             Land("reuse", using: RouterTestState.self) {
                 Rules {
+                    // An action whose resolver waits on its key's gate (the #1625 PR C row).
+                    HandleAction(HostRemovalPendingAction.self).prepare { _, action, _ in
+                        HostRemovalPendingResolver(key: action.key)
+                    } apply: { _, _, _, _ in HostRemovalPendingReply(ok: true) }
                     CanJoin { _, session, ctx in
                         ReuseAdmissions.note(ctx.landID, session)
                         return .allow
@@ -717,3 +721,89 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     }
 }
 
+#if DEBUG
+extension ReusedIDWhileTheOldDisconnectIsInFlightTests {
+    /// #1625 PR C (Review on P12): after a server end (a host removal's retire:
+    /// `endServerClosedSession` unbinds the session and marks it ended, 4018), that connection's
+    /// own disconnect ends the session's actions again, by ID (`endSessionOwnState`), from the
+    /// router's forward Task. It can't reach a newer session under the ID:
+    /// - `evicted == false`: the ended mark stands, and a join on the ID is stale
+    ///   (`staleJoinAttempt`: `endedSessions.contains(sessionID)`, TransportAdapter.swift; a
+    ///   reconnect takes a fresh ID, #652). Mutant: drop that check; the ID joins.
+    /// - `evicted == true` (capacity 1, another session ended): the join is admitted and has an
+    ///   action in flight; the old forward carries the old connection's generation, and
+    ///   `disconnectDetach`'s #911 check returns before `endSessionOwnState`. The new session and
+    ///   its action stay live. Mutant: drop the #911 check; the old disconnect ends them.
+    /// (A transport that calls the adapter directly holds the ID until its delegate's disconnect
+    /// returns, `WebSocketTransport.isHeld`, so no rejoin can come between there.)
+    @Test("An old connection's late disconnect after a server end can't end the same ID's newer session", arguments: [false, true])
+    func lateDisconnectAfterAServerEnd(evicted: Bool) async throws {
+        let (transport, router, manager) = try await reuseRouter(authenticating: false, withAction: true)
+        let instance = "server-end-\(evicted)-\(UUID().uuidString)"
+        let atForward = TestGate(), forwarded = TestGate()
+        forwarded.open()
+        defer { atForward.open() }
+        await router.installHolds { point in
+            switch point {
+            case .disconnectForwarding: await atForward.arrive()
+            case .disconnectForwarded: await forwarded.arrive()
+            default: break
+            }
+        }
+        let log = EventLog()
+        let s = SessionID("s-\(instance)")
+        _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("first", log), authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: "old"))
+        try #require(await log.waitFor("first join ok old"), "\(log.events)")
+        let landID = try #require(await router.getBoundLandID(for: s))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter
+        if evicted { await adapter.setEndedSessionCapacityForTesting(1) }
+
+        // The server's end: the host removes the player's entry, the adapter retires the session
+        // (`endServerClosedSession`: unbound, 4018), the transport closes it and reports its
+        // disconnect, which the router forwards from a Task (held).
+        let generation = try #require(await land.keeper.entryGenerationForRetireTests(PlayerID("old")), "control: no keeper entry")
+        try await land.keeper.leaveEntry(playerID: PlayerID("old"), generation: generation)
+        try #require(await atForward.waitForArrivals(1), "the forward never reached its hold")
+        #expect(await adapter.sessionsRemovedByHost == 1, "control: the removal didn't retire the session")
+        // The socket's own close callback confirms the server's close: the transport frees the ID.
+        await transport.handleDisconnection(sessionID: s)
+        if evicted {
+            // Another session's end evicts the ID's ended mark.
+            await adapter.endAndCloseSessionForTesting(SessionID("another-\(instance)"), code: 4010)
+            try #require(await !adapter.endedSessionsContainForRetireTests(s), "control: the ID's ended mark wasn't evicted")
+        } else {
+            try #require(await adapter.endedSessionsContainForRetireTests(s), "control: the server's end left no ended mark")
+        }
+        _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("second", log), authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: "new"))
+        guard evicted else {
+            // The ended mark refuses the ID while the old disconnect is in flight.
+            #expect(await log.waitFor { $0.contains { $0.hasPrefix("second error") } }, "the rejoin was never answered: \(log.events)")
+            #expect(!log.events.contains { $0.hasPrefix("second join ok") }, "the ID joined while its ended mark stood: \(log.events)")
+            atForward.open()
+            try #require(await forwarded.waitForArrivals(1), "the forward never finished")
+            await land.keeper.forceShutdown()
+            return
+        }
+        try #require(await log.waitFor("second join ok new"), "\(log.events)")
+        let key = HostRemovalActionGates.freshKey()
+        let resolver = HostRemovalActionGates.gate(key)
+        defer { resolver.open() }
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: HostRemovalPendingAction.self),
+                                      payload: AnyCodable(HostRemovalPendingAction(key: key)))
+        await transport.handleIncomingMessage(sessionID: s, data: try JSONEncoder().encode(TransportMessage.action(requestID: "y", action: envelope)))
+        try #require(await withinHangBound { await resolver.waitForArrivals(1) }, "control: the new session's action never started")
+
+        // The old disconnect runs, with the old connection's generation.
+        atForward.open()
+        try #require(await forwarded.waitForArrivals(1), "the forward never finished")
+        #expect(await adapter.isJoined(sessionID: s), "the old disconnect ended the new session")
+        resolver.open()
+        #expect(await log.waitFor("second action y"), "the new session's action wasn't answered: \(log.events)")
+        #expect(!log.events.contains { $0.hasPrefix("second close") }, "\(log.events)")
+        await land.keeper.forceShutdown()
+    }
+}
+#endif

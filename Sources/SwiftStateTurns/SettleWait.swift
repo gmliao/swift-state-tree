@@ -17,7 +17,13 @@
 @usableFromInline package struct TurnSettleView<M: TurnMachine> {
     @usableFromInline let core: TurnCore<M>
 
-    @usableFromInline init(core: TurnCore<M>) { self.core = core }
+    /// Includes receiver ownership and live gate eligibility in one observation.
+    package let hostWork: HostWorkSnapshot
+
+    @usableFromInline init(core: TurnCore<M>) {
+        self.core = core
+        self.hostWork = core.hostWorkRegistry.observe()
+    }
 
     /// The machine as it stands. A copy: the check reads it, never writes it.
     package var machine: M { core.machine }
@@ -63,14 +69,53 @@ extension TurnCore {
     /// step that left no products (`leaveStep`), and each park and release.
     @usableFromInline func checkSettleWaiters() {
         if settleWaiters.isEmpty { return }
-        let view = TurnSettleView(core: self)
         for id in settleWaiters.keys.sorted() {
-            if let waiter = settleWaiters[id], waiter.tryAnswer(view) { settleWaiters.removeValue(forKey: id) }
+            if let waiter = settleWaiters[id], waiter.tryAnswer(TurnSettleView(core: self)) { settleWaiters.removeValue(forKey: id) }
         }
+        if settleWaiters.isEmpty { hostWorkRegistry.observeTransfers(nil) }
     }
 }
 
 extension TurnActor {
+    /// Register before launching the host task. Only its real exit ends the item.
+    package func beginHostWork(category: HostWorkCategory) -> HostWork {
+        let work = core.hostWorkRegistry.begin(category)
+        hostWorkChanged()
+        return work
+    }
+
+    @discardableResult package func endHostWork(_ work: HostWork) -> Bool {
+        guard core.hostWorkRegistry.end(work) else { return false }
+        hostWorkChanged()
+        return true
+    }
+
+    /// The gate owns the worker's continuation. Its predicate must stay false
+    /// after release, even when cleanup on this actor is delayed.
+    package func parkHostWork(
+        _ work: HostWork, owner: UInt64, while isHeld: @escaping @Sendable () -> Bool
+    ) -> HostWorkPark? {
+        guard !core.releasedOwners.contains(owner),
+              let token = core.hostWorkRegistry.park(work, owner: owner, while: isHeld) else { return nil }
+        hostWorkChanged()
+        return token
+    }
+
+    @discardableResult package func releaseHostWorkPark(_ token: HostWorkPark) -> Bool {
+        guard core.hostWorkRegistry.release(token) else { return false }
+        hostWorkChanged()
+        return true
+    }
+
+    package var hostWork: HostWorkSnapshot { core.hostWorkRegistry.observe() }
+
+    /// A flush still owes its segment's final check. Otherwise this may be
+    /// the last event on the actor, including a receipt on a sibling core.
+    private func hostWorkChanged() {
+        guard !core.settleWaiters.isEmpty, !core.inSegment, !core.isStepping else { return }
+        afterDelivery { actor in actor.core.checkSettleWaiters() }
+    }
+
     /// Tests: waits until `check` has an answer, and returns it; nil when the calling task is
     /// cancelled first. `check` decides the whole answer in one read of the view (a terminal
     /// outcome first, then the counts), and nil keeps waiting. It runs at once, then at each
@@ -95,7 +140,18 @@ extension TurnActor {
     func registerSettle<O: Sendable>(_ id: UInt64, _ check: @escaping (TurnSettleView<M>) -> O?, _ continuation: CheckedContinuation<O?, Never>) {
         let core = self.core
         if Task.isCancelled { continuation.resume(returning: nil); return }
-        if let answer = check(TurnSettleView(core: core)) { continuation.resume(returning: answer); return }
+        // Subscribe before the final read: a transfer either appears in that
+        // read or schedules a wake behind this registration.
+        if core.settleWaiters.isEmpty {
+            core.hostWorkRegistry.observeTransfers { [weak self] in
+                Task { [weak self] in await self?.hostWorkChanged() }
+            }
+        }
+        if let answer = check(TurnSettleView(core: core)) {
+            if core.settleWaiters.isEmpty { core.hostWorkRegistry.observeTransfers(nil) }
+            continuation.resume(returning: answer)
+            return
+        }
         core.hooks.onQuiescenceRegistrationForTesting?()
         core.settleWaiters[id] = SettleWaiter(
             tryAnswer: { view in
@@ -108,6 +164,7 @@ extension TurnActor {
 
     func settleCancelled(_ id: UInt64) {
         core.settleWaiters.removeValue(forKey: id)?.cancel()
+        if core.settleWaiters.isEmpty { core.hostWorkRegistry.observeTransfers(nil) }
     }
 
     /// Tests: parks the calling worker on a test gate until `releaseParked(key)` or
@@ -153,6 +210,7 @@ extension TurnActor {
     package func releaseOwner(_ owner: UInt64) {
         let core = self.core
         core.releasedOwners.insert(owner)
+        if core.hostWorkRegistry.releaseOwner(owner) { hostWorkChanged() }
         let keys = core.parked.compactMap { $0.value.owner == owner ? $0.key : nil }
         for key in keys { releaseParked(key) }
     }

@@ -61,8 +61,7 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
         
         // Create opcode array format action message
         // [101, requestID, typeIdentifier, payload(object)]
@@ -118,8 +117,7 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
         
         // Create opcode array format event message
         // [103, direction(0=client), type, payload, rawBody?]
@@ -170,8 +168,7 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
         
         // Test 1: Send JSON format action
         let jsonActionPayload = OpcodeDecodingTestAction(message: "JSON format")

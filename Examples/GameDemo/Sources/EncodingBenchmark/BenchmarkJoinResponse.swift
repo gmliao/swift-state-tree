@@ -21,9 +21,8 @@ func benchmarkJoinResponse(landID: String) -> @Sendable (PlayerID, Int32) throws
 }
 
 /// Joins one player with the builder join, stepping the keeper's ticks until it is answered, and
-/// exits unless the join completed in a turn (#1333). A keeper not bound to `adapter`
-/// (`attachTransport`) takes the builder-less fallback: nothing is sent to the session and every sync
-/// skips it, so a run would measure rooms that send nothing.
+/// exits when the join is denied or throws. Bind the keeper to `adapter` (`attachTransport`)
+/// before joining, as `TransportAdapterBenchmarkHandle.performJoin` requires.
 @discardableResult
 func benchmarkJoin<State: StateNodeProtocol>(
     keeper: LandKeeper<State>,
@@ -43,9 +42,6 @@ func benchmarkJoin<State: StateNodeProtocol>(
         benchmarkJoinFail("the join of \(sessionID.rawValue) threw \(error)")
     }
     guard let joined else { benchmarkJoinFail("the join of \(sessionID.rawValue) was denied") }
-    guard joined.completedInTurn else {
-        benchmarkJoinFail("the join of \(sessionID.rawValue) didn't complete in a turn (is the keeper bound to its adapter?)")
-    }
     return joined
 }
 

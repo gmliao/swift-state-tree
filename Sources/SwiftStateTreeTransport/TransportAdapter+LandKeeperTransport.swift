@@ -21,9 +21,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// superseded sessions' clears returned instead of submitted (the keeper isn't called).
     public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             let clears = SyncStreamClearSink(recordsSyncStream: recordsSyncStream)
             let admission = adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration, clears: clears)
             return InStepJoinAdmission(admission, syncStreamDrafts: clears.drafts)
@@ -35,9 +32,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// submitted (the keeper isn't called).
     public nonisolated func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             let clears = SyncStreamClearSink(recordsSyncStream: recordsSyncStream)
             adapter.retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: clears)
             return InStepSessionRetirement(syncStreamDrafts: clears.drafts)
@@ -47,9 +41,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// Called by the keeper in its join, in the segment of the CanJoin decision.
     public nonisolated func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             return adapter.refusesStaleJoinIsolated(playerID: playerID, sessionID: sessionID)
         }
     }
@@ -57,9 +48,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// Called by the keeper inside the turn that applied the join inputs.
     public nonisolated func noteJoinInputsConsumed(_ results: [JoinInputResult]) {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             return adapter.noteJoinInputsConsumedIsolated(results)
         }
     }
@@ -67,9 +55,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// Read by the keeper inside its turn.
     public nonisolated var hasJoinsAwaitingSync: Bool {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             return adapter.hasJoinsAwaitingSyncIsolated()
         }
     }
@@ -107,9 +92,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             return adapter.runSyncPhaseInTurnIsolated(state: state, events: events, includeSync: includeSync, recording: recording)
         }
     }
@@ -122,9 +104,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
         assumeIsolated { adapter in
-            // In the keeper's step (#1069): a retire stepped here is deferred out of it.
-            adapter.keeperStepDepth += 1
-            defer { adapter.keeperStepDepth -= 1 }
             return adapter.runSettlePhaseInTurnIsolated(state: state, settle: settle, recording: recording)
         }
     }

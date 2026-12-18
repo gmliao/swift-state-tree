@@ -69,8 +69,7 @@ func testFullSnapshotSendsEverySync(useSnapshotForSync: Bool) async throws {
     let client = ClientID("c1")
     let player = PlayerID("p1")
     await adapter.onConnect(sessionID: session, clientID: client)
-    let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue, connect: false))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue, connect: false))
     await adapter.waitForOutboundIdleForTesting()
     await transport.clear()
 
@@ -115,8 +114,7 @@ func testDeltaSendsNothingWhenUnchanged(useSnapshotForSync: Bool) async throws {
     let session = SessionID("s1")
     let client = ClientID("c1")
     await adapter.onConnect(sessionID: session, clientID: client)
-    let joined = try #require(try await harness.join("p1", session: session.rawValue, client: client.rawValue, connect: false))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join("p1", session: session.rawValue, client: client.rawValue, connect: false))
     await adapter.waitForOutboundIdleForTesting()
     // First regular sync after join may emit firstSync bookkeeping; drain it.
     await adapter.syncNow()

@@ -110,7 +110,7 @@ private func joinPin(_ fixture: PinFixture, session: SessionID, player: String) 
         authInfo: nil,
         joinResponse: { _, _ in Data("{}".utf8) }
     ) }
-    #expect(admitted?.completedInTurn == true)
+    #expect(admitted != nil)
     await fixture.keeper.stepTickOnce()
     try await fixture.adapter.awaitJoined(sessionID: session)
     await fixture.adapter.waitForOutboundIdleForTesting()

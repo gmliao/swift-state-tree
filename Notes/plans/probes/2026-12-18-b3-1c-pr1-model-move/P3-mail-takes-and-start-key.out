@@ -1,0 +1,60 @@
+# commit 675897a15d40017b8e0e62c1b9c05c6f5d7e988a · git version 2.42.0
+== main 7f465b162
+== (a) beginEntry takes the mailbox before the step, except in a nested entry (not an explicit receive)
+208:     @inlinable func beginEntry(_ entry: TurnEntry = .ordinary) {
+209:         let core = self.core
+210:         core.cachedNow = nil
+211:         if let binding = core.binding {
+212:             // Checked crossings already validated identity and isolation in acceptsEntry.
+213:             if entry == .ordinary { binding.domain.preconditionIsolated() }
+214:             if binding.nested && entry != .explicitReceive { return }
+215:         }
+216:         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
+217:             #if DEBUG
+218:             // No span is open between entries, so none owes the mailbox's close (#1093).
+219:             if core.tookMailThisSpan || mailbox.checkingForTesting {
+220:                 assertionFailure("TurnActor: an entry began with the mailbox's close owed by an earlier span (#1093)")
+221:             }
+222:             #endif
+223:             core.mailBudget = mailbox.capacity
+224:             takeMailBeforeStep()
+225:         }
+== (b) an in-segment query is no entry (no beginEntry, so no take)
+128:     @inlinable public func query(_ query: M.Query) -> M.Answer {
+129:         self.query(query, entry: .ordinary)
+130:     }
+131: 
+132:     @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
+133:         let core = self.core
+134:         if !core.inSegment { beginEntry(entry) }
+135:         let answer = core.stepAnswer(query)
+136:         if !core.inSegment, core.rt.dirty { runSegment() }
+137:         return answer
+138:     }
+139: 
+140:     /// Crossing into an attached core is checked before touching its mail or ordinal.
+== (c) the one JoinAttemptEnd construction
+7f465b162:Sources/SwiftStateTreeTransport/LandRouter.swift:190:        var end = JoinAttemptEnd()
+== (d) admitJoin: an ended attempt is refused before any start; otherwise the start's key is recorded on it
+3043:             if attemptEnd.isEnded {
+3044:                 staleJoinAttemptsRefused += 1
+3045:                 return nil
+3046:             }
+3047:             attemptEnd.recordMembershipItemKey(key)
+== (e) the detach's order today: ended marks, then the unbind, then the core queries (#1069 r1)
+1637:         let memberEntry: Epoch?
+1638:         if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else { memberEntry = nil }
+1639:         // The player and its dropped events are read, and the membership goes, inside the own
+1640:         // state's end, before its core queries (#1069 r1: no mailbox-taking query while bound).
+1641:         var player: PlayerID?
+1642:         var droppedPlayerEvents = 0
+1643:         endSessionOwnState(sessionID) {
+== (f) the disconnect flow's begin is an entry today (its own mailbox take, before the detach act)
+1541:     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+1542:         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
+1543:         var item = MembershipItem(session: sessionID, joinStart: false)
+1544:         item.disconnect = true
+1545:         item.clientID = clientID
+1546:         item.generation = generation
+1547:         do {
+1548:             _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)

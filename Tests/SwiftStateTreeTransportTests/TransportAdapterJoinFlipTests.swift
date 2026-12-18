@@ -373,8 +373,7 @@ struct TransportAdapterJoinFlipTests {
     func ticklessJoinFlips() async throws {
         let fixture = try await makeFixture(tick: false)
         let s1 = SessionID("s1")
-        let result = try await joinInTurn(fixture, session: s1, player: PlayerID("p1"))
-        #expect(result.completedInTurn)
+        _ = try await joinInTurn(fixture, session: s1, player: PlayerID("p1"))
         try await waitForOutboundIdle(fixture)
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
         #expect(await fixture.sent.firstSyncJoins(for: s1) == 1)
@@ -882,8 +881,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.adapter.isJoiningInTurn(s1))
 
         try await resumeLand(fixture, freeze)
-        let result = try await joinCompletion(join, "the join never finished after the resume").get()
-        #expect(result.completedInTurn)
+        _ = try await joinCompletion(join, "the join never finished after the resume").get()
         try await waitForOutboundIdle(fixture)
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
@@ -905,7 +903,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await f.keeper.joinSyncRequestTurnsForTesting == before, "step 1 flipped it: step 2 requested nothing")
         try #require(await !f.adapter.isJoiningInTurn(ready.session), "the resume didn't flip the join")
 
-        #expect(try await ready.finish(f))
+        try await ready.finish(f)
 
         try await waitForOutboundIdle(f)
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
@@ -924,7 +922,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await f.keeper.joinSyncRequestTurnsForTesting == before + 1, "step 2 ran its join-sync turn")
         try #require(await !f.adapter.isJoiningInTurn(ready.session), "the resume didn't flip the join")
 
-        #expect(try await ready.finish(f))
+        try await ready.finish(f)
 
         try await waitForOutboundIdle(f)
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
@@ -948,7 +946,7 @@ struct TransportAdapterJoinFlipTests {
 
         try await resumeLand(f, freeze)
         try #require(await !f.adapter.isJoiningInTurn(ready.session), "the resume didn't flip the join")
-        #expect(try await ready.finish(f))
+        try await ready.finish(f)
         try await waitForOutboundIdle(f)
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
     }
@@ -979,7 +977,7 @@ struct TransportAdapterJoinFlipTests {
         }
         try #require(await !f.adapter.isJoiningInTurn(ready.session), "the retry's phase flipped the join")
 
-        #expect(try await ready.finish(f))
+        try await ready.finish(f)
 
         try await waitForOutboundIdle(f)
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
@@ -1032,7 +1030,7 @@ struct TransportAdapterJoinFlipTests {
 
         joinGate.open()
         await f.adapter.installHolds(nil)
-        #expect(try await joinCompletion(join).get().completedInTurn)
+        _ = try await joinCompletion(join).get()
     }
 
     @Test("Resume, frozen again between step 1 and step 2: step 2 waits for the next resume")
@@ -1061,7 +1059,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await f.keeper.joinSyncRequestTurnsForTesting == before + 1, "the next resume requested it")
         try #require(await !f.adapter.isJoiningInTurn(ready.session), "the resume didn't flip the join")
 
-        #expect(try await ready.finish(f))
+        try await ready.finish(f)
     }
 }
 
@@ -1081,8 +1079,8 @@ private struct ReadyJoin {
         task.cancel()
     }
 
-    func finish(_ f: Fixture) async throws -> Bool {
-        try await completion(f).get().completedInTurn
+    func finish(_ f: Fixture) async throws {
+        _ = try await completion(f).get()
     }
 
     func completion(_ f: Fixture) async throws -> Result<TransportAdapter.JoinResult, any Error> {
@@ -1141,7 +1139,7 @@ private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) 
         if await f.adapter.isJoined(sessionID: session) { break }
         try await stepTick(f)
     }
-    #expect(try await joinCompletion(join).get().completedInTurn, "the tick flipped the join")
+    _ = try await joinCompletion(join).get() // the tick flipped the join
 
     try await waitForOutboundIdle(f)
 }
@@ -1165,8 +1163,7 @@ struct JoinFlipAfterNotedFailureTests {
         try await requireArrival(submit, "the failure never reached its submit hold")
         // The join's own join-sync turn runs now: it ends the land before its phase.
         let result = try await ready.completion(f)
-        let completed = try? result.get().completedInTurn
-        #expect(completed != true, "the join didn't flip")
+        #expect((try? result.get()) == nil, "the join didn't flip")
         #expect(f.keeper.failure?.kind == .responseEncode, "the noted failure: \(String(describing: f.keeper.failure))")
         #expect(await !f.sent.kinds(for: s1).contains("joinResponse"), "no JoinResponse")
         submit.open()
@@ -1229,8 +1226,7 @@ struct JoinFlipAfterNotedFailureTests {
         joinGate.open()
         await f.adapter.installHolds(nil)
         let result = try await joinCompletion(join)
-        let completed = try? result.get().completedInTurn
-        #expect(completed != true, "the join's waiter isn't resolved as joined")
+        #expect((try? result.get()) == nil, "the join's waiter isn't resolved as joined")
         try await requireCompletion("the land never drained") { await f.keeper.waitUntilDrained() }
     }
 
@@ -1291,8 +1287,7 @@ struct JoinFlipAfterNotedFailureTests {
         joinGate.open()
         await f.adapter.installHolds(nil)
         let result = try await joinCompletion(join)
-        let completed = try? result.get().completedInTurn
-        #expect(completed != true, "the join's waiter isn't resolved as joined")
+        #expect((try? result.get()) == nil, "the join's waiter isn't resolved as joined")
         try await requireCompletion("the land never drained") { await f.keeper.waitUntilDrained() }
     }
 

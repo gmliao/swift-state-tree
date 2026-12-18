@@ -567,12 +567,11 @@ struct AdapterLeaveChainTests {
         // s1's replacement: connection 2 under the ID, joined in turn as the player (#1333: this
         // was the keeper's join and the registration).
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
-        let replacement = try #require(try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+        _ = try #require(try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: c1, sessionID: s1, authInfo: nil, connectionGeneration: 2,
             joinResponse: RegisterSessionFixture.joinResponse
         ))
-        #expect(replacement.completedInTurn)
         try await f.libraryJoin(s3, c3, as: p3)
         let leaveGate = TestGate()
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leaveGate.arrive() }.hook)

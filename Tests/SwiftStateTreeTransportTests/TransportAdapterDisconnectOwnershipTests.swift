@@ -74,7 +74,6 @@ func olderSessionDisconnectKeepsPlayerState() async throws {
         clientID: c2, sessionID: s2, authInfo: nil,
         joinResponse: testJoinResponseBuilder(landID: "disconnect-ownership")
     ))
-    #expect(second.completedInTurn)
     #expect(second.playerSlot == first.playerSlot)
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
@@ -135,7 +134,7 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
     queued.open()
     // S2 joined after, with its own firstSync.
-    #expect(try await second.value.completedInTurn)
+    _ = try await second.value
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
 }

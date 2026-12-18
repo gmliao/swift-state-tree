@@ -190,9 +190,8 @@ private struct Fixture {
                 await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
             }
             for member in [alice, bob] {
-                let joined = try #require(try await harness.join(
+                _ = try #require(try await harness.join(
                     member.player.rawValue, session: member.session.rawValue, client: member.client.rawValue))
-                #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
             }
             self.harness = harness
             keeper = harness.land.keeper

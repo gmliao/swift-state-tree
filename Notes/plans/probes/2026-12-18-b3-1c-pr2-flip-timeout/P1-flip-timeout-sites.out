@@ -1,0 +1,70 @@
+# commit 930ba822b13cf007dc72e9aa144e0f63ed22b99e · git grep, no build
+## (a) the flow's definition: lane links, run (commit), timeout (prepare + worker act)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:220:    static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:222:            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply:
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:225:            .prepare("timeout", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:226:                await worker.interimAct { access in access.flipTimeoutAct(item) } != nil
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:290:            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply:
+## (b) the chain's start and its rendezvous table (G2)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2062:    func startFlipTimeout(sessionID: SessionID, ticket: SessionTicket) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2070:    private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2071:        nextFlipTimeoutKey += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2072:        let key = nextFlipTimeoutKey
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2073:        pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2074:        defer { pendingFlipTimeouts.removeValue(forKey: key) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2076:        item.flipTimeout = true
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2077:        item.key = key
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2092:        guard let key = item.key, let pending = pendingFlipTimeouts.removeValue(forKey: key) else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3033:        item.key = key
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3779:    private struct PendingFlipTimeout {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3783:    private var pendingFlipTimeouts: [UInt64: PendingFlipTimeout] = [:]
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3784:    private var nextFlipTimeoutKey: UInt64 = 0
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5001:        pendingJoinStarts.count + pendingFlipTimeouts.count
+## (c) the act and the re-check (E1, E2), and the shared failure helper with its callers
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:57:    package func flipTimeoutAct(_ item: MembershipItem) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1573:        failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1916:            failInTurnJoin(sessionID: sessionID, reason: .landClosed)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2091:    func flipTimeoutAct(_ item: MembershipItem) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2187:    private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2188:        guard joiningSessions[sessionID]?.ticket == ticket else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2189:        failInTurnJoin(sessionID: sessionID, reason: .timeout)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2205:    private func failInTurnJoin(sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool = false) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2482:        failInTurnJoin(sessionID: old, reason: reason, removeRecord: true)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3545:        let stillJoining = joiningSessions[sessionID]?.ticket == ticket
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3879:            failInTurnJoin(sessionID: sessionID, reason: .inboundOverflow)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5716:            failInTurnJoin(sessionID: sessionID, reason: .eventOverflow)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6002:            failInTurnJoin(sessionID: sessionID, reason: .eventOverflow)
+## (d) the waiter: resolve's core send (G1) and every caller of resolve
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:747:        func resolve(_ outcome: Result<Void, JoinFlipError>, on adapter: isolated TransportAdapter) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:752:                adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2040:        joinWaiters[sessionID]?.resolve(.failure(.superseded), on: self)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2222:        waiter.resolve(.failure(reason), on: self)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2725:        joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected), on: self)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5945:            joinWaiters[flip.sessionID]?.resolve(.success(()), on: self)
+## (e) what a failed mark does to later events and frames (no hold, no defer)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3857:            deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3872:        guard !joinFailed, var joining = joiningSessions[sessionID] else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5658:    func holdsEvents(_ sessionID: SessionID) -> Bool {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5660:        return !inTurn.failed
+## (f) the item: plain, its flipTimeout flag and key; the ticket type
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift-22-@PlainData
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:23:package struct MembershipItem: FlowValue, Equatable {
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:32:    package var key: UInt64? = nil
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:37:    package var flipTimeout: Bool = false
+Sources/SwiftStateTreeTransport/AdapterTicketKeys.swift:50:package typealias SessionTicket = Ticket<SessionLifeKey>
+## (g) the core timer and the emit that starts the chain (G4)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:34:        case armFlipTimeout(arm: UInt64, SessionID, ticket: SessionTicket, due: TurnInstant)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:36:        case cancelFlipTimeout(arm: UInt64)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:39:        case flipTimeoutDue(arm: UInt64, SessionID, ticket: SessionTicket)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:149:        case flipTimeoutDue(SessionID, ticket: SessionTicket)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:438:            turn.timer(at: due, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:441:        case let .flipTimeoutDue(arm, session, ticket):
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:442:            turn.emit(.flipTimeoutDue(session, ticket: ticket), for: .flipTimer(arm))
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:45:            case let .flipTimeoutDue(session, ticket): startFlipTimeout(sessionID: session, ticket: ticket)
+## (h) pins: interimAct sites (ActFreezeLint) and the timeout's LinkWorkerAwaitLint entry
+interimAct sites in Sources/SwiftStateTreeTransport: 6
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:218:        Interim(site: Site(path: adapterFlows, link: "timeout", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 2 
+## (i) test users of the seams PR 2 changes
+flipTimeoutForTesting: 3 test files, 6 uses
+pendingChainRendezvousCountForTesting: 3 test files, 4 uses
+isJoinFailedForTesting: 1 test files, 1 uses

@@ -1,5 +1,7 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
+**Rev 6.2 (status, no design change):** M1 (#1609), M2 (#1632) and M4 (#1567) are merged. §5's **pending sequence's consumer, exactly once** is answered by M2 by construction: a pending answer's await is requested and its key ended in one step, and the cancelled worker still reads the keeper's slot (`AdapterMachine+Actions.swift:58–59` at `ccebdb6ed`; rows `AbandonedWorkerCancellationTests.abandonedBeforeTheLaunch` and `TransportAdapterActionJobTests`' "A disconnect while submitAction returns a pending job: … the slot is read", :335). **M3 (A30)** has its own plan, `2026-12-14-m3-land-failure-on-core.md`: rev 2 settles its step 2 under B3-1c (one answered entry and one owed command; the keeper's wait is a request's, before any keeper decision, and Codex M7's completion is the command's task). Evidence: that plan's P8 (g).
+
 **Rev 6.1 (M2 step 2, client events, §5.4):** client events stay off the adapter's core; rev 6 moved them as a call on the action's pattern. After its await the event path changes no adapter state except the error reply's enqueue, and that enqueue is guarded by the membership stamp captured before the await and compared in the enqueue's segment (#1039): the reentrancy rule's helper for code outside turns. Step 2 owes only the order across kinds. Since step 1 a session's actions are core calls and its events a direct await, both awaited on the same frame chain, so they reach the keeper in arrival order; row m2-1 on step 1's branch pins it (P25, green ×3 at #1632's head). P24: today's event error reply across a rejoin, run as it is, green ×3.
 
 **Rev 6 (M2's shape, §5.3):** actions and client events move onto the adapter's core as two machine-level requests per action, keyed per instance (the intake on the frame chain as a call answered in its result's step; the pending answer as a second request). The answer is emitted from the result's step, checked before its encode. The end marks a session's instances and cancels the awaits in flight; an abandoned pending job's slot is read by an await requested and ended in one step. P20: a request ended in the step that made it still launches its worker, cancelled, so an abandoned pending job's slot is read. P21: today a disconnect doesn't wait behind an intake held in the keeper.
@@ -202,7 +204,7 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
   - **the fence in the result's step** (rev 3, §5.1): the answer spans two turns, the request out and the result in. So the step that takes the result checks the connection's fence **before** it counts the answer and encodes it, not only before the enqueue (P13: an encode failure of an ended connection's answer would fail the land). The same holds for the intake's ACK and error, which come back after `submitAction`'s await.
 - **Open questions:**
   - **Two lifetimes, kept apart** (M4). The intake (submit, then the sequence) and the pending answer have different lifetimes. Holds release only when an instance exits, so the intake and the answer can't share one instance's hold. Two instances, or an answer that holds nothing?
-  - **The pending sequence's consumer, exactly once** (M3). Today `awaitActionResult` is started even after the connection ended (TA:7141–7177; `KeeperOwner.swift:273–285, 329–344`), so the keeper's result is consumed. An abandoned instance must not leave it unconsumed. Extend `TransportAdapterActionJobTests:326–344` with an abandonment before the result.
+  - **The pending sequence's consumer, exactly once** (M3). *Answered by M2 (rev 6.2).* Today `awaitActionResult` is started even after the connection ended (TA:7141–7177; `KeeperOwner.swift:273–285, 329–344`), so the keeper's result is consumed. An abandoned instance must not leave it unconsumed. Extend `TransportAdapterActionJobTests:326–344` with an abandonment before the result.
   - **Identities** (M5). Which identity guards the answer: the connection, the membership, or the admission? A17's sender ticket stays. The event error reply keeps a membership guard (#1039).
   - **q2's generation** (M6). Where does the originating connection's generation cross the router (`WebSocketTransport.swift:625–631, 947–955`; `LandRouter.swift:784–785, 1842–1879`)? A supersede at registration misses the replacement window.
   - **A disconnect while the intake is held** (Review's should, Codex S1). The intake can wait on initialization, a freeze, or a tickless turn and drain (`KeeperOwner.swift:304–317, 353–364`). The disconnect must not wait behind it (row d1).
@@ -355,7 +357,7 @@ A prototype checked the first row (P23). It is a patch at main ca33e7d64 that bu
 - the end not marking intake-out instances (m2-3 sends or leaks a slot);
 - the abandoned job's await not requested (m2-3: the keeper's slot isn't read, `slots == 1`).
 
-**M3: land-failure closes (A30).**
+**M3: land-failure closes (A30).** *Superseded by `2026-12-14-m3-land-failure-on-core.md` (rev 1: step 1's rows, merged as #1566; rev 2: step 2 under B3-1c).*
 - **Shape:** the per-session state ends in a core step.
 - **Open questions:**
   - **Completion, not acceptance** (M7). The keeper awaits `landDidFail`, then destroys the land (`KeeperDrainFlow.swift:88, 97–126`). The call must return when the closes complete, not when an input is accepted.
@@ -523,3 +525,5 @@ Probes: none — rev 6.1's fold of Review's E1 and E2 on #1633: §5.4's server-e
 Probes: none — rev 6.1's fold of Codex's Q3 and Q4 on #1633 (second track at 9933f2651): §5.4's server-end table gains the writer ceiling, the post-join overflow (with its fallback), the disconnect-driven closes and the tombstone's eviction. These were read at main 4dfad41bb and are quoted with path:line. Q-E3 names #1632's check at f439a6973 (`AdapterMachine+Actions.swift:81–90`). The overflow fallback's delivery is marked unprobed; its probe belongs to the change that answers Q-E3.
 
 Probes: none — status update for #1630.
+
+Probes: none — rev 6.2 is a status note; its evidence is the M3 plan's P8 (g), a git grep at main `ccebdb6ed`.

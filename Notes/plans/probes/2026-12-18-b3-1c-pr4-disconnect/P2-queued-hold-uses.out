@@ -1,0 +1,47 @@
+# commit 66b52bfec2e80985ff7b3a6ada89f1bb81ce658d · git grep, no build
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:174 (gate opened in the 12 lines before: 0)
+.observe(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:176 (gate opened in the 12 lines before: 0)
+.reach(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:223 (gate opened in the 12 lines before: 0)
+.observe(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:225 (gate opened in the 12 lines before: 0)
+.reach(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:432 (gate opened in the 12 lines before: 0)
+.observe(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:438 (gate opened in the 12 lines before: 0)
+let queued = run.holds.gate(.adapter(.membershipQueued))?.arrivalCount ?? -1
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:442 (gate opened in the 12 lines before: 0)
+.reach(.adapter(.membershipQueued)),
+== Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:444 (gate opened in the 12 lines before: 0)
+.reach(.adapter(.membershipQueued), count: 2),
+== Tests/SwiftStateTreeTransportTests/DifferentialHarnessHooksTests.swift:257 (gate opened in the 12 lines before: 0)
+await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) {
+== Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:78 (gate opened in the 12 lines before: 0)
+/// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
+== Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:104 (gate opened in the 12 lines before: 1)
+holds.on(.membershipQueued, arrival: 2) { await opQueued.arrive() }
+== Tests/SwiftStateTreeTransportTests/InitializeResolversLandFailureHostedTests.swift:66 (gate opened in the 12 lines before: 1)
+await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+== Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:497 (gate opened in the 12 lines before: 1)
+.on(.membershipQueued) { await queued.arrive() }
+== Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:624 (gate opened in the 12 lines before: 1)
+.on(.membershipQueued) { await queued.arrive() }
+== Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift:520 (gate opened in the 12 lines before: 1)
+.on(.membershipQueued) { await queued.arrive() }
+== Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:683 (gate opened in the 12 lines before: 1)
+await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+== Tests/SwiftStateTreeTransportTests/TransportAdapterDisconnectOwnershipTests.swift:124 (gate opened in the 12 lines before: 0)
+await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:145 (gate opened in the 12 lines before: 0)
+/// Installs adapter holds whose `.membershipQueued` arrivals pass an open gate, and returns
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:150 (gate opened in the 12 lines before: 1)
+holds.on(.membershipQueued) { await queued.arrive() }
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:350 (gate opened in the 12 lines before: 0)
+/// A join start held before its gate (at `.membershipQueued`, the lane links' `queued` link
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:357 (gate opened in the 12 lines before: 0)
+await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:639 (gate opened in the 12 lines before: 0)
+await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+== Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:902 (gate opened in the 12 lines before: 0)
+#expect(sc.holds.arrivalCount(at: .membershipQueued) == 1, "the ended attempt's start was queued")
