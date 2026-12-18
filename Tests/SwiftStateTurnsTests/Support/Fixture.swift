@@ -346,6 +346,8 @@ enum StepHooks {
 /// no `nonisolated(unsafe)` (the turn rules' machine-file rule).
 enum OwedTimerHook {
     nonisolated(unsafe) static var hook: (@Sendable () -> Void)?
+    /// What the "earlyNote" mail step calls (#1694 H5's trace row), on the same terms.
+    nonisolated(unsafe) static var mailHook: (@Sendable () -> Void)?
 }
 
 /// A call's outcome as text: "success n", "cancelled", or the error ("closed", "withdrawn",

@@ -76,6 +76,9 @@ struct OwedMachine {
     mutating func handleMail(_ mail: String, _ turn: inout MailTurn<OwedMachine>) {
         steps += 1
         turn.owe("mail \(mail)")
+        // #1694 H5: a mail step whose hook queues a send to this core, which steps in the take's
+        // segment and emits (a mail step can't emit itself).
+        if mail == "earlyNote" { OwedTimerHook.mailHook?() }
         // R16: mail that closes the timer's key, which invalidates a head taken for it.
         if mail == "endTimer" { turn.end("t") }
     }
