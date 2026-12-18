@@ -228,6 +228,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 let work = beginHostWork(category: .joinAnswer)
                 let end = host.attemptEnd
                 let handle: KeeperJoinHandle?
+                #if DEBUG
+                commitSeamsForTesting.removeValue(forKey: .beforeJoinAdvance)?(self)
+                #endif
                 if end?.advance(to: .keeperStarted) == false {
                     handle = nil
                 } else {
@@ -271,6 +274,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     return try await self.joinAnswered(answer, thrown: thrown, end: end, work: work, slot: slot)
                 }
                 flowBehavior.joinStartHosts.withLock { $0[key]?.completion = completion }
+                #if DEBUG
+                commitSeamsForTesting.removeValue(forKey: .afterJoinLaunch)?(self)
+                #endif
             case let .flipTimedOut(session, ticket):
                 #if DEBUG
                 commitSeamsForTesting.removeValue(forKey: .beforeFlipTimeoutDelivery)?(self)
@@ -443,6 +449,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// The timeout seam sees the committed record before any host work or waiter notification.
     package enum CommitSeamPoint: Hashable, Sendable {
         case afterPlan, beforeEnqueue, beforeFlipTimerArm, beforeFlipTimeoutDelivery
+        case beforeJoinAdvance, afterJoinLaunch
     }
 
     /// Tests only: each runs once, synchronously, at its point, on the adapter's actor. Nothing

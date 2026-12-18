@@ -939,14 +939,14 @@ struct JoinOwedCommandEndsTests {
 
 extension JoinEndChainFixture {
     /// The fixture's join with the router's attempt mark passed in, as the router passes it.
-    func admit(attemptEnd: JoinAttemptEnd, session: SessionID? = nil, client: ClientID? = nil) -> Task<TransportAdapter.JoinResult?, any Error> {
+    func admit(attemptEnd: JoinAttemptEnd, number: UInt64 = 1, session: SessionID? = nil, client: ClientID? = nil) -> Task<TransportAdapter.JoinResult?, any Error> {
         let session = session ?? self.session, client = client ?? self.client
         return Task { [adapter, player] in
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
                 authInfo: nil, connectionGeneration: nil,
                 joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
-                joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+                joinAttempt: number, joinDeadline: nil, attemptEnd: attemptEnd)
         }
     }
 
@@ -1234,3 +1234,163 @@ private struct WindowRecordingConnection: WebSocketConnection {
     }
 }
 
+extension JoinOwedCommandEndsTests {
+    #if DEBUG
+    enum GapEnd: Sendable { case retry, disconnect, teardown }
+
+    @Test("J9/J12/J13: expiry at handoff has one answer and no keeper work", arguments: [GapEnd.retry, .disconnect, .teardown])
+    func expiryAtHandoff(_ ender: GapEnd) async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        if ender == .retry {
+            try #require(try await f.admit(attemptEnd: JoinAttemptEnd()).value != nil)
+            await f.adapter.waitForOutboundIdleForTesting()
+            try #require(await f.adapter.memberJoinAttempt(of: f.session) == 1)
+        }
+        let joins = await f.keeper.currentState().joins
+        let attempts = await f.transport.mappingAttempts
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
+        let end = JoinAttemptEnd()
+        await f.adapter.setCommitSeamForTesting(.beforeJoinAdvance) { _ in
+            #expect(end.expire() == .timedOut)
+        }
+        let join = f.admit(attemptEnd: end, number: 2)
+        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        #expect(await f.adapter.memberJoinAttempt(of: f.session) == 2)
+        switch ender {
+        case .retry: break
+        case .disconnect:
+            await f.transport.handleDisconnection(sessionID: f.session)
+            #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty })
+            let fixture = FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter, webSocket: f.transport))
+            #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+        case .teardown:
+            await f.adapter.endSessionTicketsForTeardown()
+        }
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result })
+        #expect(try await join.value == nil)
+        if ender == .retry { #expect(await f.adapter.memberJoinAttempt(of: f.session) == 1) }
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1)
+        #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(await f.keeper.currentState().joins == joins)
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.transport.mappingAttempts == attempts)
+        #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
+    }
+
+    @Test("J5/J16: the handle and completion exist in the launch segment")
+    func launchPublishedBeforeReturn() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let observed = TestGate()
+        await f.adapter.setCommitSeamForTesting(.afterJoinLaunch) { adapter in
+            let key = adapter.joinAttemptHosts.first?.key
+            #expect(key.flatMap { adapter.joinAttemptHosts[$0]?.handle } != nil)
+            let published = adapter.flowBehavior.joinStartHosts.withLock { hosts in
+                key.flatMap { hosts[$0]?.completion } != nil
+            }
+            #expect(published)
+            observed.open()
+        }
+        let join = f.admit()
+        try #require(await withinHangBound { _ = await join.result })
+        #expect(try await join.value?.playerID == f.player)
+        #expect(observed.isOpened)
+    }
+    #endif
+
+    @Test("J15: a finished writer refuses the bound marker and answers landClosed")
+    func finishedWriterAtBind() async throws {
+        let f = await JoinEndChainFixture()
+        let gate = await f.connectAndHoldTheTransportStep()
+        defer { gate.open() }
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        let writer = await f.adapter.outboundWriter
+        try #require(await writer.finish(timeout: testHangBound))
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result })
+        await #expect(throws: JoinFlipError.landClosed) { _ = try await join.value }
+        #expect(await f.transport.mappingAttempts == 0)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+}
+
+extension JoinOwedCommandEndsTests {
+    @Test("J7/J8: a retired start's late outcome leaves the replacement handle and caller intact")
+    func lateOldAnswerIsIndependent() async throws {
+        let f = await JoinEndChainFixture(denies: true)
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let first = TestGate(), second = TestGate()
+        defer { first.open(); second.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.joinAnswerStep, arrival: 1) { await first.arrive() }
+            .on(.joinAnswerStep, arrival: 2) { await second.arrive() }
+            .hook)
+        let old = f.admit()
+        try #require(await first.waitForArrivals(1, within: testHangBound))
+        // Synthesize the removal before its caller resumes. Production currently
+        // serializes attempts on the same session until the answer's decision.
+        guard case .attempt(let retired?)? = await f.adapter.sessionsQuery("J8", .dropJoinAttempt(f.session)) else {
+            Issue.record("no old attempt")
+            return
+        }
+        await f.adapter.sessionsQuery("J8", .dropJoinStart(retired.startKey))
+        let fresh = f.admit()
+        try #require(await second.waitForArrivals(1, within: testHangBound))
+        let key = try #require(await f.adapter.sessionsRead { $0.joinAttempts[f.session]?.startKey })
+        #expect(key != retired.startKey)
+        first.open()
+        try #require(await withinHangBound { _ = await old.result })
+        #expect(try await old.value == nil)
+        #expect(await f.adapter.sessionsRead { $0.joinAttempts[f.session]?.startKey } == key)
+        #expect(await f.adapter.joinAttemptHosts[key]?.handle != nil)
+        #expect(await f.adapter.joinAttemptHosts[retired.startKey] == nil)
+        #expect(await f.adapter.hostWork[.joinAnswer].outstanding == 1)
+        second.open()
+        try #require(await withinHangBound { _ = await fresh.result })
+        #expect(try await fresh.value == nil)
+        #expect(await f.adapter.joinAttemptHosts.isEmpty)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
+    }
+}
+
+extension JoinOwedCommandEndsTests {
+    @Test("J10: disconnecting a full set of starts admits a new join before any old answer returns")
+    func disconnectedStartsReleaseCapacity() async throws {
+        let f = await JoinEndChainFixture(denies: true)
+        let gate = TestGate()
+        defer { gate.open() }
+        let limit = LandTurnCoreLimits.queueLimit
+        await f.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
+        var calls: [Task<TransportAdapter.JoinResult?, any Error>] = []
+        for n in 1...limit {
+            let session = SessionID("held-\(n)"), client = ClientID("held-\(n)")
+            await f.adapter.onConnect(sessionID: session, clientID: client)
+            calls.append(f.admit(attemptEnd: JoinAttemptEnd(), number: UInt64(n), session: session, client: client))
+            try #require(await gate.waitForArrivals(n, within: testHangBound))
+        }
+        try #require(await f.adapter.sessionsRead { $0.joinStarts.count } == limit)
+        for n in 1...limit {
+            await f.adapter.onDisconnect(sessionID: SessionID("held-\(n)"), clientID: ClientID("held-\(n)"))
+        }
+        #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty })
+        #expect(await f.adapter.hostWork[.joinAnswer].busy == limit)
+        await f.adapter.installHolds(nil)
+        await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
+        let fresh = f.admit(attemptEnd: JoinAttemptEnd(), number: UInt64(limit + 1))
+        try #require(await withinHangBound { _ = await fresh.result })
+        #expect(try await fresh.value == nil)
+        #expect(await f.adapter.staleJoinAttemptsRefused == 0)
+        gate.open()
+        for call in calls { #expect(try await call.value == nil) }
+        #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
+    }
+}

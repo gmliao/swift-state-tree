@@ -222,3 +222,51 @@ extension JoinStartCommitTests {
     }
 }
 #endif
+
+@StateNodeBuilder
+struct JoinKickState: StateNodeProtocol {
+    @Sync(.perPlayerSlice()) var owners: [PlayerID: String] = [:]
+    @Sync(.broadcast) var joins: Int = 0
+}
+
+extension JoinStartCommitTests {
+    @Test("K4: two takeovers rebind the slot and sync the new owner before the last drain")
+    func twoKicksAndDrain() async throws {
+        let definition = Land("kick-rebind", using: JoinKickState.self) {
+            AccessControl { UnverifiedTakeover() }
+            Rules {
+                OnJoin { state, ctx in
+                    state.owners[ctx.playerID] = ctx.sessionID.rawValue
+                    state.joins += 1
+                }
+                OnLeave { state, ctx in state.owners.removeValue(forKey: ctx.playerID) }
+            }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: JoinKickState())
+        let player = PlayerID("p")
+        let adapter = h.adapter
+        let fixture = FixtureSettle(FixtureCores(keeper: h.keeper, adapter: adapter))
+        try #require(try await h.join("p", session: "s0") != nil)
+        let slot = try #require(await adapter.getPlayerSlot(for: player))
+        var previous = try #require(await adapter.lastSentPerPlayerSnapshotForTesting(player))
+        for n in 1...2 {
+            let session = SessionID("s\(n)")
+            try #require(try await h.join("p", session: session.rawValue) != nil)
+            try #require(await fixture.settle().isSettled)
+            #expect(await adapter.getPlayerSlot(for: player) == slot)
+            #expect(await adapter.membershipSessionIDs(for: player) == [session])
+            #expect(await adapter.sessionTicketForTesting(SessionID("s\(n-1)")) == nil)
+            let current = try #require(await adapter.lastSentPerPlayerSnapshotForTesting(player))
+            #expect(current != previous)
+            previous = current
+            #expect(try await h.land.state.owners[player] == session.rawValue)
+            #expect(try await h.land.state.joins == n + 1)
+        }
+        await adapter.onDisconnect(sessionID: SessionID("s2"), clientID: ClientID("s2"))
+        try #require(await fixture.settle().isSettled)
+        #expect(await adapter.lastSentPerPlayerSnapshotForTesting(player) == nil)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        #expect(await adapter.membershipLanesForTesting().allFree)
+        try await h.land.finish()
+    }
+}
