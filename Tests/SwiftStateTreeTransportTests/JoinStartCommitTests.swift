@@ -1,10 +1,12 @@
 import Foundation
+import Logging
+import Synchronization
 import Testing
 import SwiftStateTreeTestSupport
 import SwiftStateTreeTesting
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
-import SwiftStateTurns
+@testable import SwiftStateTurns
 
 @Suite("Join start commit (#546 B3-1c)")
 struct JoinStartCommitTests {
@@ -162,3 +164,61 @@ private struct JoinAnswerOwnershipTests {
         try await h.land.finish()
     }
 }
+
+#if DEBUG
+private final class JoinStartLogProbe: Sendable {
+    let check = Mutex<(@Sendable () -> Bool)?>(nil)
+    let events = EventLog()
+}
+
+private struct JoinStartLog: LogHandler {
+    let probe: JoinStartLogProbe
+    var logLevel: Logger.Level = .info
+    var metadata: Logger.Metadata = [:]
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+        let name: String
+        if event.message.description.hasPrefix("Session registered via Router:") {
+            name = "bound"
+        } else if event.message.description == "Join refused: the session is already joined as another player" {
+            name = "refusal"
+        } else { return }
+        let check = probe.check.withLock { $0 }
+        probe.events.append(check?() == true ? "unsafe " + name : name)
+    }
+}
+
+extension JoinStartCommitTests {
+    @Test("B6/J11: the bound log and the one alreadyJoined warning run outside model and command")
+    func joinLogCallbacks() async throws {
+        let probe = JoinStartLogProbe()
+        let definition = Land("start-log", using: JoinAnswerSlotState.self) { Rules {} }
+        let h = try await AdapterTestHarness(definition, initialState: JoinAnswerSlotState(),
+                                             logger: Logger(label: "start") { _ in JoinStartLog(probe: probe) })
+        probe.check.withLock { check in
+            check = { [weak adapter = h.adapter] in
+                guard let adapter else { return true }
+                return adapter.assumeIsolated { isolated in // lint-allow: turns-isolated: inspect the synchronous adapter log callback
+                    isolated.core.isStepping || (isolated.core.binding?.delivery.runningOwed ?? isolated.core.runningOwed)
+                }
+            }
+        }
+        try #require(try await h.join("p", session: "s") != nil)
+        do {
+            _ = try await h.adapter.admitJoin( // keeper-entry: allow the same session twice, outside the harness's unique client keys
+                playerSession: PlayerSession(playerID: "other"), clientID: ClientID("s"),
+                sessionID: SessionID("s"), authInfo: nil, joinResponse: { _, _ in Data() }
+            )
+            Issue.record("the second player joined on the same session")
+        } catch JoinError.alreadyJoined {}
+        #expect(probe.events.events == ["bound", "refusal"])
+        #expect(await h.adapter.staleJoinAttemptsRefused == 0)
+        #expect(await h.adapter.joinStartsUnmapped == 0)
+        try await h.land.finish()
+    }
+}
+#endif
