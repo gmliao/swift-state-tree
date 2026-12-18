@@ -1,6 +1,6 @@
 # B3-1c PR 4: the disconnect decides in `detach` and owes `.keeperLeave`; its lanes stay held until `.leaveCompleted` (#546)
 
-Status: open · rev 0.1 · plan only. Rev 0.1 records Main's answer to Q4 (see Rev 0.1 below).
+Status: open · rev 0.2 · plan only. Rev 0.1 records Main's answer to Q4; rev 0.2 folds Review's NOT YET (the flip timer's arm, Q1–Q3; see Rev 0.2 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "disconnect (PR 4)": arm 2 of P3, S2, S4, K1–K7, rows D1–D7 and D10–D13, and DI-8 (`origin/plan/b31c-v6` @ `c5748d0a8`). Also #546's design inputs D8 and D9 (issuecomment-7826691206).
@@ -71,7 +71,7 @@ The apply runs in the commit's step through PR 1's model functions, with no `Tur
 | 1690–1692 `memberEntry` | read into the plan | — |
 | 1617–1619 `connectionGenerations`, `ended`, `memberJoinAttempts` | removed or inserted | — |
 | 1621 `routerAnswerOwed` | removed | — |
-| 1622 `failInTurnJoin(…, .disconnected, removeRecord: true)` | PR 1's model part (the joining record, the router's answer, the ticket, the membership's joined player, the slot release) | `.discardHeld(session, includingQueued: true)` (TA:2263) and the waiter's resolve via 0b's `prepare(.failure(.disconnected))`, whose `notify` runs in `runOwed` (D9) |
+| 1622 `failInTurnJoin(…, .disconnected, removeRecord: true)` | PR 1's model part (the joining record, the router's answer, the ticket, the membership's joined player, the slot release) | `.discardHeld(session, includingQueued: true)` (TA:2263) and the waiter's resolve via 0b's `prepare(.failure(.disconnected))` (Q2). `prepare` returns `(arm, notify)`: `notify` runs in `runOwed`, and the arm, the waiter's live `.flipTimer(arm)` key, goes in the plan (`plan.flipArm`) and is ended in `disconnectEnds`' step (D4). Today `resolve` ends it with `coreSend(.cancelFlipTimeout(arm))` (TA:789–795); neither the apply (no `Turn`) nor `runOwed` (C5) can |
 | 1700–1707 the unbind: the player read, the player's version (K2), `invalidateMembership`, `unregisterSession` | model functions (K1) | K2: `plan.playerVersion`; the command counts `droppedPlayerEvents` with `pendingEventManager` against that version, and the log in `.leaveCompleted` reads it |
 | 1627 `endInboundQueue` | `endInboundQueue(session)` (AdapterMachine+Inbound.swift:141) | K3: its dropped count goes in `plan.counters` |
 | 1628 `inboundClosedSessions.remove` | `inboundClosed.remove` (K4) | — |
@@ -84,14 +84,14 @@ The apply runs in the commit's step through PR 1's model functions, with no `Tur
 - the session lane's and `.membership`'s owner becomes `.leaving(ticket)` (D6);
 - the apply owes `.keeperLeave(plan, ticket)`.
 
-**For a session that wasn't joined** (no player): no ticket, and the lanes free at the exit. Today's "was not joined" log moves to the command.
+**For a session that wasn't joined** (no player): no ticket, and the lanes free at the exit. Today's "was not joined" log moves to the command. When the apply still has keys to end (a `plan.flipArm`, or an awaiting action marked `connectionEnded`), it owes `.endSessionKeys(session, arm)`. Its arm opens a `HostWork` identity and launches one task, whose one await is the same `disconnectEnds(session, arm)` entry (D4).
 
 `#1069 r1`'s order (unbind before any mailbox-taking query) holds by construction: the unbind and the rest are one step (K1).
 
 The order of the owes:
 1. `.cancelJoin`;
 2. `.discardHeld`, then the waiter's `notify`;
-3. `.keeperLeave`.
+3. `.keeperLeave` (or `.endSessionKeys` for a session that wasn't joined).
 
 `runOwed` runs them in that order. Today's order is the same: the cancel, then the discard inside `failInTurnJoin`, then the leave after `detach` returns.
 
@@ -101,7 +101,11 @@ A new `AdapterMachine.Owed` case. Its arm in `runOwed` runs synchronously and en
 1. Open a `HostWork` identity for the ticket (K7) and create the leave's completion slot `leaveHosts[ticket]` (D5).
 2. Add `plan.counters` to the host counters (K3). Count `droppedPlayerEvents` against `plan.playerVersion` (K2), and store it in `leaveHosts[ticket]`.
 3. Launch one task that, in order:
-   1. `await adapter.disconnectEnds(ticket)`: an answered entry, `.retireSessionActions(ticket)`. Its step retires each of the session's actions that is still awaiting, the `endActions` loop (ACT:97–104) under `connectionEnded`. A stale ticket (the lane owner isn't `.leaving(ticket)`) does nothing. The `actionsEnded` trace (TA:1632) moves here.
+   1. `await adapter.disconnectEnds(session, plan.flipArm)`: an answered entry, `.endSessionKeys(session, arm)`. Its step:
+      - ends the flip timer, `if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }`, as 0b's `.endSuperseded(…, arm:)` does (0b AdapterMachine.swift:581–582);
+      - retires each of the session's actions that is marked `connectionEnded` and still awaiting (the `endActions` loop, ACT:97–104).
+      
+      It is stale-safe by its keys rather than by the ticket: an arm is ended only while live, and a reconnect's new actions aren't marked `connectionEnded`. The `actionsEnded` trace (TA:1632) moves here.
    2. `let outcome = await keeperLeaveOutcome(plan, keeper)`: today's `keeperLeave` (TA:1727–1748), wrapped so that it never throws. A keeper failure, `landClosed` and the task's cancellation each become a `LeaveOutcome`.
    3. `await adapter.leaveCompleted(ticket, outcome)`: an answered entry, `.leaveCompleted(ticket, outcome)`.
    
@@ -135,6 +139,7 @@ Today `_onDisconnectImpl` returns once the keeper's leave returned and the playe
 - The wait is the caller's, after its reply. It is not a wait inside the flow, so rule 6 holds.
 - The completion exists before the caller resumes: `runOwed` creates it at the commit entry's hand-off, and the caller runs on the adapter's actor after that entry ends (PR 3's D5 argument).
 - A `.none` plan has no ticket, and the caller returns at once, as today.
+- `_onDisconnectImpl` writes nothing after the await: it returns, or logs the commit's failure as today (TA:1598–1603). It has the same shape as M3's `landDidFail` (#1696), where the caller awaits a completion after its reply.
 - Mutant: create the slot in the task → the caller finds none and returns early (row D14 red).
 
 ## D6. The lanes
@@ -158,8 +163,25 @@ Today `_onDisconnectImpl` returns once the keeper's leave returned and the playe
 - **The `queued` lane link's `holds.at`:**
   - it is the last LinkWorkerAwaitLint entry this PR removes (P1 (k): `removedBy` "PR 2 and PR 4 … the later one removes it");
   - its seam `.membershipQueued` has 23 uses in 9 test files (P1 (i)), in the join, flip-timeout and disconnect suites;
-  - the replacement: a park probe. Tests wait until the item's place shows in `membershipLanesForTesting` (a bounded `within:` wait on the snapshot) instead of a hold in the link (Q3);
-  - the code PR lists every use and what it now waits on.
+  - **The replacement (Q3):** an event-driven `waitForSettle` on the lane snapshot. The check reads the item's place in the lanes and answers when it shows; `within:` is only a hang guard, never the signal. It is re-checked at each settle check, so no timing decides it.
+  - **Uses where the hold stopped an item that would otherwise run** (a closed gate; P2). Each gets its own hold, or is shown to need none:
+
+    | Use | What the hold stopped | After PR 4 |
+    |---|---|---|
+    | DifferentialHarnessHooksTests.swift:257 | B's leave, before A's leave was released, to force B before A | none needed: wait until B's place shows, then open `gateA`; A's leave queues behind B's |
+    | TransportAdapterDisconnectOwnershipTests.swift:124 | S2's start, while the disconnect's keeper leave is held | none needed: the start parks at its session lane behind the disconnect's `.leaving` owner (D6); wait for its place |
+    | TransportAdapterRegisterSessionTests.swift:357 | a join start with its place, before its gate (the teardown's walk ends it) | its own hold: a predecessor. A held disconnect of an earlier connection under the ID owns the lane as `.leaving`, so the start parks at its gate with its place; wait for the place |
+    | TransportAdapterRegisterSessionTests.swift:639 | the same, for the teardown's sweep before the commit | the same predecessor hold |
+
+  - **The other uses only observe** (an open gate that counts arrivals), and become the snapshot wait:
+    - HeldLeaveResolverLaneTests:104;
+    - InitializeResolversLandFailureHostedTests:66;
+    - JoinEndChainTests:497, 624;
+    - LandRouterJoinTimeoutTests:520;
+    - TakeoverRetiresOldSessionTests:683;
+    - RegisterSession's `queuedSignal` helper (:150, 9 callers) and :902's arrival count;
+    - DiffScenarios' `.observe`/`.reach` steps (:174–176, 223–225, 432–444), which get a lane-place step in the differential vocabulary.
+  - The code PR lists each use with its new wait.
 - **The implicit-order sweep** (`sst-core-change` step 4) covers the moved order. The leave and the clear now run after the flow's commit, in a task. Rows that read keeper state right after a disconnect's flow (not its caller) now wait on the completion.
 
 ## D8. Sites that change
@@ -201,6 +223,7 @@ The spec's rows D1–D7, D10–D13, each with its spec mutant, plus:
 | D15 (K2) | a player with queued `.player` events disconnects while another session of the player stays; the log's `droppedPlayerEvents` equals the count before the invalidate | count after the apply's invalidate → 0 |
 | D16 (K3) | the disconnect counter and the inbound end's dropped count reach the host counters once per disconnect | drop `plan.counters` |
 | D17 (D2) | the `.none` verdicts (no client, a takeover, an older connection) write nothing, owe nothing, free the lanes at the exit, and the caller returns at once | owe `.keeperLeave` for `.none` → a keeper leave runs |
+| D19 (the arm) | a joining session (its flip timer armed) disconnects, joined and not joined: after the disconnect no `.flipTimer` key is live (the timers at baseline), and `harnessSettle` (AdapterTestPort.swift:40–47) settles before the flip deadline | drop the arm (don't end it in `disconnectEnds`) → a live `.flipTimer` until the deadline; the settle waits (red under the row's bound) |
 | D18 (D6) | the land failure while a `.leaving` owner holds the lanes: the core's end clears it, and the queued reconnect's chain ends with the core | skip the clear → the snapshot keeps the owner |
 | X1 | ActFreezeLint 2; LinkWorkerAwaitLint 3; 0b's lint lists `.keeperLeave`'s three awaits | the lints' own |
 
@@ -224,9 +247,9 @@ It opens after PR 3 merges.
 
 ## Open questions
 
-- **Q1 (Review):** D5 keeps `onDisconnect`'s contract (it returns after the leave completes) with a completion the caller awaits after its reply. The spec says "the flow ends at the commit" and doesn't name the caller's wait. The alternative is returning at the commit, which moves the router's shutdown count (`disconnectForwardsInFlight`), `leaveFinished` and 114 test calls onto a new wait.
-- **Q2 (Review):** D3 moves `failInTurnJoin`'s waiter resolve into 0b's `prepare`/`notify`, with `notify` run in `runOwed`. 0b's `JoinWaiter.prepare` is written for the flip's outcome (`Result<Void, JoinFlipError>`); `.disconnected` is one of `JoinFlipError`'s cases (TransportEnvKeys.swift:95). Confirm the reuse.
-- **Q3 (Review):** D7 replaces the `queued` link's hold (23 test uses) with a bounded wait on the lane snapshot. The alternative is a `HoldPoint` in the gate's park, but the engine's gate has no host hook today.
+- **Q1: answered by Review.** Keep the contract: the caller awaits the completion after its reply, like M3's `landDidFail` (#1696), and `_onDisconnectImpl` writes nothing after the await (D5).
+- **Q2: answered by Review.** Reuse 0b's `prepare`/`notify`, with the arm carried in the plan and ended in `disconnectEnds`' step (D3, D4).
+- **Q3: answered by Review.** An event-driven `waitForSettle` on the lane snapshot (`within:` only as a hang guard). The uses where the hold stopped an item are listed, each with its own hold or shown to need none (D7).
 - **Q4: answered by Main.** K7's wiring is PR 4's first commit, with its own commit and rows (D9). A separate #1665 slice only if that commit had to touch code that exists before PR 4 and that PR 1–3 would conflict with. It doesn't (D9).
 
 ## Probes
@@ -264,4 +287,15 @@ Probes: none — rev 0.1 records Main's answer to Q4 and places K7's wiring (D9)
 | Point | Change |
 |---|---|
 | Q4 | Answered by Main: K7's `HostWork` wiring is PR 4's first commit, with its own rows (D9: D13b on a stub task; D13 turns on with D4). Not a #1665 slice: it touches no code that exists before PR 4 |
+
+Probes: P2 — rev 0.2: the `.membershipQueued` uses at main `66b52bfec` (`P2-queued-hold-uses.sh`, output `P2-queued-hold-uses.out`: each use, and whether its gate is opened just before; :78, :145 and :350 are doc comments; DiffScenarios' `.observe` installs a counting gate) to sort them into stops (a closed gate) and observations (an open gate); D7's tables. Review's facts (TA:789–795, 0b's `.endSuperseded`, AdapterTestPort.swift:40–47) are cited by line.
+
+## Rev 0.2 (Review's NOT YET)
+
+| Point | Change |
+|---|---|
+| Must-fix: the flip timer arm (Review :74) | `prepare` returns the arm. The plan carries it (`plan.flipArm`), and `disconnectEnds`' step ends `.flipTimer(arm)` while live, as 0b's `.endSuperseded(…, arm:)` does. A session that wasn't joined but has keys to end owes `.endSessionKeys`, whose task makes the same entry (D3, D4). Row D19: the timers at baseline, the settle before the deadline; mutant: drop the arm |
+| Q1 | Keep the contract (like `landDidFail`, #1696); `_onDisconnectImpl` writes nothing after the await (D5) |
+| Q2 | Reuse `prepare`/`notify` with the arm (D3) |
+| Q3 | An event-driven `waitForSettle` on the lane snapshot. The 4 stopping uses each get their own hold or none; the rest are observations (D7) |
 
