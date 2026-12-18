@@ -685,6 +685,10 @@ extension LinkWorkerAwaitLint {
     static let interimCommands: [CommandKey: CommandTasks] = [:]
     /// Task-launching functions a command arm may call, by (path, command, callee), each with why.
     static let commandLaunchers: [Launcher: String] = [
+        Launcher(path: adapterPath, command: "startJoin", callee: "beginHostWork"):
+            "#1692 registers the answer and signals settle waiters synchronously before launch",
+        Launcher(path: adapterPath, command: "startJoin", callee: "end?.advance"):
+            "The name scan includes other advance methods. JoinAttemptEnd.advance only changes the locked phase",
         Launcher(path: adapterPath, command: "startJoin", callee: "keeper.makeJoin"):
             "#1703 launches the keeper synchronously before returning the join start completion",
         Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
