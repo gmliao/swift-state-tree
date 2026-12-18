@@ -198,7 +198,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// The last join attempt number issued (`JoinAttempt.number`).
-    private var lastJoinAttempt: UInt64 = 0
+    private(set) var lastJoinAttempt: UInt64 = 0
 
     /// Forced-interleaving hold points (tests only; a no-op unless installed).
     private var holds = HoldPoints<LandRouterHoldPoint>()
@@ -1296,6 +1296,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // answers this attempt can suppress its router error.
             if admissionEnd?.isAnsweredByClose == true {
                 endAttempt(sessionID)
+                refusedSessions.insert(sessionID)
                 logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
                 return
             }

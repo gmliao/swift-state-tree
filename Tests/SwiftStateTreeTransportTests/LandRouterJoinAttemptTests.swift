@@ -297,6 +297,11 @@ struct LandRouterJoinAttemptTests {
         await h.transport.flushSessionQueues()
         #expect(await connection.closeCodes.isEmpty)
         #expect(await connection.frames.isEmpty)
+        let attempt = await h.router.lastJoinAttempt
+        let retry = try h.joinFrame("retry-held", player: "p2")
+        try #require(await withinHangBound { await h.router.onMessage(retry, from: session) })
+        #expect(await h.router.framesDroppedAfterRefusalForTesting == 1)
+        #expect(await h.router.lastJoinAttempt == attempt)
         close.open()
         try #require(await connection.waitUntilClosed())
         #expect(await connection.closeCodes == [4016])
