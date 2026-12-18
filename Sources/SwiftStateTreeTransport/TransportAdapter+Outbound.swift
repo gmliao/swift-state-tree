@@ -157,7 +157,10 @@ extension TransportAdapter {
     /// A `generation` other than the one recorded for the session is an older connection's: a
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
-    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
+    /// `endsInbound`: the session's inbound closes and its queue ends in the same step; the
+    /// frames that queue held are returned (an inbound overflow's close).
+    @discardableResult
+    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil, endsInbound: Bool = false) -> Int {
         // One query, the site's first statement (Review SHOULD-4 on #546 B3-1c PR 1): the
         // older-connection checks (#911; #1097, I1), the close generation, the owed answer's take
         // (#546 B3-3d §R6.2: a failed take sends and closes nothing), the attempt's close mark and
@@ -168,7 +171,7 @@ extension TransportAdapter {
         // #546 B3-1c PR 1 commit 5): the frame with its close, or the close behind the queued
         // frames for a session that had ended (#911); its command enqueues it, and on a refused
         // enqueue closes detached.
-        guard case .finalFrame(let facts?)? = modelQuery("sendFinalFrameAndClose", .finalClose(sessionID, generation: generation, owedBy: owedBy, frame: data, FinalCloseSpec(kind: kind, close: close))) else { return }
+        guard case .finalFrame(let facts?)? = modelQuery("sendFinalFrameAndClose", .finalClose(sessionID, generation: generation, owedBy: owedBy, frame: data, FinalCloseSpec(kind: kind, close: close), endsInbound: endsInbound)) else { return 0 }
         #if DEBUG
         noteTakeProbeForTesting("finalFrame", "start")
         #endif
@@ -177,6 +180,7 @@ extension TransportAdapter {
         #if DEBUG
         noteTakeProbeForTesting("finalFrame", "step")
         #endif
+        return facts.inboundDropped
     }
 
     /// A frame for `sessionID`, stamped with the connection generation recorded for it.

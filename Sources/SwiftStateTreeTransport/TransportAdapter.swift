@@ -4029,9 +4029,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if queued.count + 1 > limit.count || queued.bytes + message.count > limit.bytes {
             // The queue ends and counts what it held; this frame is dropped too.
             // Terminal in this segment: no later frame of the session is dispatched.
-            // One query (#546 B3-1c PR 1 commit 4d): the inbound close and the queue's end.
-            if case .count(let dropped)? = modelQuery("queueBehindDrain", .closeInboundQueue(sessionID)) {
-                inboundDroppedForJoiningSessions += dropped
+            // One query (Review N10 on #546 B3-1c PR 1 commit 5): the error is encoded first
+            // (host work, no state), then the inbound close, the queue's end and the final
+            // frame are one step; the warning runs after it (#1705).
+            let error = ErrorPayload(
+                code: .inboundOverflow,
+                message: "Too many frames were sent while the join completed"
+            )
+            let encoded = errorReplyEncodingFaultForTesting ? nil : try? messageEncoder.encode(TransportMessage.error(error))
+            if let data = encoded {
+                inboundDroppedForJoiningSessions += sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID, endsInbound: true)
+            } else {
+                if case .count(let dropped)? = modelQuery("queueBehindDrain", .closeInboundQueue(sessionID)) {
+                    inboundDroppedForJoiningSessions += dropped
+                }
+                closeSessionDetached(sessionID, generation: nil)
             }
             inboundDroppedForJoiningSessions += 1
             inboundOverflowClosures += 1
@@ -4039,16 +4051,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "sessionID": .string(sessionID.rawValue),
                 "queued": .stringConvertible(queued.count),
             ])
-            let error = ErrorPayload(
-                code: .inboundOverflow,
-                message: "Too many frames were sent while the join completed"
-            )
-            if !errorReplyEncodingFaultForTesting,
-               let data = try? messageEncoder.encode(TransportMessage.error(error)) {
-                sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
-            } else {
-                closeSessionDetached(sessionID, generation: nil)
-            }
             return
         }
         coreSend("inboundQueued", .inboundQueued(sessionID, message))

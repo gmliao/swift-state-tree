@@ -124,6 +124,8 @@ package struct FinalFrameFacts: Sendable {
     let wasEnded: Bool
     /// A started attempt the close cancels (its host handle).
     let cancelKey: UInt64?
+    /// Frames the session's inbound queue held, when the step ended it too.
+    var inboundDropped: Int = 0
 }
 
 /// What a close's end of one session decided (#546 B3-1c PR 1 commit 4d): the land failure's

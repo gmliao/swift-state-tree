@@ -247,7 +247,9 @@ package struct AdapterMachine: FlowHost {
         /// A final frame's model part (spec §1, `finalClose`): the older-connection checks, the
         /// owed answer's take, the attempt's close mark and the ended mark, then the writer
         /// element owed. `.finalFrame`.
-        case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec)
+        /// `endsInbound`: the session's inbound closes and its queue ends in the same step (an
+        /// inbound overflow's close, Review N10 on #546 B3-1c PR 1 commit 5).
+        case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec, endsInbound: Bool)
         /// A writer drop's model part (spec §1, `writersDropped`): each session's owed answer
         /// ended, its attempt's close mark and its ended mark, and its close owed. `.closeEnds`.
         case writersDropped([SessionID])
@@ -651,8 +653,14 @@ package struct AdapterMachine: FlowHost {
                 facts.inboundDropped = endInboundQueue(s)
                 return facts
             })
-        case let .finalClose(s, generation, owedBy, frame, spec):
-            guard let facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
+        case let .finalClose(s, generation, owedBy, frame, spec, endsInbound):
+            var dropped = 0
+            if endsInbound {
+                _ = sessions.apply(.closeInbound(s))
+                dropped = endInboundQueue(s)
+            }
+            guard var facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
+            facts.inboundDropped = dropped
             turn.owe(.finalClose(s, generation: facts.generation, frame: facts.wasEnded ? nil : frame, spec))
             return .finalFrame(facts)
         case .writersDropped(let dropped):
