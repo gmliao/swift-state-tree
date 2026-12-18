@@ -101,9 +101,9 @@ extension TransportAdapter {
         }
         for sessionID in addressed {
             // By ID, as the close below: the dropped frames' generations aren't the close's.
-            markJoinAttemptClosed(sessionID, generation: nil)
+            cancelJoinAttemptForClose(sessionID, generation: nil)
             // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-            if case .owedKey(let key)? = sessionsQuery("closeDroppedWriters", .endWithoutAnswer(sessionID, closesInbound: false)) { dropRouterAnswerHost(key) }
+            if case .owedKey(let key)? = sessionsQuery("closeDroppedWriters", .endWithoutAnswer(sessionID, closesInbound: false, closingAttempt: AttemptMark(generation: nil))) { dropRouterAnswerHost(key) }
             // Through the adapter's detached close (a plain close by ID), so a test that tracks
             // detached closes can await this one too (#1399 M2).
             closeSessionDetached(sessionID, generation: nil)
@@ -136,16 +136,24 @@ extension TransportAdapter {
         // While that record is live, any other generation isn't its connection's; after its
         // connection left or was closed, only an older one is turned away (generations grow).
         if let generation, knownConnectionGeneration(of: sessionID) == nil,
-           let record = joinAttempts[sessionID], let own = record.connectionGeneration,
+           let record = joinAttempt(of: sessionID), let own = record.connectionGeneration,
            record.isLive ? generation != own : generation < own { return }
         // A waiter-backed attempt's answer: taken first, in this segment (#546 B3-3d §R6.2). A
         // failed take (the supersede, a close, the disconnect or the commit answered first)
         // sends nothing and closes nothing.
-        if let attemptEnd, !takeRouterAnswer(sessionID, attemptEnd: attemptEnd) { return }
+        // The take and the attempt's close mark are one query, the site's one take (#546 B3-1c
+        // PR 1 commit 4b-2): mail stepped at it sees neither or both.
+        let startKey = attemptEnd?.membershipItemKey
+        if attemptEnd != nil, startKey == nil { return }
         let generation = generation ?? closeGeneration(of: sessionID)
+        let cancelled = joinHandleToCancelOnClose(sessionID, generation: generation)
         // Before the early return below: an ID that ended once and joins again is still in
         // `endedSessions` until its registration.
-        markJoinAttemptClosed(sessionID, generation: generation)
+        guard case .took(true)? = sessionsQuery("sendFinalFrameAndClose", .closeForFinalFrame(
+            sessionID, startKey: startKey, closingAttempt: AttemptMark(generation: generation)
+        )) else { return }
+        if let startKey { dropRouterAnswerHost(startKey) }
+        cancelled?.cancel()
         guard !isEnded(sessionID) else {
             closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
             return

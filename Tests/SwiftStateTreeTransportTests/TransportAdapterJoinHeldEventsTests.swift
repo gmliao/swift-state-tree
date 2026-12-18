@@ -902,6 +902,6 @@ private struct CommitLogReentryHandler: LogHandler {
 
 private extension TransportAdapter {
     func admissionDeadline(_ session: SessionID) -> ContinuousClock.Instant? {
-        joinAttempts[session]?.joinDeadline
+        joinAttempt(of: session)?.joinDeadline
     }
 }
