@@ -89,7 +89,7 @@ The host keeps no writable mirror. The six acts read through `core.read` in thei
 - **Q1: the key.** `SortedMap` needs `Comparable`. Two choices:
   - **(a), recommended:** `Comparable` on `SessionID`, `PlayerID` and `ClientID`, by `rawValue`. It is the order every deterministic site already uses (P2 (c)). It is an additive public conformance, which Main approves under the public-API rule.
   - **(b):** package wrapper keys (`SessionKey`), converted at every model boundary. No public change, but a conversion at every site.
-- **`SortedSet`** is added beside `SortedMap` (SwiftStateTurns, the same file pattern, `@PlainData`, `@inlinable`), for `sessionsByPlayer`'s values. A `SortedMap<SessionID, Bool>` would work and was rejected: its values carry nothing.
+- **`SortedSet`** is added beside `SortedMap` (SwiftStateTurns, `package`, `@PlainData`, `@inlinable`; Q1), for `sessionsByPlayer`'s values. A `SortedMap<SessionID, Bool>` would work and was rejected: its values carry nothing.
 - **Iterated fields** (P1 §4): `players`, `clients`, `joining` become sorted; `joinAttempts` stays a `Dictionary` (two `contains`); the rest are key-only. The new file comes under `scripts/check-unordered-iteration.py`'s scope and `check-order-proxies.py`.
 - **Order changes a reader can see:** `allJoinedEntries()` and `sessionIDs(for:)` already sort by `rawValue`, so their order is unchanged. `joining`'s iterations at TA:5747 and TA:2270 become key-ordered where they were hash-ordered; with a unique `joinSequence` (UNKNOWN in P1) TA:2270 is order-free, and TA:5747 changes only which of two failing encodes is reported first. Both are noted, not pinned.
 
@@ -151,7 +151,7 @@ From the spec, unchanged: O1–O6 (1b), M1′ (1a), M2′ (1a for the unbind, 1b
 
 ## 7. Open questions
 
-- **Q1 (Main, public API):** `Comparable` on the three ID types by `rawValue` (§3 (a)), or wrapper keys (b)?
+- **Q1 (answered by Main, 2026-12-18):** (a), public `Comparable` on `SessionID`, `PlayerID` and `ClientID` by `rawValue`, approved under the maintainer's standing authorization for additive public API (2026-11-09). `SortedSet` is `package` in SwiftStateTurns unless something outside the package needs it. The code PR lists each new public symbol under "Public API" in its body.
 - **Q2 (Review):** the cut into 1a and 1b with two A/Bs, or one PR as the spec has it?
 - **Q3 (Review):** the start key as `JoinAttemptEnd`'s stand-in in the model (§1.2), with the assumption the code PR's first commit checks.
 
@@ -159,5 +159,7 @@ From the spec, unchanged: O1–O6 (1b), M1′ (1a), M2′ (1a for the unbind, 1b
 
 - `Notes/plans/probes/2026-12-18-b3-1c-pr1-model-move/P1-write-census.md` (`.out`): the write and iteration census of the moved fields, by context, at main `7f465b162`. Read-only (`git grep`), grep-based caller chains, no LSP (the build slot was held); UNKNOWNs marked there.
 - `Notes/plans/probes/2026-12-18-b3-1c-pr1-model-move/P2-source-facts.sh` (`.out`), git grep at main `7f465b162`, no build: (a) no ID type is `Comparable`; (b) `SortedMap`'s key bound, no production user, no `SortedSet`; (c) today's `rawValue` orders; (d) the coordinator's maps; (e) the plain-data status of the types; (f) an interim act runs with no entry open; (g) the model's per-session tables.
+
+Probes: none — rev 0.1 records Main's answer to Q1; no new fact.
 
 Probes: P1, P2 — rev 0, source probes at main `7f465b162` (P1 a grep census written by a subagent and spot-checked at TA:2252–2275 and TA:5744–5758; P2 a git grep script). Assumptions left for the code PR: `SenderTicket`'s plainness (compile), every `JoinAttemptEnd` belongs to one start (§1.2), no production adapter core refuses a nested entry (N1), the per-entry cost (A/B).
