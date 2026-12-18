@@ -1,6 +1,6 @@
 # B3-1c PR 3: the join start decides in its commit link and owes `.startJoin` (#546)
 
-Status: open · rev 0 · plan only.
+Status: open · rev 0.1 · plan only. Rev 0.1 records Main's approval of Q1 and its conditions (see Rev 0.1 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "joinStart (PR 3)", H1–H8, DI-4, DI-5 and DI-7 (`origin/plan/b31c-v6` @ `c5748d0a8`), and #546's design inputs D4, D5, D7 and D11 (issuecomment-7826691206).
@@ -55,7 +55,10 @@ This plan settles for Review:
 - **The requirement:** `nonisolated func liveConnection(of sessionID: SessionID) -> LiveConnection`, with a default extension answering `.unknown`. It sits beside `isLiveConnection` (Transport.swift:100–108, default at :156).
 - **Who answers:** WebSocketTransport answers from its ledger under the same lock as `isLiveConnection` (WST:774).
 - **The enum:** `LiveConnection` is public, `@PlainData`.
-- **Public API:** both are additive (Q1).
+- **Public API:** both are additive, approved by Main under the standing rule (Q1). The conditions:
+  - **Source compatibility:** the default extension answering `.unknown` keeps every third-party `Transport` conformer compiling unchanged.
+  - **Not `@frozen`:** `LiveConnection` stays non-frozen, so a later case is allowed by the public-enum rule.
+  - **Docs:** a `///` doc on both the requirement and the enum says that `.unknown` means "this transport keeps no connection ledger". The code PR's "Public API" section lists both, with the `docs/` entry it needs.
 
 ## D2. The validate: today's checks, in today's order
 
@@ -206,7 +209,7 @@ One PR: the spec has one per flow. `parkTestHold`'s fixture change (DI-6) goes i
 
 ## Open questions
 
-- **Q1 (Main):** `Transport.liveConnection(of:)` and the public `LiveConnection` enum. They are additive public API: a protocol requirement with a default. Under the standing rule for additive API, or the maintainer's call?
+- **Q1: approved by Main (standing rule).** `Transport.liveConnection(of:)`, with a default answering `.unknown`, and the public, non-`@frozen` `LiveConnection`, under D1's conditions.
 - **Q2 (Review):** D11's branch: a refused mapping marker makes the decision treat the join as today's unmapped start, which joins with no mapping (TA:3176's refusal only covers an ended connection). Or should a refused marker refuse the join? The writer is finished only in a teardown, where the answer is `landClosed` anyway.
 - **Q3 (Review):** DI-7: the `.unmapping(session, player, generation)` writer element, which removes a mapping only if it is still this generation's. WST has no owner-free remove by generation today (P1 (e): `unregisterSession(…, owner:)`). Add one, or have the registering element keep the owner for the decision to pass?
 - **Q4 (Review):** one `HostWork` category for the join answer (`joinAnswer`), or reuse #1692's existing category?
@@ -233,3 +236,12 @@ One PR: the spec has one per flow. `parkTestHold`'s fixture change (DI-6) goes i
   - `mapSession` and `commitMapping` have no other caller (P1 (e) shows the declarations; the code PR's first commit checks the callers with LSP).
 
 Probes: P1 — rev 0: a git grep census at main `66b52bfec` and 0b's head `129e13ed3` (`P1-join-start-sites.sh`, output `P1-join-start-sites.out`); no build (the plan changes documentation only).
+
+Probes: none — rev 0.1 records Main's answer to Q1 and its conditions; no new source fact.
+
+## Rev 0.1 (Main on Q1)
+
+| Point | Change |
+|---|---|
+| Q1 | Approved by Main (standing rule for source-compatible public additions). The conditions:<br>• the default `.unknown` keeps third-party conformers compiling;<br>• `LiveConnection` is not `@frozen`;<br>• a `///` doc on both says `.unknown` means no ledger;<br>• the code PR's Public API section lists both, with the docs entry (D1) |
+
