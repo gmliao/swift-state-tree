@@ -3209,6 +3209,24 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         )))
         do {
             _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+        } catch let refusal as JoinStartRefusal {
+            switch refusal {
+            case .stale:
+                staleJoinAttemptsRefused += 1
+                return nil
+            case .unmapped:
+                joinStartsUnmapped += 1
+                return nil
+            case .alreadyJoined(let bound):
+                logger.warning("Join refused: the session is already joined as another player", metadata: [
+                    "sessionID": .string(sessionID.rawValue),
+                    "joinedAs": .string(bound.rawValue),
+                    "requested": .string(playerSession.playerID),
+                ])
+                throw JoinError.alreadyJoined
+            case .queueFull:
+                throw TurnError.queueFull
+            }
         } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.joinStartLaneWaitLink {
             // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1

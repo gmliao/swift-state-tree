@@ -116,6 +116,13 @@ package final class AdapterHoldBox: @unchecked Sendable {
     #endif
 }
 
+enum JoinStartRefusal: Error {
+    case stale
+    case unmapped
+    case alreadyJoined(bound: PlayerID)
+    case queueFull
+}
+
 /// The worker resolves both external reads together so replay sees the same inputs.
 @PlainData
 struct StartReads: FlowValue {
@@ -314,8 +321,8 @@ extension AdapterFlowBehavior {
                 }
                 return StartReads(item: item, connection: connection, attemptEnded: end?.isEnded == true)
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
-            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in
-                .accept(())
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, reads in
+                model.sessions.validateStart(reads)
             } apply: { _, reads, _ in
                 FlowOwing(reads.item, owes: [])
             }

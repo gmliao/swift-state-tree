@@ -75,6 +75,7 @@ package struct JoinStartProjection: Sendable {
     let joinAttempt: UInt64?
     /// Refused by the start's own checks (counted there), so the caller doesn't count it stale.
     var refusedByCheck: Bool = false
+    var started: Bool = false
 }
 
 /// A join attempt's plain part (plan §1.2): every field a decision reads.
@@ -333,6 +334,31 @@ extension AdapterSessions {
             preconditionFailure("endWithoutAnswer answers .owedKey")
         }
         return CloseEndFacts(session: s, generation: generation, cancelKey: cancelKey, owedKey: owed)
+    }
+
+    /// The ledger worker has finished. From this point through apply only plain inputs
+    /// and session state participate in the decision.
+    func validateStart(_ reads: StartReads) -> FlowVerdict<JoinStartProjection> {
+        let item = reads.item
+        let session = item.session
+        guard !reads.attemptEnded, let key = item.key, let start = joinStarts[key],
+              let player = item.playerID else { return .refuse(JoinStartRefusal.stale) }
+        let direct = start.joinAttempt == nil && item.generation == nil
+        if reads.connection == .none || (direct && reads.connection == .unknown && ended.contains(session)) {
+            return .refuse(JoinStartRefusal.unmapped)
+        }
+        if let generation = item.generation, let known = connectionGenerations[session],
+           known != generation, players[session] != nil { return .refuse(JoinStartRefusal.stale) }
+        if let attempt = start.joinAttempt, staleJoinAttempt(attempt, session: session, player: player) {
+            return .refuse(JoinStartRefusal.stale)
+        }
+        guard joinAttempts[session] == nil else { return .refuse(JoinStartRefusal.stale) }
+        if let bound = players[session], bound != player {
+            return .refuse(JoinStartRefusal.alreadyJoined(bound: bound))
+        }
+        let started = joinStarts.values.count { $0.started } // unordered: count-contains
+        guard started < LandTurnCoreLimits.queueLimit else { return .refuse(JoinStartRefusal.queueFull) }
+        return .accept(start)
     }
 
     /// A join start's checks, in `makeJoinStart`'s order before 4d.
