@@ -203,7 +203,9 @@ package struct AdapterMachine: FlowHost {
         case freezeIsCurrent(generation: UInt64)
         case freezeDeferSync
         /// Clean up the old identity and stage the close in the same step.
-        case endSuperseded(SessionID, generation: UInt64?, denial: Data?, arm: UInt64?)
+        /// `owedKey`: the attempt whose owed router answer `denial` answers; the denial goes only
+        /// when that attempt still owes it here (#546 B3-1c PR 1).
+        case endSuperseded(SessionID, generation: UInt64?, denial: Data?, owedKey: UInt64?, arm: UInt64?)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
@@ -584,9 +586,10 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
-        case let .endSuperseded(session, generation, denial, arm):
+        case let .endSuperseded(session, generation, prebuiltDenial, owedKey, arm):
+            let denial = owedKey.map { sessions.takeOwed(session, $0) } == true ? prebuiltDenial : nil
             _ = sessions.apply(.endTicketAndGeneration(session))
-            _ = sessions.apply(.markEnded(session))
+            _ = sessions.apply(.endTakenOver(session))
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             let dropped = endInboundQueue(session)
             lag.removeValue(forKey: session)

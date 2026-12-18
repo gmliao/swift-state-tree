@@ -42,12 +42,52 @@ package struct AdapterSessions: Sendable {
     /// Sessions whose inbound drain was closed (an overflow or a server close).
     var inboundClosed: Set<SessionID> = []
 
+    // MARK: Join records (plan §1.2; moved in commit 4b)
+
+    /// The router join attempt each member session joined with (#97, #548): an older attempt
+    /// of the player is refused at the keeper's intake. Key-only.
+    var memberJoinAttempts: [SessionID: UInt64] = [:]
+    /// Each join start's plain part, by the start's key; the rest is the adapter's
+    /// `joinStartHosts` under the same key. Never iterated.
+    var joinStarts: [UInt64: JoinStartProjection] = [:]
+    /// The router's answer still owed for a routed attempt whose flip waiter exists (#546 B3-3d
+    /// §R6.2, #1451), by session: the owing attempt's start key, which stands for its
+    /// `JoinAttemptEnd` (plan §1.2, P3). Taken once, by whichever owner ends the attempt first.
+    var routerAnswerOwed: [SessionID: UInt64] = [:]
+
     package init() {}
+}
+
+/// A join start's plain part (plan §1.2): what the start's checks read.
+@PlainData
+package struct JoinStartProjection: Sendable {
+    let sessionID: SessionID
+    let clientID: ClientID
+    let connectionGeneration: UInt64?
+    let joinAttempt: UInt64?
+    /// Refused by the start's own checks (counted there), so the caller doesn't count it stale.
+    var refusedByCheck: Bool = false
 }
 
 /// One site's write to `AdapterSessions` (#546 B3-1c PR 1). Commit 4a: the session-end group.
 package enum SessionsWrite: Sendable {
     case markEnded(SessionID)
+    /// A taken-over session: its tombstone, and its member attempt goes.
+    case endTakenOver(SessionID)
+    case recordMemberAttempt(SessionID, UInt64)
+    case forgetMemberAttempt(SessionID)
+    case recordJoinStart(UInt64, JoinStartProjection)
+    case refuseJoinStartByCheck(UInt64)
+    case dropJoinStart(UInt64)
+    case oweRouterAnswer(SessionID, startKey: UInt64)
+    /// Takes the session's owed answer when the attempt `startKey` owes it: `.took`.
+    case takeRouterAnswer(SessionID, startKey: UInt64)
+    /// A close's end of the session, with no frame: the owed answer goes (`.owedKey`), the
+    /// tombstone is written, and the inbound side too when `closesInbound`.
+    case endWithoutAnswer(SessionID, closesInbound: Bool)
+    /// A host removal's end (after the unbind): ticket and generation go, and the owed answer
+    /// is taken when the attempt `owedKey` still owes it (`.took`).
+    case endServerClosed(SessionID, owedKey: UInt64?)
     case markEndedAndCloseInbound(SessionID)
     case closeInbound(SessionID)
     /// A session's end, its own part: generation, tombstone, inbound mark, ticket.
@@ -68,13 +108,48 @@ package enum SessionsAnswer: Sendable {
     case done
     case ticket(SessionTicket)
     case bound(replaced: UInt64?, clearedEndedMark: Bool)
+    case took(Bool)
+    /// The start key of the owed answer a write removed, nil when none was owed.
+    case owedKey(UInt64?)
 }
 
 extension AdapterSessions {
+    mutating func takeOwed(_ s: SessionID, _ key: UInt64) -> Bool {
+        guard routerAnswerOwed[s] == key else { return false }
+        routerAnswerOwed.removeValue(forKey: s)
+        return true
+    }
+
     mutating func apply(_ write: SessionsWrite) -> SessionsAnswer {
         switch write {
         case .markEnded(let s):
             ended.insert(s)
+        case .endTakenOver(let s):
+            ended.insert(s)
+            memberJoinAttempts.removeValue(forKey: s)
+        case let .recordMemberAttempt(s, attempt):
+            memberJoinAttempts[s] = attempt
+        case .forgetMemberAttempt(let s):
+            memberJoinAttempts.removeValue(forKey: s)
+        case let .recordJoinStart(key, start):
+            joinStarts[key] = start
+        case .refuseJoinStartByCheck(let key):
+            joinStarts[key]?.refusedByCheck = true
+        case .dropJoinStart(let key):
+            joinStarts.removeValue(forKey: key)
+        case let .oweRouterAnswer(s, key):
+            routerAnswerOwed[s] = key
+        case let .takeRouterAnswer(s, key):
+            return .took(takeOwed(s, key))
+        case let .endWithoutAnswer(s, closesInbound):
+            let owed = routerAnswerOwed.removeValue(forKey: s)
+            ended.insert(s)
+            if closesInbound { inboundClosed.insert(s) }
+            return .owedKey(owed)
+        case let .endServerClosed(s, owedKey):
+            tickets.end(SessionLifeKey(s))
+            connectionGenerations.removeValue(forKey: s)
+            return .took(owedKey.map { takeOwed(s, $0) } ?? false)
         case .markEndedAndCloseInbound(let s):
             ended.insert(s)
             inboundClosed.insert(s)
@@ -83,8 +158,11 @@ extension AdapterSessions {
         case .endOwnState(let s):
             connectionGenerations.removeValue(forKey: s)
             ended.insert(s)
+            memberJoinAttempts.removeValue(forKey: s)
             inboundClosed.remove(s)
             tickets.end(SessionLifeKey(s))
+            // The disconnect owns the router's answer it ends, with no frame (§R6.2).
+            return .owedKey(routerAnswerOwed.removeValue(forKey: s))
         case .endTicketAndGeneration(let s):
             tickets.end(SessionLifeKey(s))
             connectionGenerations.removeValue(forKey: s)

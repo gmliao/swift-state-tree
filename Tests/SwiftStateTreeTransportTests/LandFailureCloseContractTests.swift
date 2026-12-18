@@ -584,14 +584,14 @@ struct LandFailureCloseRoutedContractTests {
             playerID: "p-late", deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
         let join = Task { await land.transport.handleIncomingMessage(sessionID: session, data: frame) }
         try #require(await held.waitForArrivals(1))
-        try #require(await land.adapter.routerAnswerOwed[session] != nil)
+        try #require(await land.adapter.owedRouterAnswer(of: session) != nil)
         await land.keeper.failLandForTesting(testFailure)
         try await awaitDestroy(land.keeper, land.log)
         #expect(await land.adapter.teardownTicketEnds >= 1)
         held.open()
         try #require(await withinHangBound { await join.value })
         #expect(await !land.adapter.isJoined(sessionID: session))
-        #expect(await land.adapter.routerAnswerOwed[session] == nil)
+        #expect(await land.adapter.owedRouterAnswer(of: session) == nil)
         #expect(late.sends == 0)
         #expect(late.closes == ["close:\(SessionClose.Code.landFailed)"])
     }
@@ -672,14 +672,14 @@ struct LandFailureCloseRoutedContractTests {
         let forwarding = await land.holdDisconnectForward()
         defer { forwarding.open() }
         try await land.join(flipped: false)
-        #expect(await land.adapter.routerAnswerOwed[land.session] != nil, "the fixture must owe the router's answer before the failure")
+        #expect(await land.adapter.owedRouterAnswer(of: land.session) != nil, "the fixture must owe the router's answer before the failure")
         await land.adapter.waitForOutboundIdleForTesting()
         await land.transport.flushSessionQueues()
         let sendsBefore = land.connection.sends
         try await failThroughTheCall(land.adapter)
         // The router's disconnect forward is held, and no teardown ran: only the failure's close
         // can have taken it.
-        #expect(await land.adapter.routerAnswerOwed[land.session] == nil, "the owed answer outlived the failure's close")
+        #expect(await land.adapter.owedRouterAnswer(of: land.session) == nil, "the owed answer outlived the failure's close")
         // Every send counts, a join response included, read once the outbound work settled.
         await land.adapter.waitForOutboundIdleForTesting()
         await land.transport.flushSessionQueues()

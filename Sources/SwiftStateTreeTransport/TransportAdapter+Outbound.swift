@@ -100,11 +100,10 @@ extension TransportAdapter {
             }
         }
         for sessionID in addressed {
-            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-            routerAnswerOwed.removeValue(forKey: sessionID)
             // By ID, as the close below: the dropped frames' generations aren't the close's.
             markJoinAttemptClosed(sessionID, generation: nil)
-            sessionsQuery("closeDroppedWriters", .markEnded(sessionID))
+            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+            if case .owedKey(let key)? = sessionsQuery("closeDroppedWriters", .endWithoutAnswer(sessionID, closesInbound: false)) { dropRouterAnswerHost(key) }
             // Through the adapter's detached close (a plain close by ID), so a test that tracks
             // detached closes can await this one too (#1399 M2).
             closeSessionDetached(sessionID, generation: nil)
