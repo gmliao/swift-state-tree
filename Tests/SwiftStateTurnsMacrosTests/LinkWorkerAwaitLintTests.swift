@@ -384,8 +384,7 @@ struct LinkWorkerAwaitLintTests {
 //   generic `Task<…> { … }` too). Its awaits, nested closures included, are listed in source
 //   order (Q1: a pre-order walk, branches flattened), one list per task, the tasks in source order;
 //   the whole `[[callee]]` matches a SANCTIONED or an INTERIM entry with `==` (order, callee,
-//   multiplicity, task boundaries). An arm with tasks and no entry fails; an entry for an arm
-//   that launches none is stale.
+//   multiplicity, task boundaries). An arm without tasks has an empty list. A missing arm makes its entry stale.
 // - `Task.detached`, `Task(operation: f)` with a function reference, `addTask` and `async let`
 //   are rejected anywhere in an arm, and so are a Task inside a Task, and an async closure that
 //   awaits outside a task (it would run later, unaccounted) (Q2, Q4).
@@ -427,7 +426,7 @@ extension LinkWorkerAwaitLint {
         /// Calls from an arm, by the callee's base name, before the launcher names are known.
         var calls: [(launcher: Launcher, base: String, line: Int)] = []
         /// Names of functions that launch a task (`Task`, `Task.detached`, `addTask`, `async let`).
-        var launching: Set<String> = []
+        var launching: Set<String> = ["makeJoin", "enqueueMapping", "enqueue", "enqueueClose"]
         var problems: [String] = []
     }
 
@@ -574,7 +573,10 @@ extension LinkWorkerAwaitLint {
                 }
             }
             arm = (key, node.id)
-            if let key, lines[key] == nil { lines[key] = line(node) }
+            if let key, lines[key] == nil {
+                lines[key] = line(node)
+                tasks[key] = []
+            }
             return .visitChildren
         }
 
@@ -647,12 +649,26 @@ extension LinkWorkerAwaitLint {
 extension LinkWorkerAwaitLint {
     /// A command's tasks that are permanent: an entry into the adapter's own core whose step
     /// validates the command's ticket, or the single port the command exists for, wrapped so it
-    /// can't throw. Empty until 0b's arms land.
-    static let sanctionedCommands: [CommandKey: CommandTasks] = [:]
+    /// can't throw.
+    static let adapterPath = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
+    static let sanctionedCommands: [CommandKey: CommandTasks] = [
+        CommandKey(path: adapterPath, command: "registerMapping"):
+            CommandTasks(tasks: [], why: "Only submit a marker to the writer"),
+        CommandKey(path: adapterPath, command: "supersedeClose"):
+            CommandTasks(tasks: [["transport.closeWithoutThrowing"]],
+                         why: "The nonthrowing port closes only the captured generation on writer refusal"),
+    ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
     static let interimCommands: [CommandKey: CommandTasks] = [:]
     /// Task-launching functions a command arm may call, by (path, command, callee), each with why.
-    static let commandLaunchers: [Launcher: String] = [:]
+    static let commandLaunchers: [Launcher: String] = [
+        Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
+            "Feed the marker to the existing FIFO consumer",
+        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueue"):
+            "Send the stamped denial and close as one writer element",
+        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueueClose"):
+            "Queue a close without a denial on the same consumer",
+    ]
 
     static func checkCommands(_ files: [(path: String, source: String)],
                               sanctioned: [CommandKey: CommandTasks] = sanctionedCommands,
@@ -669,18 +685,25 @@ extension LinkWorkerAwaitLint {
                 findings.append("\(at): the command launches \(found.count) task(s) awaiting \(found) with no entry: \(reason). A ticket-checked entry into the adapter's own core or the command's one port goes in `sanctionedCommands` with its reason; anything else is redesigned")
                 continue
             }
+            if expected.why.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                findings.append("\(at): missing command reason")
+            }
             if expected.tasks != found {
                 findings.append("\(at): the command's tasks await \(found), but its entry lists \(expected.tasks) (== on tasks, order, callees and multiplicity)")
             }
         }
         for key in Set(sanctioned.keys).union(interim.keys).sorted(by: { $0.description < $1.description }) where scan.tasks[key] == nil {
-            findings.append("stale command entry: \(key) launches no task: remove it")
+            findings.append("stale command entry: \(key) has no matching arm: remove it")
         }
         var calledLaunchers: Set<Launcher> = []
         for call in scan.calls where scan.launching.contains(call.base) {
             calledLaunchers.insert(call.launcher)
-            if launchers[call.launcher] == nil {
-                findings.append("\(call.launcher.path):\(call.line) [\(call.launcher.command)]: `\(call.launcher.callee)` launches a task (a function named `\(call.base)` creates one), unlisted: list it in `commandLaunchers` with its reason, or launch the task as a literal at the arm (Q2)")
+            if let why = launchers[call.launcher] {
+                if why.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    findings.append("\(call.launcher): missing launcher reason")
+                }
+            } else {
+                findings.append("\(call.launcher.path):\(call.line) [\(call.launcher.command)]: `\(call.launcher.callee)` launches a task or submits work (a function named `\(call.base)` creates one), unlisted: list it in `commandLaunchers` with its reason, or launch the task as a literal at the arm (Q2)")
             }
         }
         for launcher in launchers.keys.sorted(by: { $0.description < $1.description }) where !calledLaunchers.contains(launcher) {
@@ -693,32 +716,32 @@ extension LinkWorkerAwaitLint {
 @Suite("Owed command arms launch only listed tasks with exact awaits (#546 B3-1c 0b)")
 struct CommandTaskAwaitLintTests {
     typealias Lint = LinkWorkerAwaitLint
-    static let path = "Sources/SwiftStateTreeTransport/TransportAdapter+Owed.swift"
+    static let path = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
     static let keeperPath = "Sources/SwiftStateTree/Runtime/LandKeeper.swift"
 
-    /// 0b's four commands, as its C8 table has them: a writer element (no task), a refusal-only
-    /// close (one port), a join start (the lost path posts without a task; the win path calls a
-    /// launcher, then awaits one port), and the disconnect's three calls in order.
+    /// The writer arms and future join and leave commands from the plan.
     static let arms = """
     extension TransportAdapter {
         func runOwed(_ commands: [AdapterMachine.Owed]) {
             for command in commands {
                 switch command {
                 case .registerMapping(let session, let player, let generation):
-                    writer.enqueue(.registerMapping(session, player, generation))
+                    outboundWriter.enqueueMapping(session, for: player, generation: generation)
                 case .supersedeClose(let session, let generation, let refused):
+                    if hasDenial { outboundWriter.enqueue(frames) } else { outboundWriter.enqueueClose(closing) }
                     if refused {
                         Task { await transport.closeWithoutThrowing(session, generation) }
                     }
                 case .startJoin(let key):
                     guard advance(key) else {
-                        core.post(.joinAnswered(key, .stale))
+                        Task { await adapter.joinAnswered(key, .stale) }
                         continue
                     }
                     let handle = keeper.makeJoin(key)
+                    outboundWriter.enqueueMapping(key.session, for: player, generation: generation)
                     Task {
                         let outcome = await joinOutcomeWithoutThrowing(handle)
-                        core.post(.joinAnswered(key, outcome), credit: key.credit)
+                        await adapter.joinAnswered(key, outcome)
                     }
                 case .keeperLeave(let plan, let ticket):
                     Task {
@@ -748,19 +771,24 @@ struct CommandTaskAwaitLintTests {
     """
 
     static let sanctioned: [Lint.CommandKey: Lint.CommandTasks] = [
+        Lint.CommandKey(path: path, command: "registerMapping"):
+            Lint.CommandTasks(tasks: [], why: "Mapping uses the writer"),
         Lint.CommandKey(path: path, command: "supersedeClose"):
             Lint.CommandTasks(tasks: [["transport.closeWithoutThrowing"]], why: "the one port the close exists for, wrapped so it can't throw"),
         Lint.CommandKey(path: path, command: "startJoin"):
-            Lint.CommandTasks(tasks: [["joinOutcomeWithoutThrowing"]], why: "the one port the join start exists for; its outcome returns as a credited post"),
+            Lint.CommandTasks(tasks: [["adapter.joinAnswered"], ["joinOutcomeWithoutThrowing", "adapter.joinAnswered"]],
+                              why: "Both branches revalidate the ticket at the answered entry"),
         Lint.CommandKey(path: path, command: "keeperLeave"):
             Lint.CommandTasks(tasks: [["core.disconnectEnds", "leaveWithoutThrowing", "core.leaveCompleted"]],
                               why: "two ticket-checked entries into the adapter's own core around the leave port"),
     ]
 
-    static let launchers: [Lint.Launcher: String] = [
+    static let launchers: [Lint.Launcher: String] = Lint.commandLaunchers.merging([
+        Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
+            "Publish mapping only after a successful advance",
         Lint.Launcher(path: path, command: "startJoin", callee: "keeper.makeJoin"):
             "the keeper join's own work, launched by the keeper; its outcome is awaited through the handle",
-    ]
+    ]) { _, value in value }
 
     static func check(_ arms: String = arms, at path: String = path,
                       sanctioned: [Lint.CommandKey: Lint.CommandTasks] = sanctioned,
@@ -775,13 +803,13 @@ struct CommandTaskAwaitLintTests {
         return arms.replacingOccurrences(of: old, with: new)
     }
 
-    @Test("The four commands pass as listed; an arm with no task needs no entry")
+    @Test("The four commands pass as listed; an arm with no task has an empty list")
     func fixturePasses() {
         #expect(Self.check() == [])
         let scan = Lint.scanCommands([(Self.path, Self.arms), (Self.keeperPath, Self.keeper)])
-        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "registerMapping")] == nil)
+        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "registerMapping")] == [])
         #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "keeperLeave")] == [["core.disconnectEnds", "leaveWithoutThrowing", "core.leaveCompleted"]])
-        #expect(scan.launching.contains("makeJoin") && !scan.launching.contains("enqueue"))
+        #expect(scan.launching.contains("makeJoin") && scan.launching.contains("enqueue"))
     }
 
     @Test("Every spelling of a task literal is read", arguments: [
@@ -801,9 +829,12 @@ struct CommandTaskAwaitLintTests {
 
     /// Each edit must fail with a finding that contains every listed fragment.
     @Test("A change to a listed task fails, naming path and command", arguments: [
+        ("a join win with an extra await",
+         "await adapter.joinAnswered(key, outcome)", "await extra(); await adapter.joinAnswered(key, outcome)",
+         ["TransportAdapter.swift", "[startJoin]", "extra"]),
         ("an extra await",
          "let outcome = await leaveWithoutThrowing(plan)\n", "let outcome = await leaveWithoutThrowing(plan)\n                    await extra()\n",
-         ["TransportAdapter+Owed.swift", "[keeperLeave]", "extra"]),
+         ["TransportAdapter.swift", "[keeperLeave]", "extra"]),
         ("a duplicated call",
          "await core.disconnectEnds(ticket)\n", "await core.disconnectEnds(ticket)\n                    await core.disconnectEnds(ticket)\n",
          ["[keeperLeave]", "core.disconnectEnds\", \"core.disconnectEnds"]),
@@ -831,20 +862,20 @@ struct CommandTaskAwaitLintTests {
     func movedToAnotherArm() {
         let task = "                    if refused {\n                        Task { await transport.closeWithoutThrowing(session, generation) }\n                    }\n"
         var source = Self.edited(task, "")
-        source = source.replacingOccurrences(of: "writer.enqueue(.registerMapping(session, player, generation))\n",
-                                             with: "writer.enqueue(.registerMapping(session, player, generation))\n" + task)
+        let mapping = "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n"
+        source = source.replacingOccurrences(of: mapping, with: mapping + task)
         let findings = Self.check(source)
         #expect(findings.count == 2, "\(findings)")
-        #expect(findings.contains { $0.contains("[registerMapping]") && $0.contains("with no entry") }, "\(findings)")
-        #expect(findings.contains { $0.hasPrefix("stale command entry") && $0.contains("[supersedeClose]") }, "\(findings)")
+        #expect(findings.contains { $0.contains("[registerMapping]") && $0.contains("its entry lists") }, "\(findings)")
+        #expect(findings.contains { $0.contains("its entry lists") && $0.contains("[supersedeClose]") }, "\(findings)")
     }
 
     @Test("The same arms in another file fail: the entries are keyed by path")
     func movedToAnotherFile() {
         let findings = Self.check(at: "Sources/SwiftStateTreeTransport/Other.swift")
-        // Three arms with no entry, one unlisted launcher, three stale entries, one stale launcher.
-        #expect(findings.count == 8, "\(findings.joined(separator: "\n"))")
-        #expect(findings.filter { $0.hasPrefix("stale command entry") }.count == 3)
+        // Each of four arms and five launchers is both unlisted and stale.
+        #expect(findings.count == 18, "\(findings.joined(separator: "\n"))")
+        #expect(findings.filter { $0.hasPrefix("stale command entry") }.count == 4)
         #expect(findings.contains { $0.contains("Other.swift") && $0.contains("[keeperLeave]") && $0.contains("with no entry") })
     }
 
@@ -859,7 +890,7 @@ struct CommandTaskAwaitLintTests {
         #expect(stale == ["stale launcher entry: \(Self.path) [startJoin] keeper.makeJoin is not called as a task launcher: remove it"], "\(stale)")
         // Unlisted, from the list's side.
         let none = Self.check(launchers: [:])
-        #expect(none.count == 1 && none.first?.contains("[startJoin]: `keeper.makeJoin` launches a task") == true, "\(none)")
+        #expect(none.count == 5 && none.contains { $0.contains("[startJoin]: `keeper.makeJoin` launches a task") }, "\(none)")
     }
 
     @Test("Spawns that escape the arm's accounting fail", arguments: [
@@ -880,8 +911,8 @@ struct CommandTaskAwaitLintTests {
          "await core.leaveCompleted(ticket, outcome)\n", "await core.leaveCompleted(ticket, outcome)\n                    Task { await extra() }\n",
          "inside a task"),
         ("an async closure outside a task",
-         "writer.enqueue(.registerMapping(session, player, generation))\n",
-         "writer.enqueue(.registerMapping(session, player, generation))\n                    writer.onDrained { await extra() }\n",
+         "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n",
+         "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n                    writer.onDrained { await extra() }\n",
          "outside a task"),
     ] as [(String, String, String, String)])
     func escapingSpawns(_ name: String, _ old: String, _ new: String, _ fragment: String) {
@@ -908,6 +939,22 @@ struct CommandTaskAwaitLintTests {
         let key = Lint.CommandKey(path: Self.path, command: "keeperLeave")
         let both = Self.check(interim: [key: Self.sanctioned[key]!])
         #expect(both == ["\(key) is listed both sanctioned and interim: keep one"], "\(both)")
+    }
+
+    @Test("Hidden launches and missing reasons identify the arm")
+    func reviewRequired() {
+        let helper = "func hidden() { Task { await work() } }"
+        let source = Self.edited("let handle = keeper.makeJoin(key)", "hidden(); let handle = keeper.makeJoin(key)")
+        let hidden = Self.check(source + "\n" + helper)
+        #expect(hidden.contains { $0.contains(Self.path) && $0.contains("[startJoin]") && $0.contains("hidden") })
+        var entries = Self.sanctioned
+        let key = Lint.CommandKey(path: Self.path, command: "registerMapping")
+        entries[key] = Lint.CommandTasks(tasks: [], why: " ")
+        #expect(Self.check(sanctioned: entries).contains { $0.contains(Self.path) && $0.contains("[registerMapping]: missing command reason") })
+        var launchers = Self.launchers
+        let launcher = Lint.Launcher(path: Self.path, command: "startJoin", callee: "keeper.makeJoin")
+        launchers[launcher] = ""
+        #expect(Self.check(launchers: launchers) == ["\(launcher): missing launcher reason"])
     }
 
     @Test("The repository: every owed command's tasks and launchers are listed")
