@@ -141,6 +141,27 @@ package struct CloseEndFacts: Sendable {
     var inboundDropped: Int = 0
 }
 
+/// A final frame's kind and close, as plain data for the model's query and owed command
+/// (`WebSocketFrameKind` and `SessionClose` are public types, kept out of the PlainData
+/// conformance).
+@PlainData
+package struct FinalCloseSpec: Sendable, Equatable {
+    let binary: Bool
+    let code: UInt16
+    let reason: String
+    let closeGrace: Duration?
+
+    init(kind: WebSocketFrameKind, close: SessionClose) {
+        binary = kind == .binary
+        code = close.code
+        reason = close.reason
+        closeGrace = close.closeGrace
+    }
+
+    var kind: WebSocketFrameKind { binary ? .binary : .text }
+    var close: SessionClose { SessionClose(code: code, reason: reason, closeGrace: closeGrace) }
+}
+
 /// A join start's checks, decided in its act's one query (#546 B3-1c PR 1 commit 4d).
 @PlainData
 package enum JoinStartCheck: Sendable, Equatable {
@@ -357,6 +378,17 @@ extension AdapterSessions {
         return joinAttempts.contains { other, record in
             other != s && record.isLive && (record.attempt ?? 0) > attempt && record.names(player)
         }
+    }
+
+    /// A writer drop's end of `s`, by ID (the dropped frames' generations aren't the close's):
+    /// the started attempt it cancels, then `endWithoutAnswer` with no inbound close.
+    mutating func writerDropEnd(_ s: SessionID) -> CloseEndFacts {
+        var cancelKey: UInt64?
+        if let record = joinAttempts[s], !record.closed, record.state == .started { cancelKey = record.startKey }
+        guard case .owedKey(let owed) = apply(.endWithoutAnswer(s, closesInbound: false, closingAttempt: AttemptMark(generation: nil))) else {
+            preconditionFailure("endWithoutAnswer answers .owedKey")
+        }
+        return CloseEndFacts(session: s, generation: nil, cancelKey: cancelKey, owedKey: owed)
     }
 
     /// Marks the attempt's connection closed (`markJoinAttemptClosed`'s plain part).

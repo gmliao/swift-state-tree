@@ -17,6 +17,11 @@ package struct AdapterMachine: FlowHost {
     package enum Owed: Sendable {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
+        /// A final frame and its close, one writer element (`frame` nil: the close behind the
+        /// queued frames); refused, the detached close (#546 B3-1c PR 1 commit 5, spec §1).
+        case finalClose(SessionID, generation: UInt64?, frame: Data?, FinalCloseSpec)
+        /// A session the writer dropped frames of: closed by ID, detached.
+        case droppedWriterClose(SessionID)
     }
 
     package enum Input: Sendable {
@@ -239,6 +244,13 @@ package struct AdapterMachine: FlowHost {
         /// An inbound overflow's close (#546 B3-1c PR 1 commit 4d): the session's inbound closed
         /// and its queue ended, one step. `.count` of the frames dropped.
         case closeInboundQueue(SessionID)
+        /// A final frame's model part (spec §1, `finalClose`): the older-connection checks, the
+        /// owed answer's take, the attempt's close mark and the ended mark, then the writer
+        /// element owed. `.finalFrame`.
+        case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec)
+        /// A writer drop's model part (spec §1, `writersDropped`): each session's owed answer
+        /// ended, its attempt's close mark and its ended mark, and its close owed. `.closeEnds`.
+        case writersDropped([SessionID])
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -266,6 +278,7 @@ package struct AdapterMachine: FlowHost {
         case sessions(SessionsAnswer)
         case sessionEnded(SessionEndFacts?)
         case closeEnds([CloseEndFacts])
+        case finalFrame(FinalFrameFacts?)
     }
 
     @TurnKey
@@ -636,6 +649,16 @@ package struct AdapterMachine: FlowHost {
             return .closeEnds(targets.map { s in
                 var facts = sessions.closeEnd(s)
                 facts.inboundDropped = endInboundQueue(s)
+                return facts
+            })
+        case let .finalClose(s, generation, owedBy, frame, spec):
+            guard let facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
+            turn.owe(.finalClose(s, generation: facts.generation, frame: facts.wasEnded ? nil : frame, spec))
+            return .finalFrame(facts)
+        case .writersDropped(let dropped):
+            return .closeEnds(dropped.map { s in
+                let facts = sessions.writerDropEnd(s)
+                turn.owe(.droppedWriterClose(s))
                 return facts
             })
         case .closeInboundQueue(let s):
