@@ -225,6 +225,36 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package func runOwed(_ owed: [AdapterMachine.Owed]) {
         for command in owed {
             switch command {
+            case let .flipTimedOut(session, ticket):
+                #if DEBUG
+                commitSeamsForTesting.removeValue(forKey: .beforeFlipTimeoutDelivery)?(self)
+                flipTimeoutDeliveriesForTesting?[ticket, default: 0] += 1
+                #endif
+                // The commit marked the record failed. Only discard this admission's buffers.
+                let dropped: Int
+                if joiningHosts[session]?.ticket == ticket {
+                    dropped = takeHeldEventCount(of: session, includingQueued: false)
+                    eventsDroppedForJoiningSessions += dropped
+                    discardDeferredInbound(of: session)
+                } else {
+                    dropped = 0
+                }
+                // Even a missing waiter may have discarded events to report. A user log handler
+                // can enter a core, so emit both lines on this actor after the handoff (C5).
+                var timedOut = false
+                defer {
+                    if dropped > 0 || timedOut {
+                        let total = eventsDroppedForJoiningSessions
+                        Task { [timedOut] in
+                            if dropped > 0 { self.logJoiningEventDrop(dropped, total: total) }
+                            if timedOut { self.logFailedJoin(session, reason: .timeout) }
+                        }
+                    }
+                }
+                guard let waiter = joinWaiters[session], waiter.ticket == ticket, waiter.result == nil else { continue }
+                inTurnJoinFailures[.timeout, default: 0] += 1
+                timedOut = true
+                waiter.settle(.failure(.timeout))
             case let .registerMapping(session, player, generation):
                 outboundWriter.enqueueMapping(session, for: player, generation: generation)
             case let .finalClose(session, generation, frame, spec):
@@ -364,7 +394,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// after it read its timeout's due instant and before the arm reaches the adapter's core
     /// (#1625 C3): a row moves its clock there to stand for an arm the core takes later than the
     /// read (a deferred nested entry, #1625 PR B).
-    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue, beforeFlipTimerArm }
+    /// The timeout seam sees the committed record before any host work or waiter notification.
+    package enum CommitSeamPoint: Hashable, Sendable {
+        case afterPlan, beforeEnqueue, beforeFlipTimerArm, beforeFlipTimeoutDelivery
+    }
 
     /// Tests only: each runs once, synchronously, at its point, on the adapter's actor. Nothing
     /// can await there, so what it does happens inside that segment.
@@ -467,6 +500,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Tests only (#546 B3-3d row r23e, abandon): for each session whose in-turn join was
     /// abandoned with a routed attempt, whether that abandon took the owed answer.
     private(set) var abandonTakesForTesting: [SessionID: Bool] = [:]
+
+    // Count actual deliveries separately from waiter failures. A stale command can miss its waiter.
+    var flipTimeoutDeliveriesForTesting: [SessionTicket: Int]?
+
+    func flipArmForTesting(_ session: SessionID) -> UInt64? { joinWaiters[session]?.timeoutArm }
 
     /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
     func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
@@ -878,6 +916,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 #endif
             }
             delivery.notify()
+        }
+
+        /// The timer already fired. Notify without sending a cancellation back into the core.
+        func settle(_ outcome: Result<Void, JoinFlipError>) {
+            prepare(outcome)?.notify()
         }
 
         /// Separate the decision from notification so supersession can end the timer in its cleanup turn.
@@ -2176,18 +2219,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
-    /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
-    /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
-    /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
-    /// adapter's end) does nothing, as an unrun queue item did.
+    /// The timer's admission waits its turn on the session and membership lanes.
     private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
-        nextFlipTimeoutKey += 1
-        let key = nextFlipTimeoutKey
-        pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)
-        defer { pendingFlipTimeouts.removeValue(forKey: key) }
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.flipTimeout = true
-        item.key = key
+        item.flipTicket = ticket
         _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
     }
 
@@ -2197,13 +2233,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package func flipTimeoutForTesting(_ sessionID: SessionID) -> (@Sendable () async -> Void)? {
         guard let ticket = joinWaiters[sessionID]?.ticket else { return nil }
         return { [weak self] in await self?.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
-    }
-
-    /// A flip timeout's act, in its chain's last link: the timeout of the waiter it was armed for,
-    /// re-checked in `timeOutJoin` (the admission's ticket current, the session still joining).
-    func flipTimeoutAct(_ item: MembershipItem) {
-        guard let key = item.key, let pending = pendingFlipTimeouts.removeValue(forKey: key) else { return }
-        timeOutJoin(sessionID: pending.sessionID, ticket: pending.ticket)
     }
 
     /// The router's join budget ran out before it saw the session's admission (#104). Decided
@@ -2295,14 +2324,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             closeSessionDetached(sessionID, generation: connectionGeneration)
         }
         return .ended
-    }
-
-    private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
-        // One query, the act's first statement (#546 B3-1c PR 1 commit 4d, plan §2.4): the
-        // ticket check and the failed mark in its step, so a flip or an end stepped at its take
-        // moves the ticket and the step finds it stale.
-        guard case .took(true)? = sessionsQuery("timeOutJoin", .failJoin(sessionID, ticket: ticket)) else { return }
-        failInTurnJoin(sessionID: sessionID, reason: .timeout, writesModel: false)
     }
 
     /// `emit`, now, or when the sync commit in progress ends (#1105): a log handler runs no
@@ -3994,13 +4015,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         (core.read { $0.joinAnswers.count }, joinAnswerCallers.count, joinAnswerThrown.count)
     }
 
-    /// A flip timeout's waiter, by its chain's key (B3-2c): a rendezvous, never a fence.
-    private struct PendingFlipTimeout {
-        let sessionID: SessionID
-        let ticket: SessionTicket
-    }
-    private var pendingFlipTimeouts: [UInt64: PendingFlipTimeout] = [:]
-    private var nextFlipTimeoutKey: UInt64 = 0
     /// A join's end found its connection closed outside the lanes after the keeper admitted the
     /// session (#1097, I1). No disconnect may follow such a close, and one that does finds no
     /// member, so the end undoes the whole admission, in the disconnect's order: what is the
@@ -4081,10 +4095,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             inboundDroppedForJoiningSessions += 1
             return
         }
-        if let inTurn = joiningSession(of: sessionID)?.inTurn {
-            deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
-            return
-        }
+        if deferJoiningFrame(message, from: sessionID) { return }
         // Step 4 (#1312 M1, §2.4): the core's queue, read in this segment. An entry exists while
         // its drain runs, also with its last frame popped and not yet dispatched (row m1-end).
         if let queued = lagRead("inboundQueueView", { $0.inboundQueueView(sessionID) }) ?? nil {
@@ -4092,6 +4103,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return
         }
         await dispatchInbound(message, from: sessionID)
+    }
+
+    /// Decide the joining path synchronously, including while a committed timeout awaits delivery.
+    func deferJoiningFrame(_ message: Data, from sessionID: SessionID) -> Bool {
+        guard let inTurn = joiningSession(of: sessionID)?.inTurn else { return false }
+        deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
+        return true
     }
 
     /// A joining session's frame: deferred to its flip, within the bound. Over it, the join
@@ -5295,13 +5313,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         (hasJoinAttempt(sessionID), memberJoinAttempt(of: sessionID) != nil)
     }
 
-    /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
-    /// Tests (#1291, #546 B3-2): the chains' rendezvous on the actor whose chain hasn't answered
-    /// yet (registrations, join starts, join ends); every exit removes its own.
+    /// Join starts awaiting an answer and live timeout chains, including those parked on lanes.
     package func pendingChainRendezvousCountForTesting() -> Int {
-        joinStartHosts.count + pendingFlipTimeouts.count
+        joinStartHosts.count + core.read { model in
+            model.flows.records.values.count { $0.definition == AdapterFlowBehavior.flipTimeoutIndex }
+        }
     }
 
+    /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
     package func sessionTicketForTesting(_ sessionID: SessionID) -> SessionTicket? {
         sessionTicket(of: sessionID)
     }
@@ -5909,7 +5928,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     func noteEventsDroppedForJoiningSessions(_ count: Int) {
         guard count > 0 else { return }
         eventsDroppedForJoiningSessions += count
-        let logger = self.logger, total = eventsDroppedForJoiningSessions
+        logJoiningEventDrop(count, total: eventsDroppedForJoiningSessions)
+    }
+
+    private func logJoiningEventDrop(_ count: Int, total: Int) {
+        let logger = self.logger
         // The rate limit's clock is read when the line is emitted, after the commit: part 3
         // reads no clock (#954 §4.8).
         logAfterCommit { [self] in
@@ -6020,7 +6043,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// still queued for it are counted too: no later plan finds the session to count them.
     /// Call it before the session's membership changes, while their stamps still match.
     private func discardHeldEvents(of sessionID: SessionID, includingQueued: Bool = false) {
-        guard let joining = joiningSession(of: sessionID) else { return }
+        noteEventsDroppedForJoiningSessions(takeHeldEventCount(of: sessionID, includingQueued: includingQueued))
+    }
+
+    /// Clear the held frames without invoking the logger. The caller counts the loss immediately.
+    private func takeHeldEventCount(of sessionID: SessionID, includingQueued: Bool) -> Int {
+        guard let joining = joiningSession(of: sessionID) else { return 0 }
         var count = joining.heldEvents.count
         if includingQueued && useStateUpdateWithEvents {
             count += pendingTargetedEventBodies(
@@ -6030,10 +6058,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 endingBefore: pendingEventManager.targetedEventCount
             ).count
         }
-        guard count > 0 else { return }
+        guard count > 0 else { return 0 }
         joiningHosts[sessionID]?.heldEvents = []
         joiningHosts[sessionID]?.heldBytes = 0
-        noteEventsDroppedForJoiningSessions(count)
+        return count
     }
 
     /// Opcode 107: the event frames of the first `end` queued targeted events for each session

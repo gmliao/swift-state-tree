@@ -53,11 +53,6 @@ package struct AdapterAccess {
         adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
 
-    /// A flip timeout's act (`flipTimeoutAct`, #546 B3-2c).
-    package func flipTimeoutAct(_ item: MembershipItem) {
-        adapter.assumeIsolated { $0.flipTimeoutAct(item) }
-    }
-
     /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b),
     /// after the transport's answer to its map (1c-2a).
     package func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
@@ -162,7 +157,7 @@ package final class AdapterFlowBehavior: Sendable {
 
     private static let disconnectIndex = 1
     private static let joinStartIndex = 2
-    private static let flipTimeoutIndex = 3
+    static let flipTimeoutIndex = 3
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
@@ -215,16 +210,23 @@ extension AdapterFlowBehavior {
     ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
     /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
-    /// - `run`, the commit, then `timeout`: one fenced act (`flipTimeoutAct`) with both lanes
-    ///   held, as the timeout's queue item ran (`timeOutJoin` re-checks the admission's ticket).
+    /// - `run` validates the admission with both lanes held. A duplicate timer still matches
+    ///   a failed record. The waiter decides whether it needs another notification.
     static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
-            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
-                gated.value
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<SessionTicket> in
+                let item = gated.value
+                guard let ticket = item.flipTicket, model.sessions.joining[item.session]?.ticket == ticket else {
+                    return .refuse(FlipTimeoutRefusal.stale)
+                }
+                return .accept(ticket)
+            } apply: { model, gated, ticket in
+                let item = gated.value
+                // Mark the record before releasing the lanes. Later work in this entry already
+                // sees a terminal join, even before the host receives the command.
+                _ = model.sessions.apply(.failJoin(item.session, ticket: ticket))
+                return FlowOwing(item, owes: [.flipTimedOut(session: item.session, ticket: ticket)])
             }
-            .prepare("timeout", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
-                await worker.interimAct { access in access.flipTimeoutAct(item) } != nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`runFlipTimeout`).

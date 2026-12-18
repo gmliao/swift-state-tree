@@ -26,7 +26,11 @@ private let flowLinkLintRepositoryRoot = URL(fileURLWithPath: #filePath)
 
 enum FlowLinkCallOutLint {
     /// The calls a link body must not make (rule 6).
-    static let refused: Set<String> = ["callOut", "callOutReporting", "flush"]
+    // A timeout link may owe its host work, never perform it in the decision or a later link.
+    static let refused: Set<String> = [
+        "callOut", "callOutReporting", "flush", "runOwed", "endFlip", "logFailedJoin",
+        "discardHeldEvents", "discardDeferredInbound", "coreSend", "closeWithoutThrowing", "settle", "logAfterCommit",
+    ]
     static let linkFactories: Set<String> = ["FlowDecision", "apply", "validate", "prepare", "gate"]
     static let bodyLabels: Set<String> = ["validate", "apply", "prepare", "body"]
 
@@ -137,6 +141,19 @@ struct FlowLinkCallOutLintTests {
         let findings = FlowLinkCallOutLint.check([("Sources/X.swift", source)])
         #expect(findings.count == 1, "\(findings)")
         #expect(findings.first?.contains("rule 6") == true)
+    }
+
+    @Test("A post-commit link cannot call the timeout ports", arguments: [
+        "endFlip", "runOwed", "logFailedJoin", "discardHeldEvents", "discardDeferredInbound",
+        "coreSend", "closeWithoutThrowing", "settle", "logAfterCommit",
+    ])
+    func timeoutPort(_ name: String) {
+        let source = #"""
+        flow.validate("run", yields: Item.self, commits: .cancelContract) { _, _ in .accept(()) }
+            apply: { _, item, _ in FlowOwing(item, owes: []) }
+            .apply("later") { host, item in host.\#(name)(item) }
+        """#
+        #expect(FlowLinkCallOutLint.check([("Sources/X.swift", source)]).count == 1)
     }
 
     @Test("A callOut outside a link body, and a link body without one, are not findings", arguments: [

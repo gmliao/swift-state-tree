@@ -16,6 +16,7 @@ package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
+        case flipTimedOut(session: SessionID, ticket: SessionTicket)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
         /// A final frame and its close, one writer element (`frame` nil: the close behind the
         /// queued frames); refused, the detached close (#546 B3-1c PR 1 commit 5, plan #1698 §4).
@@ -358,6 +359,10 @@ package struct AdapterMachine: FlowHost {
     package typealias FlowAccess = AdapterAccess
 
     package var flows: FlowTable<AdapterMachine> = FlowTable()
+    #if DEBUG
+    // Input witness only. Neither replay nor the R1 oracle encodes or compares AdapterMachine's stored fields.
+    private(set) var flipCancelsForTesting: Int = 0
+    #endif
     /// Each lag sync's epoch, by instance, from its begin until its worker returned: a named end
     /// (`.endLagSyncs`) drops the record at once, but the worker is out until its result or its
     /// abandonment retires the request (`flows.retiring`).
@@ -498,6 +503,9 @@ package struct AdapterMachine: FlowHost {
             _ = turn.start(.flipTimer(arm))
             turn.timer(at: due, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
         case .cancelFlipTimeout(let arm):
+            #if DEBUG
+            flipCancelsForTesting += 1
+            #endif
             if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
         case let .flipTimeoutDue(arm, session, ticket):
             turn.emit(.flipTimeoutDue(session, ticket: ticket), for: .flipTimer(arm))

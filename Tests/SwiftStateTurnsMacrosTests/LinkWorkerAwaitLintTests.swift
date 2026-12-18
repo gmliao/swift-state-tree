@@ -215,7 +215,6 @@ extension LinkWorkerAwaitLint {
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
-        Interim(site: Site(path: adapterFlows, link: "timeout", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 2 (flipTimeout)"),
         Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
         Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
         Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
@@ -363,6 +362,7 @@ struct LinkWorkerAwaitLintTests {
 
     @Test("The repository: every link worker's await is sanctioned or a frozen interim site")
     func repository() throws {
+        #expect(LinkWorkerAwaitLint.interim.count == 14)
         let files = try swiftFiles(under: linkWorkerLintRepositoryRoot, in: ["Sources"]).map { path in
             (path, try String(contentsOf: linkWorkerLintRepositoryRoot.appendingPathComponent(path), encoding: .utf8))
         }
@@ -670,6 +670,8 @@ extension LinkWorkerAwaitLint {
     /// can't throw.
     static let adapterPath = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
     static let sanctionedCommands: [CommandKey: CommandTasks] = [
+        CommandKey(path: adapterPath, command: "flipTimedOut"):
+            CommandTasks(tasks: [[]], why: "One actor job logs both the event loss and timeout after handoff so user handlers cannot re-enter under C5"),
         CommandKey(path: adapterPath, command: "registerMapping"):
             CommandTasks(tasks: [], why: "Only submit a marker to the writer"),
         CommandKey(path: adapterPath, command: "supersedeClose"):
@@ -684,6 +686,9 @@ extension LinkWorkerAwaitLint {
     static let interimCommands: [CommandKey: CommandTasks] = [:]
     /// Task-launching functions a command arm may call, by (path, command, callee), each with why.
     static let commandLaunchers: [Launcher: String] = [
+        Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
+            "Reaches attemptEnd.endFlip → the router's own Task (LandRouter:1255). "
+            + "The explicit listing covers the callback that a one-hop scan can miss.",
         Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
             "Feed the marker to the existing FIFO consumer",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "self.launchSupersedeClose"):
@@ -728,7 +733,7 @@ extension LinkWorkerAwaitLint {
             findings.append("stale command entry: \(key) has no matching arm: remove it")
         }
         var calledLaunchers: Set<Launcher> = []
-        for call in scan.calls where scan.launching.contains(call.base) {
+        for call in scan.calls where scan.launching.contains(call.base) || call.launcher.callee == "waiter.settle" {
             calledLaunchers.insert(call.launcher)
             if let why = launchers[call.launcher] {
                 if why.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -914,6 +919,13 @@ struct CommandTaskAwaitLintTests {
         #expect(findings.count == 18, "\(findings.joined(separator: "\n"))")
         #expect(findings.filter { $0.hasPrefix("stale command entry") }.count == 4)
         #expect(findings.contains { $0.contains("Other.swift") && $0.contains("[keeperLeave]") && $0.contains("with no entry") })
+    }
+
+    @Test("The timeout waiter callback requires a launcher listing even without a visible task")
+    func timeoutLauncher() {
+        let arms = Self.edited("let handle = keeper.makeJoin(key)", "waiter.settle(outcome)\n                    let handle = keeper.makeJoin(key)")
+        let findings = Self.check(arms)
+        #expect(findings.count == 1 && findings.first?.contains("[startJoin]: `waiter.settle`") == true)
     }
 
     @Test("An unlisted helper calling a task launcher from an arm fails")
