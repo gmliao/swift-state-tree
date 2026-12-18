@@ -187,7 +187,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     /// One-shot test seam inside the keeper's step on the shared executor.
-    var beforeSyncPhaseForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+    var beforeSyncPhaseForHarness: (@Sendable (isolated TransportAdapter) -> Void)?
 
     /// Tests only: forces the in-turn back-pressure check on (in addition to the real one).
     private var writerBackPressureOverrideForTesting: (@Sendable () -> Bool)?
@@ -2403,8 +2403,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private(set) var supersedeEntryRefusedAfterTake = 0
     #if DEBUG
     enum SupersedeRefusal { case preflight, afterTake }
-    var supersedeRefusalForTesting: SupersedeRefusal?
-    var afterSupersedePreflightForTesting: (@Sendable () -> Void)?
+    var supersedeRefusalForHarness: SupersedeRefusal?
+    var afterSupersedePreflightForHarness: (@Sendable () -> Void)?
     #endif
 
     private func refuseSupersede(afterTake: Bool) -> Bool {
@@ -2421,8 +2421,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         guard !refusesNestedCoreEntry("endSupersededSession", .query) else { return false }
         guard !core.isInSegment, acceptsEntry(in: domain) else { return refuseSupersede(afterTake: false) }
         #if DEBUG
-        if supersedeRefusalForTesting == .preflight { return refuseSupersede(afterTake: false) }
-        afterSupersedePreflightForTesting?()
+        if supersedeRefusalForHarness == .preflight { return refuseSupersede(afterTake: false) }
+        afterSupersedePreflightForHarness?()
         #endif
 
         // INTERIM until PR 1. No core entry until mailbox intake can only see the session unbound.
@@ -2440,7 +2440,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
         let request = AdapterMachine.Query.endSuperseded(old, generation: generation, denial: denial, arm: delivery?.arm)
         #if DEBUG
-        let result = supersedeRefusalForTesting == .afterTake ? nil : checkedQuery(request, in: domain)
+        let result = supersedeRefusalForHarness == .afterTake ? nil : checkedQuery(request, in: domain)
         #else
         let result = checkedQuery(request, in: domain)
         #endif
@@ -4481,8 +4481,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         assert(S.self == stateType, "the keeper handed the adapter a state of another land type")
         assert(inTurnSyncStreamDrafts.isEmpty, "sync-stream drafts left from an earlier phase")
         syncPhasesEnteredForTesting += 1
-        if let probe = beforeSyncPhaseForTesting {
-            beforeSyncPhaseForTesting = nil
+        if let probe = beforeSyncPhaseForHarness {
+            beforeSyncPhaseForHarness = nil
             probe(self)
         }
         let result = runSyncPhaseInTurnResult(state: state, events: events, includeSync: includeSync, recording: recording)

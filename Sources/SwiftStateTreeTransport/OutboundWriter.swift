@@ -67,7 +67,7 @@ enum OutboundElement: Sendable {
     /// Close only after every frame has reached the transport queue.
     case send(frames: [SessionFrame], isSyncCycle: Bool, closingSessions: [ClosingSession])
     case mapping(SessionID, PlayerID, UInt64?)
-    case barrierForTesting(@Sendable () async -> Void)
+    case barrierForHarness(@Sendable () async -> Void)
 }
 
 /// A session a writer element closes behind its frames, the connection it means (nil: any),
@@ -210,7 +210,7 @@ final class OutboundWriter: @unchecked Sendable {
             for await element in stream {
                 if Task.isCancelled { break }
                 switch element {
-                case let .barrierForTesting(hold):
+                case let .barrierForHarness(hold):
                     await hold()
                 case let .mapping(session, player, generation):
                     _ = await (transport as? WebSocketTransport)?.registerSession(
@@ -317,10 +317,10 @@ final class OutboundWriter: @unchecked Sendable {
         enqueueControl(.mapping(session, player, generation))
     }
 
-    func barrierForTesting(_ hold: @escaping @Sendable () async -> Void) {
+    func barrierForHarness(_ hold: @escaping @Sendable () async -> Void) {
         lock.lock()
         defer { lock.unlock() }
-        continuation?.yield(.barrierForTesting(hold))
+        continuation?.yield(.barrierForHarness(hold))
     }
 
     private func enqueueControl(_ element: OutboundElement) -> OutboundEnqueueResult {

@@ -21,7 +21,7 @@ package struct AdapterMachine: FlowHost {
 
     package enum Input: Sendable {
         /// A decision without competing output. Production joins still use their provisional owner.
-        case registerMappingForTesting(SessionID, PlayerID, UInt64?)
+        case registerMappingForHarness(SessionID, PlayerID, UInt64?)
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -415,7 +415,7 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
-        case let .registerMappingForTesting(session, player, generation):
+        case let .registerMappingForHarness(session, player, generation):
             turn.owe(.registerMapping(session, player, generation: generation))
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins

@@ -52,6 +52,40 @@ package struct AdapterTestPort: Sendable {
 
     package init(adapter: TransportAdapter) { self.adapter = adapter }
 
+    /// Exercise the real handoff, including a nested send from a keeper sync step.
+    static func decideMapping(
+        on adapter: isolated TransportAdapter, session: SessionID, player: PlayerID, generation: UInt64?
+    ) -> Bool {
+        adapter.checkedSend(.registerMappingForHarness(session, player, generation), in: adapter.domain)
+    }
+
+    static func onNextSync(
+        on adapter: isolated TransportAdapter, _ probe: @escaping @Sendable (isolated TransportAdapter) -> Void
+    ) {
+        adapter.beforeSyncPhaseForHarness = probe
+    }
+
+    /// Insert synchronously so a competing enqueue cannot slip in across an actor hop.
+    static func holdWriter(_ writer: OutboundWriter, _ hold: @escaping @Sendable () async -> Void) {
+        writer.barrierForHarness(hold)
+    }
+
+    #if DEBUG
+    /// Scope both injections to one retirement on the adapter's executor.
+    static func withSupersedeProbes(
+        on adapter: isolated TransportAdapter, refusal: TransportAdapter.SupersedeRefusal?,
+        afterPreflight: (@Sendable () -> Void)?, _ body: (isolated TransportAdapter) -> Void
+    ) {
+        adapter.supersedeRefusalForHarness = refusal
+        adapter.afterSupersedePreflightForHarness = afterPreflight
+        defer {
+            adapter.supersedeRefusalForHarness = nil
+            adapter.afterSupersedePreflightForHarness = nil
+        }
+        body(adapter)
+    }
+    #endif
+
     /// Waits until the adapter's core is settled (`AdapterMachine.harnessSettle`), answered in the
     /// segment that leaves it so. `hung`: `bound` ran out first.
     package func settle(within bound: Duration) async -> AdapterSettleOutcome {

@@ -578,7 +578,7 @@ struct RoutedJoinSupersededAtFlipTests {
         await writer.waitForIdle()
         let held = TestGate()
         defer { held.open() }
-        writer.barrierForTesting { await held.arrive() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
         try #require(await held.waitForArrivals(1))
         let deadlines = await adapter.retirementDeadlineCount()
         try #require(deadlines > 0)

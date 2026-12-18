@@ -714,16 +714,6 @@ private extension TransportAdapter {
     }
 }
 
-private extension TransportAdapter {
-    func onNextSync(_ probe: @escaping @Sendable (isolated TransportAdapter) -> Void) {
-        beforeSyncPhaseForTesting = probe
-    }
-
-    func decideMapping(_ session: SessionID, _ player: PlayerID, _ generation: UInt64?) -> Bool {
-        checkedSend(.registerMappingForTesting(session, player, generation), in: domain)
-    }
-}
-
 @Suite struct OwedMappingTests {
     @Test("FIFO: public player routing changes only at marker consumption", arguments: [false, true])
     func visibility(reuse: Bool) async throws {
@@ -735,10 +725,10 @@ private extension TransportAdapter {
         let writer = await f.adapter.outboundWriter
         let before = TestGate(), after = TestGate()
         defer { before.open(); after.open() }
-        writer.barrierForTesting { await before.arrive() }
+        AdapterTestPort.holdWriter(writer) { await before.arrive() }
         try #require(await before.waitForArrivals(1))
-        try #require(await f.adapter.decideMapping(session, f.player, generation))
-        writer.barrierForTesting { await after.arrive() }
+        try #require(await AdapterTestPort.decideMapping(on: f.adapter, session: session, player: f.player, generation: generation))
+        AdapterTestPort.holdWriter(writer) { await after.arrive() }
         #expect(writer.backlog.elements == 1)
         #expect(writer.backlog.bytes == 0)
         #expect(writer.backlog.syncCycleElements == 0)
@@ -773,19 +763,15 @@ private extension TransportAdapter {
         coreSend("parkInbound", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
         _ = lagQuery("trackLag", .lagStart(session, seq: 1))
         let before = core.nextOrdinalForTesting
-        supersedeRefusalForTesting = refusal
-        afterSupersedePreflightForTesting = afterPreflight
-        defer {
-            if refusal == nil {
-                #expect(core.nextOrdinalForTesting == before + 1)
-                #expect(inboundDroppedForJoiningSessions == 1)
-                let clean = lagRead("afterRetirement") { $0.lag[session] == nil && $0.inboundQueueView(session) == nil }
-                #expect(clean == true)
-            }
-            supersedeRefusalForTesting = nil
-            afterSupersedePreflightForTesting = nil
+        AdapterTestPort.withSupersedeProbes(on: self, refusal: refusal, afterPreflight: afterPreflight) { adapter in
+            adapter.retire(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"))
         }
-        retire(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"))
+        if refusal == nil {
+            #expect(core.nextOrdinalForTesting == before + 1)
+            #expect(inboundDroppedForJoiningSessions == 1)
+            let clean = lagRead("afterRetirement") { $0.lag[session] == nil && $0.inboundQueueView(session) == nil }
+            #expect(clean == true)
+        }
     }
 }
 
@@ -839,12 +825,13 @@ extension SupersedeCloseOrderTests {
     func refusedDenial(finished: Bool) async throws {
         let definition = Land("refused-denial", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
-        let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
         let config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta,
                                         profilingConfig: nil, outboundWriterMaxBytes: 1)
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "refused-denial",
-                                       transportEnvConfig: config)
-        _ = await keeper.attachTransport(adapter)
+        let harness = try await AdapterTestHarness(
+            definition, initialState: RegisterSessionTestState(), transport: transport,
+            landID: "refused-denial", transportEnvConfig: config
+        )
+        let adapter = harness.adapter
         await adapter.trackDetachedClosesForTesting()
         let writer = await adapter.outboundWriter
         let held = TestGate()
@@ -852,7 +839,7 @@ extension SupersedeCloseOrderTests {
         if finished {
             #expect(await writer.finish(timeout: .seconds(10)))
         } else {
-            writer.barrierForTesting { await held.arrive() }
+            AdapterTestPort.holdWriter(writer) { await held.arrive() }
             try #require(await held.waitForArrivals(1))
             #expect(writer.enqueue([SessionFrame(data: Data([1]), sessionID: a2, connectionGeneration: 6)]) == .accepted)
         }
@@ -866,7 +853,7 @@ extension SupersedeCloseOrderTests {
         #expect(writer.backlog.droppedAfterFinish == (finished ? 1 : 0))
         held.open()
         await writer.waitForIdle()
-        await keeper.forceShutdown()
+        await harness.keeper.forceShutdown()
     }
 }
 
@@ -880,9 +867,9 @@ extension OwedMappingTests {
         let writer = await f.adapter.outboundWriter
         let held = TestGate()
         defer { held.open() }
-        writer.barrierForTesting { await held.arrive() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
         try #require(await held.waitForArrivals(1))
-        await f.adapter.onNextSync { adapter in
+        await AdapterTestPort.onNextSync(on: f.adapter) { adapter in
             for _ in 0..<mailbox.capacity { _ = live.post(.relistEntries) }
             #expect(!live.post(.relistEntries))
             let before = mailbox.creditCountsForTesting.creditedQueued
@@ -890,7 +877,7 @@ extension OwedMappingTests {
             // OwedDomainTests exercises the DEBUG assertion in a separate process.
             adapter.refusedOwed([.registerMapping(SessionID("lost"), f.player, generation: nil)])
             #else
-            _ = adapter.decideMapping(SessionID("lost"), f.player, nil)
+            _ = AdapterTestPort.decideMapping(on: adapter, session: SessionID("lost"), player: f.player, generation: nil)
             #expect(adapter.core.stats.owedRefused == 1)
             #endif
             #expect(mailbox.creditCountsForTesting.creditedQueued == before + 1)
