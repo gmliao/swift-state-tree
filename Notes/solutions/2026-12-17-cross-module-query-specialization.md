@@ -14,6 +14,7 @@ tags:
   - turn-actor
   - keeper
 related:
+  - "#1688"
   - "#1671"
   - "#1625"
 ---
@@ -39,6 +40,12 @@ Keep delivery ordering intact. The DEBUG nested entry test counts appends direct
 including batches drained before the caller can inspect the queue.
 
 ## Prevention
+
+The core owns the entry and step annotations. An adopter keeps its actor non-generic.
+It cannot expose a missing body across the module boundary. Run
+`swift test --filter TurnInlinableLintTests` to catch missing `@inlinable` declarations
+without a release build. The [source lint](../../Tests/SwiftStateTurnsMacrosTests/TurnInlinableLintTests.swift)
+also fails when a reasoned exception goes stale.
 
 When adding a driver entry, trace calls from the actual adopter in a release binary.
 [check-turns-inlinable.sh](../../scripts/check-turns-inlinable.sh) checks the keeper's
