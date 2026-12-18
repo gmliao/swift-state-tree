@@ -550,8 +550,9 @@ struct RoutedJoinSupersededAtFlipTests {
     /// router's answer runs after the close was decided and before it was reported.
     @Test("A flip-stage supersede's JOIN_DENIED is the session's last frame, before the 4017 close")
     func flipStageSupersedeOrder() async throws {
-        let h = try await RoutedSupersedeHarness.make()
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 2)
         let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipLimitsForTesting(timeout: .seconds(180), budget: nil)
         await adapter.setJoinFlipHeldForTesting(true)
         let admitted = TestGate(), failed = TestGate(), disconnect = TestGate()
         admitted.open()
@@ -571,7 +572,29 @@ struct RoutedJoinSupersededAtFlipTests {
         let routed = try h.startRoutedJoin(session, ended: routedEnded)
         defer { routed.cancel() }
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let player = PlayerID("p1")
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(player))
+        let writer = await adapter.outboundWriter
+        await writer.waitForIdle()
+        let held = TestGate()
+        defer { held.open() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
+        try #require(await held.waitForArrivals(1))
+        let deadlines = await adapter.retirementDeadlineCount()
+        try #require(deadlines > 0)
+        await adapter.trackDetachedClosesForTesting()
         guard await h.directJoin() else { return }
+        // The duplicate kick has no membership to take and cannot split or repeat the element.
+        await adapter.repeatKick(player, session, generation)
+        #expect(await adapter.supersedeEntryRefusedAfterTake == 0)
+        #expect(await adapter.eventsDroppedForJoiningSessions == 2)
+        #expect(await adapter.retirementDeadlineCount() == deadlines - 1)
+        #expect(await adapter.queuedClosesForTesting().count == 1)
+        #expect(writer.backlog.elements == 1)
+        #expect(writer.backlog.bytes > 0)
+        #expect(writer.closeOnlyElements == 0)
+        #expect(await connection.events.isEmpty)
+        held.open()
         guard await failed.waitForArrivals(1) else { Issue.record("the router never answered the flip's failure: \(await connection.events)"); return }
         failed.open()
         let answered = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
@@ -2234,3 +2257,13 @@ extension RoutedJoinSupersededAtFlipTests {
     }
 }
 #endif
+
+
+private extension TransportAdapter {
+    func retirementDeadlineCount() -> Int { core.liveDeadlinesForTesting }
+
+    func repeatKick(_ player: PlayerID, _ session: SessionID, _ generation: Epoch) {
+        retireSessionIsolated(playerID: player, sessionID: session, entryGeneration: generation,
+                              joiningSessionID: SessionID("s-direct"), clears: SyncStreamClearSink(recordsSyncStream: false))
+    }
+}

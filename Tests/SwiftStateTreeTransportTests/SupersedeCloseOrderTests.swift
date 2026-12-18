@@ -7,6 +7,8 @@
 
 import Foundation
 import Logging
+import Synchronization
+import SwiftStateTurns
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
@@ -102,13 +104,21 @@ private struct SupersedeFixture {
 }
 
 /// Records each ordered close with its code and each at-once close, as "<session>@<generation>".
-private actor OrderedCloseRecordingTransport: Transport {
+private actor OrderedCloseRecordingTransport: AdapterHarnessMappingSink {
+    private(set) var mappings: [(SessionID, PlayerID, UInt64?)] = []
+
+    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) {
+        mappings.append((session, player, generation))
+    }
+
     var delegate: TransportDelegate?
     private(set) var closes: [String] = []
     private(set) var orderedCloses: [String] = []
     let closeSignal = TestGate()
 
-    init() { closeSignal.open() }
+    init(holdClose: Bool = false) {
+        if !holdClose { closeSignal.open() }
+    }
 
     func setDelegate(_ delegate: TransportDelegate?) { self.delegate = delegate }
     func start() async throws {}
@@ -705,5 +715,278 @@ private extension TransportAdapter {
     /// The retirement a kick's step makes, called directly.
     func retire(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID) {
         retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: SyncStreamClearSink(recordsSyncStream: false))
+    }
+}
+
+@Suite struct OwedMappingTests {
+    @Test("FIFO: public player routing changes only at marker consumption", arguments: [false, true])
+    func visibility(reuse: Bool) async throws {
+        let f = await SupersedeFixture()
+        let session = SessionID("mapping")
+        let connection = HeldSendConnection()
+        _ = await f.transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+        let generation = try #require(await f.transport.connectionGeneration(for: session))
+        let writer = await f.adapter.outboundWriter
+        let before = TestGate(), after = TestGate()
+        defer { before.open(); after.open() }
+        AdapterTestPort.holdWriter(writer) { await before.arrive() }
+        try #require(await before.waitForArrivals(1))
+        try #require(await AdapterTestPort.decideMapping(on: f.adapter, session: session, player: f.player, generation: generation))
+        AdapterTestPort.holdWriter(writer) { await after.arrive() }
+        #expect(writer.backlog.elements == 1)
+        #expect(writer.backlog.bytes == 0)
+        #expect(writer.backlog.syncCycleElements == 0)
+        #expect(writer.closeOnlyElements == 0)
+        await f.transport.send(Data([1]), to: .player(f.player))
+        await f.transport.flushSessionQueues()
+        #expect(await connection.events.isEmpty)
+        let current = reuse ? HeldSendConnection() : connection
+        if reuse {
+            await f.transport.handleDisconnection(sessionID: session)
+            _ = await f.transport.handleConnection(sessionID: session, connection: current, authInfo: nil)
+        }
+        before.open()
+        try #require(await after.waitForArrivals(1))
+        await writer.waitForIdle()
+        #expect(writer.backlog.elements == 0)
+        await f.transport.send(Data([2]), to: .player(f.player))
+        await f.transport.flushSessionQueues()
+        #expect(await current.events == (reuse ? [] : [.sent(Data([2]))]))
+        after.open()
+        #expect(await writer.finish(timeout: .seconds(10)))
+        #expect(writer.enqueueMapping(session, for: f.player, generation: nil) == .droppedAfterFinish)
+        #expect(writer.backlog.droppedAfterFinish == 1)
+        #expect(writer.backlog.elements == 0)
+    }
+}
+
+#if DEBUG
+private extension TransportAdapter {
+    func exerciseSupersede(_ session: SessionID, player: PlayerID, generation: Epoch,
+                           refusal: SupersedeRefusal? = nil, afterPreflight: (@Sendable () -> Void)? = nil) {
+        coreSend("parkInbound", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
+        _ = lagQuery("trackLag", .lagStart(session, seq: 1))
+        let before = core.nextOrdinalForTesting
+        AdapterTestPort.withSupersedeProbes(on: self, refusal: refusal, afterPreflight: afterPreflight) { adapter in
+            adapter.retire(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"))
+        }
+        if refusal == nil {
+            #expect(core.nextOrdinalForTesting == before + 1)
+            #expect(inboundDroppedForJoiningSessions == 1)
+            let clean = lagRead("afterRetirement") { $0.lag[session] == nil && $0.inboundQueueView(session) == nil }
+            #expect(clean == true)
+        }
+    }
+}
+
+/// Whether a post from a synchronous closure was accepted.
+private final class PostedFlag: Sendable {
+    let value = Mutex(false)
+}
+
+extension SupersedeCloseOrderTests {
+    @Test("K1 prefix: a removal posted during the prefix observes the completed unbind")
+    func concurrentRemovalDuringPrefix() async throws {
+        let f = await SupersedeFixture()
+        let old = HeldSendConnection()
+        try await f.join(a, ca, old)
+        let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
+        await f.adapter.trackDetachedClosesForTesting()
+        // The removal is appended to the mailbox during the prefix; its delivery needs the
+        // executor the prefix holds. `post` is nonisolated and non-blocking, the same insertion
+        // on any thread, so it is called here inline: no other executor and no blocking wait (a
+        // semaphore in an async test parks a cooperative-pool thread; it timed out on CI, #1711,
+        // #1721).
+        let posted = PostedFlag()
+        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation) {
+            posted.value.withLock { $0 = f.adapter.post(.entryRemoved(f.player, generation)) }
+        }
+        #expect(posted.value.withLock { $0 }, "control: the removal wasn't appended")
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await f.adapter.queuedClosesForTesting().count == 1)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("K1 refusal: fail closed, count only after the take and never retry", arguments: [false, true])
+    func refusedSupersede(afterTake: Bool) async throws {
+        let f = await SupersedeFixture()
+        try await f.join(a, ca, HeldSendConnection())
+        let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
+        await f.adapter.trackDetachedClosesForTesting()
+        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation,
+                                         refusal: afterTake ? .afterTake : .preflight)
+        #expect(f.adapter.outputGate.failure?.kind == .keeperReentry)
+        #expect((f.keeper.pendingFailureForTesting ?? f.keeper.failure)?.kind == .keeperReentry)
+        #expect(await f.adapter.supersedeEntryRefusedAfterTake == (afterTake ? 1 : 0))
+        #expect(await f.adapter.supersededSessionCount == 0)
+        #expect(await f.adapter.queuedClosesForTesting().isEmpty)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == (afterTake ? [] : [a]))
+        await f.keeper.forceShutdown()
+    }
+}
+#endif
+
+extension SupersedeCloseOrderTests {
+    @Test("A refused supersede close does not retain the adapter while held", arguments: [false, true])
+    func fallbackLifetime(fallback: Bool) async throws {
+        let transport = OrderedCloseRecordingTransport(holdClose: true)
+        defer { transport.closeSignal.open() }
+        let definition = Land("fallback-lifetime", using: RegisterSessionTestState.self) { Rules {} }
+        let keeper = LandKeeper( // keeper-entry: allow keep the keeper alive without binding it to the adapter
+            definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false
+        )
+        weak var released: TransportAdapter?
+        do {
+            let adapter = TransportAdapter( // keeper-entry: allow the harness would retain the adapter under test
+                keeper: keeper, transport: transport, landID: "fallback-lifetime"
+            )
+            released = adapter
+            let writer = await adapter.outboundWriter
+            try #require(await writer.finish(timeout: .seconds(10)))
+            if fallback {
+                await adapter.runOwed([.supersedeClose(a, generation: 5, denial: nil)])
+                try #require(await transport.closeSignal.waitForArrivals(1))
+                #expect(await adapter.detachedClosesInFlight == 1)
+            }
+        }
+        #expect(released == nil)
+    }
+
+    @Test("K2: writer ceiling and finish each fall back to the captured close once", arguments: [false, true])
+    func refusedDenial(finished: Bool) async throws {
+        let definition = Land("refused-denial", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta,
+                                        profilingConfig: nil, outboundWriterMaxBytes: 1)
+        let harness = try await AdapterTestHarness(
+            definition, initialState: RegisterSessionTestState(), transport: transport,
+            landID: "refused-denial", transportEnvConfig: config
+        )
+        let adapter = harness.adapter
+        await adapter.trackDetachedClosesForTesting()
+        let writer = await adapter.outboundWriter
+        let held = TestGate()
+        defer { held.open() }
+        if finished {
+            #expect(await writer.finish(timeout: .seconds(10)))
+        } else {
+            AdapterTestPort.holdWriter(writer) { await held.arrive() }
+            try #require(await held.waitForArrivals(1))
+            #expect(writer.enqueue([SessionFrame(data: Data([1]), sessionID: a2, connectionGeneration: 6)]) == .accepted)
+        }
+        await adapter.runOwed([.supersedeClose(a, generation: 5, denial: Data([2]))])
+        await adapter.waitForDetachedClosesForTesting()
+        #expect(await adapter.detachedClosesInFlight == 0)
+        #expect(await transport.closes == ["a@5:4017"])
+        #expect(await transport.orderedCloses.isEmpty)
+        #expect(writer.backlog.elements == (finished ? 0 : 1))
+        #expect(writer.backlog.dropped == (finished ? 0 : 1))
+        #expect(writer.backlog.droppedAfterFinish == (finished ? 1 : 0))
+        held.open()
+        await writer.waitForIdle()
+        await harness.keeper.forceShutdown()
+    }
+}
+
+extension OwedMappingTests {
+    @Test("Refusal uses the keeper note credit even with a full ordinary mailbox")
+    func nestedMappingRefusal() async throws {
+        let f = await SupersedeFixture()
+        await f.keeper.awaitInitialization()
+        let live = try #require(f.keeper.liveTurns)
+        let mailbox = try #require(live.mailbox)
+        let writer = await f.adapter.outboundWriter
+        let held = TestGate()
+        defer { held.open() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
+        try #require(await held.waitForArrivals(1))
+        await AdapterTestPort.onNextSync(on: f.adapter) { adapter in
+            for _ in 0..<mailbox.capacity { _ = live.post(.relistEntries) }
+            #expect(!live.post(.relistEntries))
+            let before = mailbox.creditCountsForTesting.creditedQueued
+            #if DEBUG
+            // OwedDomainTests exercises the DEBUG assertion in a separate process.
+            adapter.refusedOwed([.registerMapping(SessionID("lost"), f.player, generation: nil)])
+            #else
+            _ = AdapterTestPort.decideMapping(on: adapter, session: SessionID("lost"), player: f.player, generation: nil)
+            #expect(adapter.core.stats.owedRefused == 1)
+            #endif
+            #expect(mailbox.creditCountsForTesting.creditedQueued == before + 1)
+            #expect(f.adapter.outputGate.failure?.kind == .keeperReentry)
+            #expect(writer.backlog.elements == 0)
+        }
+        _ = await f.keeper.syncTurnNow(attachment: f.keeper.attachmentForTesting, reason: .syncNow)
+        held.open()
+        #expect(f.adapter.outputGate.failure?.kind == .keeperReentry)
+        #expect(await f.keeper.waitForFailureForTesting())
+        #expect(f.keeper.failure?.kind == .keeperReentry)
+        await f.keeper.forceShutdown()
+    }
+}
+
+extension SupersedeCloseOrderTests {
+    @Test("A takeover started during the lag worker's keeper sync retires the old session with 4017")
+    func takeoverDuringLagSync() async throws {
+        let f = await SupersedeFixture()
+        let old = HeldSendConnection()
+        try await f.join(a, ca, old)
+        let handle = Mutex<KeeperJoinHandle?>(nil)
+        let requests = await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0]
+        await AdapterTestPort.onNextSync(on: f.adapter) { adapter in
+            // The worker is on the adapter's executor, outside the adapter core's driver.
+            #expect(!adapter.core.isInSegment)
+            let join = f.keeper.makeJoin(
+                session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: ca2, sessionID: a2, services: LandServices(), admitThroughTransport: false
+            )
+            handle.withLock { $0 = join }
+            #expect(adapter.supersededSessionCount == 0)
+        }
+        await f.adapter.beginBackgroundSyncForTesting(lagEpoch: f.adapter.syncLagTimerEpochForTesting)
+        await f.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0] == requests + 1)
+        let join = try #require(handle.withLock { $0 })
+        _ = try await join.outcome()
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.supersededSessionCount == 1)
+        #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
+        #expect(!f.adapter.outputGate.isClosed)
+        #expect(f.keeper.failure == nil)
+        try #require(await old.closedSignal.waitForArrivals(1))
+        #expect(await old.closes == [4017])
+        await f.keeper.forceShutdown()
+    }
+}
+
+extension OwedMappingTests {
+    @Test("A ledgerless transport observes the nil-generation mapping only at FIFO consumption")
+    func ledgerlessMapping() async throws {
+        let definition = Land("ledgerless", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let h = try await AdapterTestHarness(definition, initialState: RegisterSessionTestState(), transport: transport)
+        let writer = await h.adapter.outboundWriter
+        let session = SessionID("ledgerless"), player = PlayerID("player")
+        #expect(transport.isLiveConnection(session, generation: 1) == nil)
+        let held = TestGate()
+        defer { held.open() }
+        AdapterTestPort.holdWriter(writer) { await held.arrive() }
+        try #require(await held.waitForArrivals(1))
+        try #require(await AdapterTestPort.decideMapping(on: h.adapter, session: session, player: player, generation: nil))
+        #expect(writer.backlog.elements == 1)
+        #expect(await transport.mappings.isEmpty)
+        held.open()
+        await writer.waitForIdle()
+        let records = await transport.mappings
+        try #require(records.count == 1)
+        #expect(records[0].0 == session)
+        #expect(records[0].1 == player)
+        #expect(records[0].2 == nil)
+        #expect(await writer.finish(timeout: .seconds(10)))
+        #expect(writer.enqueueMapping(session, for: player, generation: nil) == .droppedAfterFinish)
+        #expect(await transport.mappings.count == 1)
+        await h.keeper.forceShutdown()
     }
 }

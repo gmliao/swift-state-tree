@@ -192,7 +192,7 @@ Sources/SwiftStateTree/Runtime/KeeperTestPort.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift 4 stepTicks drives a loops-off land from outside the keeper: the call, the join wait and the call watcher touch no keeper state (#954 5c)
 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift 1 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 2 existing at #1253
-Sources/SwiftStateTree/Runtime/LandKeeper.swift 19 existing at #1253
+Sources/SwiftStateTree/Runtime/LandKeeper.swift 17 existing at #1253
 Sources/SwiftStateTree/Runtime/LiveLandTurns.swift 5 existing at #1253
 Sources/SwiftStateTree/Runtime/ReevaluationRecorder.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/ReevaluationRecorderService.swift 4 existing at #1253
@@ -218,7 +218,7 @@ Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 12 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted); the join flip timeout sleeper became a core timer (#1625 C3), and its fire still runs the timeout chain through the membership queue (startFlipTimeout)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 14 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4), plus the owed calls of a join answer after its decision (#546 B3-3d 1c-2c: leave, hold commit or undo, sync request; its one state change returns as the input joinAnswerLeaveCompleted); the join flip timeout sleeper became a core timer (#1625 C3), and its fire still runs the timeout chain through the membership queue (startFlipTimeout). On writer refusal supersedeClose starts an actor job for the deferred log and a separate weak-self close Task so a stalled transport releases the adapter (#546 B3-1c 0b).
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/SettleWait.swift 2 a cancelled settle waiter withdraws on the actor (#1154), and an off-actor host-work transfer wakes settle waiters (#1665)
 Sources/SwiftStateTurns/TurnDomain.swift 1 continue a bounded batch drain on the domain executor (#1625)

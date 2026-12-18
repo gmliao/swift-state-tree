@@ -63,14 +63,11 @@ public struct OutboundBacklog: Sendable, Equatable {
     }
 }
 
-/// One writer element: frames in send order, and whether they are a sync cycle's output.
-struct OutboundElement: Sendable {
-    let frames: [SessionFrame]
-    let isSyncCycle: Bool
-    /// Sessions to close once `frames` are queued in the transport, behind them
-    /// (`Transport.closeSessionAfterQueuedFrames`): a closing error frame reaches the
-    /// connection before the close.
-    var closingSessions: [ClosingSession] = []
+enum OutboundElement: Sendable {
+    /// Close only after every frame has reached the transport queue.
+    case send(frames: [SessionFrame], isSyncCycle: Bool, closingSessions: [ClosingSession])
+    case mapping(SessionID, PlayerID, UInt64?)
+    case barrierForHarness(@Sendable () async -> Void)
 }
 
 /// A session a writer element closes behind its frames, the connection it means (nil: any),
@@ -89,6 +86,7 @@ private final class OutboundWriterCounters: @unchecked Sendable {
     /// Queued elements that carry frames (a subset of `elements`): a close-only element
     /// (`enqueueClose`) carries none, so it doesn't take the empty-backlog allowance away (#909).
     var frameElements = 0
+    var closeOnlyElements = 0
     var bytes = 0
     var dropped = 0
     var droppedAfterFinish = 0
@@ -109,10 +107,11 @@ private final class OutboundWriterCounters: @unchecked Sendable {
     /// Set when the consumer task ended; later waits return at once.
     var consumerEnded = false
 
-    func sent(bytes sentBytes: Int, isSyncCycle: Bool, carriesFrames: Bool) {
+    func sent(bytes sentBytes: Int, isSyncCycle: Bool, carriesFrames: Bool, closeOnly: Bool = false) {
         lock.lock()
         elements -= 1
         if carriesFrames { frameElements -= 1 }
+        if closeOnly { closeOnlyElements -= 1 }
         bytes -= sentBytes
         var waiters: [CheckedContinuation<Void, Never>] = []
         if elements == 0, !idleWaiters.isEmpty {
@@ -210,19 +209,30 @@ final class OutboundWriter: @unchecked Sendable {
         self.consumer = Task {
             for await element in stream {
                 if Task.isCancelled { break }
-                let start = ContinuousClock.now
-                if !element.frames.isEmpty {
-                    await transport.sendSessionFrames(element.frames)
+                switch element {
+                case let .barrierForHarness(hold):
+                    await hold()
+                case let .mapping(session, player, generation):
+                    if let socket = transport as? WebSocketTransport {
+                        _ = await socket.registerSession(session, for: player, connectionGeneration: generation)
+                    } else if let sink = transport as? any AdapterHarnessMappingSink {
+                        await sink.recordMapping(session, player: player, generation: generation)
+                    }
+                    counters.sent(bytes: 0, isSyncCycle: false, carriesFrames: false)
+                case let .send(frames, isSyncCycle, closingSessions):
+                    let start = ContinuousClock.now
+                    if !frames.isEmpty { await transport.sendSessionFrames(frames) }
+                    for closing in closingSessions {
+                        await transport.closeSessionAfterQueuedFrames(
+                            closing.sessionID, generation: closing.generation, with: closing.close
+                        )
+                    }
+                    onSent?(ContinuousClock.now - start, frames.count)
+                    counters.sent(
+                        bytes: frames.reduce(0) { $0 + $1.data.count }, isSyncCycle: isSyncCycle,
+                        carriesFrames: !frames.isEmpty, closeOnly: frames.isEmpty
+                    )
                 }
-                for closing in element.closingSessions {
-                    await transport.closeSessionAfterQueuedFrames(closing.sessionID, generation: closing.generation, with: closing.close)
-                }
-                onSent?(ContinuousClock.now - start, element.frames.count)
-                counters.sent(
-                    bytes: element.frames.reduce(0) { $0 + $1.data.count },
-                    isSyncCycle: element.isSyncCycle,
-                    carriesFrames: !element.frames.isEmpty
-                )
             }
             counters.releaseWaiters()
         }
@@ -289,7 +299,7 @@ final class OutboundWriter: @unchecked Sendable {
         counters.bytes += bytes
         if isSyncCycle { counters.syncCycleElements += 1 }
         counters.lock.unlock()
-        continuation.yield(OutboundElement(frames: frames, isSyncCycle: isSyncCycle, closingSessions: closingSessions))
+        continuation.yield(.send(frames: frames, isSyncCycle: isSyncCycle, closingSessions: closingSessions))
         return .accepted
     }
 
@@ -301,6 +311,21 @@ final class OutboundWriter: @unchecked Sendable {
     @discardableResult
     func enqueueClose(_ closingSessions: [ClosingSession]) -> OutboundEnqueueResult {
         guard !closingSessions.isEmpty else { return .accepted }
+        return enqueueControl(.send(frames: [], isSyncCycle: false, closingSessions: closingSessions))
+    }
+
+    @discardableResult
+    func enqueueMapping(_ session: SessionID, for player: PlayerID, generation: UInt64?) -> OutboundEnqueueResult {
+        enqueueControl(.mapping(session, player, generation))
+    }
+
+    func barrierForHarness(_ hold: @escaping @Sendable () async -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        continuation?.yield(.barrierForHarness(hold))
+    }
+
+    private func enqueueControl(_ element: OutboundElement) -> OutboundEnqueueResult {
         lock.lock()
         defer { lock.unlock() }
         guard let continuation else {
@@ -311,8 +336,9 @@ final class OutboundWriter: @unchecked Sendable {
         }
         counters.lock.lock()
         counters.elements += 1
+        if case .send = element { counters.closeOnlyElements += 1 }
         counters.lock.unlock()
-        continuation.yield(OutboundElement(frames: [], isSyncCycle: false, closingSessions: closingSessions))
+        continuation.yield(element)
         return .accepted
     }
 
@@ -320,7 +346,7 @@ final class OutboundWriter: @unchecked Sendable {
     var closeOnlyElements: Int {
         counters.lock.lock()
         defer { counters.lock.unlock() }
-        return counters.elements - counters.frameElements
+        return counters.closeOnlyElements
     }
 
     var backlog: OutboundBacklog {
