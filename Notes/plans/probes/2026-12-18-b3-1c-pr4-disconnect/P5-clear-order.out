@@ -1,0 +1,413 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+# 70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift
+1721	    private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+1722	        guard members.sessionIDs(for: playerID).isEmpty else { return false }
+1723	        // Clear syncEngine cache for disconnected player
+1724	        // This ensures reconnection behaves like first connection
+1725	        syncEngine.clearCacheForDisconnectedPlayer(playerID)
+1726	        perPlayerTables?.clear(playerID)
+1727	        recordSyncStreamClear(playerID, outsideTurn: true)
+1728	        initialSyncingPlayers.remove(playerID)
+1729	        releasePlayerSlotIfUnused(playerID, endingAttemptOf: ending)
+1730	        return true
+3673	    /// The flush of `.clearPlayerAfterJoinLeave`: the closed admission's last-session clear.
+3674	    func clearPlayerAfterJoinLeave(_ session: SessionID, _ player: PlayerID) {
+3675	        _ = clearPlayerStateIfLastSession(player, endingAttemptOf: session)
+3676	    }
+3678	    private func sendJoinAnswerLeaveCompleted(_ plan: JoinEndPlan) async {
+5600	    private func recordSyncStreamClear(_ playerID: PlayerID, outsideTurn: Bool = false, into sink: SyncStreamClearSink? = nil) {
+5601	        guard sink?.recordsSyncStream ?? keeperRecordsSyncStream() else { return }
+5602	        syncStreamUnverifiedPlayers.remove(playerID)
+5603	        syncStreamViewPlayers.remove(playerID)
+5604	        let draft = SyncStreamCanonical.clearDraft(playerID)
+5605	        if let sink {
+5606	            sink.drafts.append(draft)
+5607	            return
+5608	        }
+5609	        // Never from inside the keeper's step (#1069 r1): the keeper refuses the call there and
+5610	        // ends the land (`refusesDuringStep`). A retire can't reach this in a step: a nested
+5611	        // entry takes no mail and delivers after the borrow (#1625).
+5612	        keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
+5613	    }
+5615	    /// The admission's clear drafts, collected in a turn core's step (`admitJoiningSessionInStep`).
+5616	    final class SyncStreamClearSink {
+5617	        let recordsSyncStream: Bool
+5618	        var drafts: [SyncStreamDraft] = []
+5619	        init(recordsSyncStream: Bool) { self.recordsSyncStream = recordsSyncStream }
+5620	    }
+5622	    /// The dirty fields a plan diffs: the state's, plus those carried from failed plans.
+5623	    private func planDirtyFields(of state: any StateNodeProtocol) -> Set<String> {
+# 70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
+40	    package func flush(_ outputs: consuming [AdapterMachine.Output]) {
+41	        for output in outputs {
+42	            #if DEBUG
+43	            _ = adapterTraceForTesting?(.delivery(output))
+55	            case .recoverEntryNotices: entryNoticeSink.recoverAfterMailboxTake()
+56	            case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
+57	            case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
+58	            case let .reconcileEntries(entries, mark): reconcileEntries(entries, mark: mark)
+59	            case let .retireSessionsOfEntry(player, generation): retireSessions(of: player, entry: generation)
+60	            #if DEBUG
+# 70a667ed0:Sources/SwiftStateTurns/TurnCore.swift
+751	    @inlinable func enterStep(_ input: M.Input?) {
+752	        if borrows < 0 { fatalError("TurnCore: a step was entered from inside a step") }
+753	        if borrows > 0 { fatalError("TurnCore: a step was entered while a read is open") }
+754	        binding?.push()
+755	        borrows = -1
+756	        #if DEBUG
+770	        borrows = 0
+771	        if let binding {
+772	            binding.pop()
+773	            if !rt.dirty { binding.finish() }
+774	        }
+# 70a667ed0:Sources/SwiftStateTurns/TurnDomain.swift
+189	    @inlinable var nested: Bool {
+190	        if let top = delivery.top { return top != ObjectIdentifier(self) }
+191	        return false
+192	    }
+194	    @inlinable var defersDelivery: Bool {
+195	        delivery.top != nil || delivery.draining || delivery.scheduled || (!ownsDrain && !delivery.queue.isEmpty)
+196	    }
+198	    @inlinable func push() {
+199	        previous = delivery.top
+200	        ownsDrain = previous == nil && !delivery.draining && !delivery.scheduled && delivery.queue.isEmpty
+201	        rootPosition = previous == nil && !ownsDrain ? delivery.queue.items.count : nil
+202	        delivery.top = ObjectIdentifier(self)
+203	    }
+205	    @inlinable func pop() {
+206	        assert(delivery.top == ObjectIdentifier(self))
+207	        delivery.top = previous
+208	        previous = nil
+# 70a667ed0:Sources/SwiftStateTurns/TurnActor.swift
+80	    /// Refused (closed, withdrawn, over the queue limit), it is dropped and counted.
+81	    @inlinable public func send(_ input: M.Input) {
+82	        submit(input, caller: nil)
+83	    }
+169	    @inlinable package func acceptsEntry(in domain: TurnDomain, diagnoseOnly: Bool = false) -> Bool {
+170	        guard let binding = core.binding, binding.domain === domain else {
+171	            if !diagnoseOnly { assertionFailure("Unbound or foreign turn domain") }
+172	            return false
+173	        }
+174	        domain.preconditionIsolated()
+175	        guard binding.nested, TurnCore<M>.usesMailbox else { return true }
+176	        if core.mailReplay != nil {
+177	            core.onReplayDivergence?(.nestedEntry)
+178	            return false
+179	        }
+180	        if binding.recordingInvalid || core.onMailTaken != nil {
+181	            binding.recordingInvalid = true
+182	            core.onMailTaken = nil
+183	            return false
+184	        }
+185	        return true
+237	    @inlinable func beginEntry(_ entry: TurnEntry = .ordinary) {
+238	        let core = self.core
+239	        if TurnCore<M>.owes { noteEntryBegan() }
+240	        core.cachedNow = nil
+241	        if let binding = core.binding {
+242	            // Checked crossings already validated identity and isolation in acceptsEntry.
+243	            if entry == .ordinary { binding.domain.preconditionIsolated() }
+244	            if binding.nested && entry != .explicitReceive { return }
+245	        }
+282	        if let binding = core.binding {
+283	            assert(!binding.delivery.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+284	        } else if TurnCore<M>.owes {
+285	            assert(!core.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+286	        }
+345	        let binding = core.binding
+346	        let saved = binding?.delivery.runningOwed ?? core.runningOwed
+347	        if let binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
+348	        if refused { refusedOwed(taken) } else if !refusing || taken.isEmpty { runOwed(taken) }
+349	        if let binding { binding.delivery.runningOwed = saved } else { core.runningOwed = saved }
+595	        let core = self.core
+596	        assertNoOwedHandOff()
+597	        if core.borrows < 0 || core.inSegment {
+598	            core.queued.push((input, caller, core.scopeEndClock))
+599	            // Made from inside a step (the machine borrowed for writing): not a step entry, so no
+600	            // borrow stop. The batch that follows the step picks it up.
+601	            core.rt.dirty = true
+602	            return
+603	        }
+604	        // A send into a core bound nested under another member can't owe (0a H3).
+605	        defer { endEntryIfOpen(refusing: core.binding?.nested == true) }
+606	        beginEntry(entry)
+1358	    @inlinable func drainProducts() {
+1359	        let core = self.core
+1360	        let binding = core.binding
+1361	        let deferred = binding?.defersDelivery == true
+1362	        // Separate the effects from the decisions (claiming a waiter, ending a
+1363	        // barrier, detaching a worker). Only a deferred batch allocates storage.
+1364	        var batch: [() -> Void] = []
+1365	        let ownsDrain = binding?.ownsDrain == true
+1366	        let rootPosition = binding?.rootPosition
+1367	        binding?.rootPosition = nil
+1368	        while true {
+1369	            var progressed = false
+1370	            if !core.rt.outputs.isEmpty {
+1371	                var outputs: [M.Output] = []
+1372	                swap(&outputs, &core.rt.outputs)
+1373	                #if DEBUG
+1374	                if binding?.nested == true { core.hooks.onNestedOutputForTesting?() }
+1375	                #endif
+1376	                if deferred { batch.append { [outputs] in self.flush(outputs) } }
+1377	                else { flush(outputs) }
+1378	                progressed = true
+1379	            }
+1380	            if !core.rt.replies.isEmpty {
+1381	                var replies: [(InputID, Result<M.Reply, any Error>)] = []
+1382	                swap(&replies, &core.rt.replies)
+1383	                for (caller, result) in replies {
+1384	                    if TurnCore<M>.usesBarriers, claimForBarrier(caller, result) { continue }
+# 70a667ed0:Sources/SwiftStateTree/Runtime/KeeperOwner.swift
+48	    func refusesDuringStep(_ entry: String) -> Bool {
+49	        // A body running on this sentinel is this core's in production. In tests the
+50	        // differential's twin shares its source's sentinel, so a call back into the source
+51	        // during a twin's body is refused here as well, and closes the twin's gate.
+52	        guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
+53	        let reported = sentinel.noteRefusal(through: entry)
+54	        // The attached gate by construction (#1522 I6), or in tests the twin's own box.
+55	        sentinel.closeAttachedGate(store.attachedGate.port != nil ? store.attachedGate : sentinel.twinGateForTesting, for: reported)
+56	        return true
+276	    private func leave(_ who: KeeperCaller) async throws {
+277	        try await ensureInitialized()
+278	        // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
+279	        // wait, before any check (Review r1 on #1074).
+280	        await keeperHolds.holds.at(.leave)
+281	        let reply: KeeperReply
+282	        do {
+283	            reply = try await callNoted(.leave(who), cancellation: .ignoresCancel)
+284	        } catch let error as TurnError where error == .closed {
+285	            // A closed intake: the land is draining, and its drain has the departures; the
+286	            // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
+287	            // row).
+288	            return
+289	        } catch let error as FlowError {
+290	            // A `leave` flow's framework answer at the land's end (F4a): wherever the instance
+291	            // was, the drive's leave ends `landClosed` there (its append's drain check, or the
+292	            // pending inputs' drop).
+293	            switch error {
+294	            case .landFailed, .landClosed: throw LandInputRejection.landClosed
+295	            default: throw error
+296	            }
+297	        }
+298	        guard case .done = reply else {
+299	            preconditionFailure("LiveLandTurns: .leave answers .done")
+300	        }
+301	    }
+757	    /// `LandKeeper.submitSyncStream(_:outsideTurn:)`: the `.syncStreamDraft` input, which steps
+758	    /// now when no step or batch runs. The adapter submits only outside a turn (a standalone
+759	    /// initial sync's entries, a disconnect's clear); an in-turn phase returns its drafts with
+760	    /// its output. Refused during a step, as the keeper's (`bodyDepth`, `noteReentry`).
+761	    func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool) {
+762	        guard !refusesDuringStep("submitSyncStream") else { return }
+763	        sendNoted(.syncStreamDraft(drafts, outsideTurn: outsideTurn))
+764	    }
+847	    nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns, _ body: @Sendable (isolated LiveLandTurns) -> R) -> R {
+848	        live.assumeIsolated { live in
+849	            // The synchronous forwards (setTransport, the reads, the sync queries) don't
+850	            // initialize on the actor path, so they bind only (Review MF1 on #1037).
+851	            live.bindOwned()
+852	            return body(live)
+853	        }
+# 70a667ed0:Sources/SwiftStateTree/Runtime/LiveLandTurns.swift
+390	    /// Sends `input` (no reply), noted for the hooks first.
+391	    func sendNoted(_ input: KeeperInput) {
+392	        hooks?.noteInput(input.routeName)
+393	        send(input)
+394	    }
+# 70a667ed0:Sources/SwiftStateTree/Runtime/KeeperMachine.swift
+1105	        case let .syncStreamDraft(drafts, outsideTurn):
+1106	            // The keeper's `submitSyncStream` body: the drafts' factories run in the step, and one
+1107	            // that re-entered ends the land in this body, in place, as the keeper's does (no late
+1108	            // backstop: Review on #948).
+1109	            stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
+1110	                let before = behavior.reentrySentinel.reentryViolations
+1111	                m.recordSyncStream(behavior, side, drafts, outsideTurn: outsideTurn)
+1112	                if behavior.reentrySentinel.reentryViolations != before { _ = m.applyReentryFailure(behavior, &side, &outputs) }
+1113	            }
+3798	        switch request {
+3799	        case .done:
+3800	            continueAfterLeave(behavior, store, &turn, .success(()), continuation)
+3801	        case .droppedByDrain:
+3802	            // The caller of `leave` gets `landClosed` (#1167).
+3803	            continueAfterLeave(behavior, store, &turn, .failure(LandInputRejection.landClosed), continuation)
+3804	        case .runOnLeaveResolvers:
+3805	            preconditionFailure("F4c: a leave whose OnLeave resolvers run begins a leave flow (leaveDriveOrFlow)")
+3806	        case let .awaitInputTurn(sequence):
+3807	            awaitCoreInputTurn(behavior, store, &turn, sequence, .leave(continuation))
+3808	        }
+3809	    }
+3811	    /// A leave ended (`result`): its caller gets the answer. (A join flow's takeover doesn't
+3812	    /// continue here: it waits on the leave's end, `.leaveEnd`, and resumes in its own step.)
+3813	    mutating func continueAfterLeave(
+3814	        _ behavior: KeeperBehavior,
+3815	        _ store: KeeperSideStore,
+3816	        _ turn: inout Turn<KeeperModel>,
+3817	        _ result: Result<Void, any Error>,
+3818	        _ continuation: KeeperContinuation
+3819	    ) {
+3820	        switch continuation {
+3821	        case let .reply(caller):
+3822	            if let caller { turn.reply(to: caller, result.map { _ in KeeperReply.done }) }
+3823	        }
+3824	    }
+3826	    /// The keeper's `awaitInputTurn` for a core's flow: an input neither pending nor applied
+3827	    /// answers `.none` now; otherwise the wait is kept on the side, answered when the input's
+3828	    /// turn is recorded, and the drain is scheduled (queued behind `.land`, as the keeper starts
+3829	    /// its task).
+3830	    mutating func awaitCoreInputTurn(
+# 70a667ed0:Sources/SwiftStateTree/Runtime/LandKeeper.swift
+2794	    /// The adapter's entry. A call made while a turn body runs (a callback during one of the
+2795	    /// keeper's port calls) is refused and ends the land (`noteReentry`); the bodies record
+2796	    /// through `recordSyncStream`.
+2797	    package func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool = false) {
+2798	        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitSyncStream(drafts, outsideTurn: outsideTurn) } }
+2799	        guard sentinel.bodyDepth == 0 else {
+2800	            noteReentry(through: "submitSyncStream")
+2801	            return
+2802	        }
+2803	        withTurn { m, side, outputs in
+2804	            // The drafts' factories run here; one that re-entered ends the land in this body.
+2805	            let before = sentinel.reentryViolations
+2806	            m.recordSyncStream(behavior, side, drafts, outsideTurn: outsideTurn)
+5442	        pendingItems.append(.lifecycle(lifecycle))
+5444	        // A tickless land applies it now, in an input turn the caller waits for.
+5445	        if behavior.ops.tick == nil {
+5446	            return .awaitInputTurn(sequence: capture.sequence)
+5447	        }
+5449	        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+5450	        return .done
+5451	    }
+5466	    /// Numbers and records one marker: `make` gets its `streamIndex`. A seed goes into the frame
+5467	    /// of its `observedTickId`, a clear into the current tick's.
+5468	    ///
+5469	    /// `outsideTurn`: the marker is recorded outside any keeper turn (a disconnect's or a
+5470	    /// superseded session's clear). On a tickless land it is then its own turn record, so no
+5471	    /// later turn has to close it (#327).
+5472	    mutating func recordSyncMarker(
+5473	        _ behavior: KeeperBehavior,
+5474	        _ side: KeeperTurnSide,
+5475	        outsideTurn: Bool = false,
+5476	        _ make: (_ streamIndex: UInt64) -> ReevaluationRecordedSyncMarker
+5477	    ) {
+5478	        guard behavior.reevaluationRecorder != nil else { return }
+5479	        let marker = make(takeSyncStreamIndex())
+5480	        enqueueRecorderSubmission(behavior, side, ReevaluationTickRecord(
+5481	            tickId: max(marker.observedTickId ?? lastCommittedTickId, 0),
+5482	            syncMarkers: [marker]
+5483	        ), endsTurn: outsideTurn && behavior.isTickless)
+5484	    }
+5807	    /// `submitSyncStream`'s work, for the keeper's own turns.
+5808	    mutating func recordSyncStream(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ drafts: [SyncStreamDraft], outsideTurn: Bool = false) {
+5809	        guard behavior.reevaluationRecorder != nil, side.failure == nil else { return }
+5810	        for draft in drafts {
+5811	            switch draft.entry {
+5812	            case let .output(observedTickId, make):
+5813	                recordSyncOutput(behavior, side, observedTickId: observedTickId, make)
+5814	            case let .marker(make):
+5815	                let position = syncReadPosition(behavior, side)
+5816	                recordSyncMarker(behavior, side, outsideTurn: outsideTurn) { make($0, position) }
+5817	            }
+5818	        }
+# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter.swift
+1643	    private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+1644	        guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return false }
+1645	        // Clear syncEngine cache for disconnected player
+1646	        // This ensures reconnection behaves like first connection
+1647	        syncEngine.clearCacheForDisconnectedPlayer(playerID)
+1648	        perPlayerTables?.clear(playerID)
+1649	        recordSyncStreamClear(playerID, outsideTurn: true)
+1650	        initialSyncingPlayers.remove(playerID)
+1651	        releasePlayerSlotIfUnused(playerID, endingAttemptOf: ending)
+1652	        return true
+1653	    }
+5613	    private func recordSyncStreamClear(_ playerID: PlayerID, outsideTurn: Bool = false, into sink: SyncStreamClearSink? = nil) {
+5614	        guard sink?.recordsSyncStream ?? keeperRecordsSyncStream() else { return }
+5615	        syncStreamUnverifiedPlayers.remove(playerID)
+5616	        syncStreamViewPlayers.remove(playerID)
+5617	        let draft = SyncStreamCanonical.clearDraft(playerID)
+5618	        if let sink {
+5619	            sink.drafts.append(draft)
+5620	            return
+5621	        }
+5622	        // Never from inside the keeper's step (#1069 r1): the keeper refuses the call there and
+5623	        // ends the land (`refusesDuringStep`). A retire can't reach this in a step: a nested
+5624	        // entry takes no mail and delivers after the borrow (#1625).
+5625	        keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
+5626	    }
+# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
+258	                    access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
+259	                } ?? none
+260	            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+261	            .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
+262	                guard plan.playerID != nil else { return false }
+263	                let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
+264	                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+265	            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, cleared, _ in cleared }
+# c38d982bc:Sources/SwiftStateTree/Runtime/LandKeeper.swift
+5437	        pendingItems.append(.lifecycle(lifecycle))
+5439	        // A tickless land applies it now, in an input turn the caller waits for.
+5440	        if behavior.ops.tick == nil {
+5441	            return .awaitInputTurn(sequence: capture.sequence)
+5442	        }
+5444	        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+5445	        return .done
+5446	    }
+5461	    /// Numbers and records one marker: `make` gets its `streamIndex`. A seed goes into the frame
+5462	    /// of its `observedTickId`, a clear into the current tick's.
+5463	    ///
+5464	    /// `outsideTurn`: the marker is recorded outside any keeper turn (a disconnect's or a
+5465	    /// superseded session's clear). On a tickless land it is then its own turn record, so no
+5466	    /// later turn has to close it (#327).
+5467	    mutating func recordSyncMarker(
+5468	        _ behavior: KeeperBehavior,
+5469	        _ side: KeeperTurnSide,
+5470	        outsideTurn: Bool = false,
+5471	        _ make: (_ streamIndex: UInt64) -> ReevaluationRecordedSyncMarker
+5472	    ) {
+5473	        guard behavior.reevaluationRecorder != nil else { return }
+5474	        let marker = make(takeSyncStreamIndex())
+5475	        enqueueRecorderSubmission(behavior, side, ReevaluationTickRecord(
+5476	            tickId: max(marker.observedTickId ?? lastCommittedTickId, 0),
+5477	            syncMarkers: [marker]
+5478	        ), endsTurn: outsideTurn && behavior.isTickless)
+5479	    }
+# c38d982bc:Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
+306	        "A leave's clear stays after the leave, for the last session only; the live record replays with every check passed (#553)", .joinBudgetOff,
+307	        arguments: [true, false], LeaveReplayCase.allCases
+308	    )
+309	    func leaveRecordReplays(tick: Bool, leaveCase: LeaveReplayCase) async throws {
+310	        let path = FileManager.default.temporaryDirectory.appendingPathComponent("leave-replay-\(UUID().uuidString).sstr").path
+311	        defer { try? FileManager.default.removeItem(atPath: path) }
+312	        let record = try await recordLeaveCase(leaveCase, tick: tick, path: path)
+313	        let markers = record.markers
+314	        // The superseding join's admission records the old session's clear through the
+315	        // keeper (`submitSyncStream`). The join runs it between two segments, with no turn body
+316	        // holding the model (#700 K1b-5b §3.5), so the sentinel refuses nothing.
+317	        #expect(record.reentryViolations == 0)
+318	        #expect(record.failure == nil, "\(String(describing: record.failure))")
+334	        // A leave that runs OnLeave (the player's last session ends). Tickless, its turn's sync
+335	        // phase records an output before the clear (#553 placement); p2's session is gone, so
+336	        // the output doesn't address p2 and lists it as unverified, and replay neither compares
+337	        // nor stages p2 there. On a tick land the leave's sync runs in the next tick, after the
+338	        // clear, where its changes are verified. The superseded session's disconnect runs no leave.
+339	        if leaveCase != .otherSessionRemains {
+340	            let before = try #require(record.lastIndexBeforeLeave)
+341	            let clear = try #require(markers.first { $0.kind == .clear })
+342	            let leaveOutputs = record.outputs.filter { $0.streamIndex > before && $0.streamIndex < clear.streamIndex }
+343	            let summary = "outputs \(record.outputs.map(\.streamIndex)), clear \(clear.streamIndex), before \(before)"
+344	            if tick {
+345	                #expect(leaveOutputs.isEmpty, "\(summary)")
+346	            } else {
+347	                #expect(leaveOutputs.count == 1, "\(summary)")
+348	                #expect(leaveOutputs.allSatisfy { $0.perPlayerUnverified == ["p2"] }, "\(leaveOutputs.map(\.perPlayerUnverified))")
+349	            }
+# c38d982bc:Tests/SwiftStateTreeTransportTests/RecordTurnBoundaryLiveTests.swift
+171	    if !tick {
+172	        // A disconnect. The land has no OnLeave, so the leave records nothing; in-turn, the
+173	        // player's clear marker is recorded after the leave, outside any keeper turn, and
+174	        // ends a turn record of its own: nothing is left open for a later turn to close.
+175	        await adapter.onDisconnect(sessionID: SessionID("s2"), clientID: ClientID("c2"))
+176	        await keeper.waitForRecorderSubmissionsForTesting()
+177	    }
+178	    let openAtEnd = await recorder.bufferedStateForTesting().pendingRecords

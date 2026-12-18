@@ -1,258 +1,149 @@
-# B3-1c PR 4: the disconnect decides in `detach` and owes `.keeperLeave`; its lanes stay held until `.leaveCompleted` (#546)
+# B3-1c PR 4 · Disconnect ownership through leave completion (#546)
 
-Status: open · rev 0.2 · plan only. Rev 0.1 records Main's answer to Q4; rev 0.2 folds Review's NOT YET (the flip timer's arm, Q1–Q3; see Rev 0.2 below).
+## Rev 0.3
 
-- **Base:** main `66b52bfec`.
-- **Spec:** v6.14 §2 "disconnect (PR 4)": arm 2 of P3, S2, S4, K1–K7, rows D1–D7 and D10–D13, and DI-8 (`origin/plan/b31c-v6` @ `c5748d0a8`). Also #546's design inputs D8 and D9 (issuecomment-7826691206).
-- **Built on:** the plans of PR 1 (#1698 rev 0.2), PR 2 (#1699 rev 0.2) and PR 3 (#1703 rev 0.1), as written.
-- **Line references:** at `66b52bfec` (P1) unless marked. `TA` = `Sources/SwiftStateTreeTransport/TransportAdapter.swift`, `F` = `TransportAdapter+Flows.swift`, `M` = `AdapterMachine+Membership.swift`, `AM` = `AdapterMachine.swift`, `ACT` = `AdapterMachine+Actions.swift`, `LR` = `LandRouter.swift`.
+Review approved this plan with the conditions below. The terminal decision remains with the maintainer. No implementation before PR 3 merges. At that merge SHA rerun and record the pins, queued uses, task and launcher lists and mapping probes below. Reconcile differences before editing code, including #1711 r1.
 
-The spec fixes the shape:
-- `detach` becomes the commit link (validate/apply, `commits:`), and the `keeperLeave` link goes;
-- the apply ends the session's model state, moves both lanes to a `leaving(ticket)` owner, marks the session's actions `connectionEnded`, and owes the handle cancel, `.discardHeld` and `.keeperLeave(plan, ticket)`;
-- `.keeperLeave`'s task makes three calls in order: the `disconnectEnds` entry, the never-throwing keeper leave, and the `leaveCompleted` entry;
-- `.leaveCompleted`'s step logs, re-reads membership (G6), owes the last-session clears and hands the lanes on;
-- no mail credit; the flow ends at the commit.
+- MF1 moves endActions into the .endSession step. Use that step's result in D3.2. Each site has exactly one owner of the action end.
+- MF2 guards the host removal's end by (player, entry). Preserve that guard when sharing the D2 generation predicate.
+- If inboundClosed becomes a flag, D3.1 still clears it on disconnect.
 
-This plan settles for Review:
-- what `onDisconnect`'s callers wait for now that the flow ends at the commit (D5, Q1);
-- the apply's split between model writes and owed host work, by line;
-- the lane owner's enum and each reader of `owner`;
-- where the `queued` lane link's hold goes, since its last user leaves here (K6);
-- the host-work identity for the leave task (K7, DI-8);
-- the sites, the seams, the rows and their mutants.
+B = main c38d982bc5ce7b2390be875fd6172254f1b95256. W = PR 3 70a667ed0935f978339460b1f243eb2807989528. Unless marked B, references are W. Under Sources/SwiftStateTreeTransport, TA is TransportAdapter.swift, F TransportAdapter+Flows.swift, AM AdapterMachine.swift, S/M/A AdapterMachine+Sessions/Membership/Actions.swift respectively. Turn engine files are under Sources/SwiftStateTurns. Tests below use their Swift filename stems.
 
-## Dependencies
+## D1. Flow and contract
 
-| Dependency | What PR 4 uses | State |
-|---|---|---|
-| 0a (#1694) | `Turn.owe`, `runOwed` at an entry's end, C5 | GO, being merged |
-| 0b (#1700) | `AdapterMachine.Owed`, `runOwed`, the command-task lint (C8 declarations), `JoinWaiter.prepare(outcome) -> (arm, notify)` | in review |
-| flow-commit-owes (#1701) | the frameless owing `.validate(… commits:)` overload | draft |
-| PR 1 (#1698 rev 0.2) | in the model: membership (K1: the coordinator's state, its writers as model functions), `connectionGenerations`, `ended`, `tickets`, `inboundClosed` (K4), `joining`, `routerAnswerOwed`, `joinAttempts`, `memberJoinAttempts`; the model function `sessions.detach(session, client, generation)` (PR 1's §4 condition 2, whose answer is today's `LeavePlan` facts plus the player's version before the invalidate, K2) and `sessions.releaseSlotIfLast(player, ending:)` | plan merged |
-| PR 2 (#1699 rev 0.2) | the flipTimeout flow off the `queued` hold's other user | plan merged |
-| PR 3 (#1703 rev 0.1) | `joinAttemptHosts[startKey].handle` (the cancel's target); the answered-entry pattern for a command's task; the completion-made-in-the-arm ordering argument (PR 3 D5, J16) | plan in review |
-| #1692 (merged) | `HostWork` by identity | on main |
-| K7 (DI-8) | the leave task's `HostWork` identity, wired the way PR 3's D4 wires the join answer's | PR 4's first commit (Q4, D9) |
+Replace F:260–282 with the session and land gates followed by one owing validate link detach committing under cancelContract. Keep onDrain, unsuperseded, onCancelled, onFailure and both acquisitions. Delete both prepare workers, both interim acts, disconnectBeforeDetach and the shared queued worker (D7). No wait between validation and apply. The flow ends at commit. The caller still waits through the leave and ordered clear when owed (Q1). Keep PR 3 option B at TA:3427,3592,3642–3646. Only a bound decision queues mapping. Disconnect emits no mapping undo.
 
-## D1. The links
+## D2. The deciding take and R4
 
-`laneLinks` (session and land lanes) → `.validate("detach", … commits: .cancelContract)` (owing) → exits.
+The ordinary begin takes mail on the free path. Under R2, when blocked, the entry freeing the last required lane takes mail before its drainLanes → flowRelease (M:264–287). No extra entry before commit. Validate from that state. Share S:640–647's predicate with endSession without weakening the host removal's (player, entry) guard (MF2). Nil generation is unfenced.
 
-**Deleted:**
-- the `detach` prepare's worker (F:252–259), with its `.disconnectBeforeDetach` hold and its act `disconnectDetach`;
-- the `keeperLeave` link (F:261–264): its worker's keeper leave and its act `disconnectClear`.
+| Verdict | Effects |
+|---|---|
+| Missing client on item, registered generation differs, or no registration and a known attempt generation differs while live or is newer while dead | Ignore. No writes to session state, counters, logs, key work or leave. Ordinary exit releases both acquisitions. |
+| Valid end without player | End once, count once, one not-joined log, complete old keys even when membership was already removed. Ordinary lane exit. |
+| Valid end with player | End once, count once, transfer both lanes and owe keeperLeave. |
 
-**Kept:** `.onDrain`, `.unsuperseded()`, `.onCancelled` and `.onFailure` (F:265–270), and `.acquires(session, land)`.
+The old .none means only no keeper leave. Removal mail can consume membership before a valid end. Preserve the removal's single close, answer and leave. The disconnect must independently pass the generation check. Exercise mail before both takes and a post-take control.
 
-No prepare reads anything outside the model: every fact `disconnectDetach` reads (TA:1659–1717) is in the model after PR 1, except the dropped-event count (K2, D3) and the handle (D3).
+## D3. Model and host
 
-## D2. The validate
+1. In apply call S:640–675 with marksAttemptLeft true once. Preserve the request client for the keeper and the old registered client for cleanup. Capture closeGeneration, both old versions, player, memberEntry, attempt presence, startedAttemptKey, joining decision and ticket, owedKey. Mark the matching attempt left, remove its start, invalidate and unregister, end life, clear connection, member attempt and inboundClosed. Include AM:676–681 lag and inbound end with its dropped count. Preserve other endSession callers. Use plain projections in AM.Owed. No handle, logger, closure, task or error object enters the machine.
+2. Use MF1's .endSession result for the exact old action cohort marked connectionEnded (A:48–104). Never call endActions twice. Save IDs and decision count. A pending submission still requests its slot and retires on arrival at A:59. Gap results cannot answer. Never rescan by session after reuse.
+3. Before launch the host arm accounts for every valid end including playerless and zero-key ends (TA:1755–1774 and finishSessionEnd). Count queued .player and .players for the old player at the captured version before consumption (PendingEventManager.swift:44–55). Supply old stamps for held targets. No core.read fallback. Cancel the matching start, match joining identity before removal, discard its held and queued events and deferred inbound, update held totals, failure and inbound counters exactly once, remove old router answer by owedKey and matching auth state. Keep unrelated/new state.
+4. Match the old waiter on host, prepare failure disconnected once and notify once after cleanup. Pass the returned arm by value into the task (Q2). An already settled waiter supplies no new arm. Preserve its consumer's result. Never read the current timeout arm later. No core entry or logging, including through helpers, from apply, step or runOwed.
 
-Accepts in every case: a disconnect never refuses (the caller ignores refusals, `_onDisconnectImpl` TA:1590). It decides which plan the apply runs, the way `disconnectDetach` does today:
+## D4. Work and answers
 
-| # | Today (TA) | The validate's verdict |
-|---|---|---|
-| 1 | `item.clientID == nil` (F:255) | `.accept(.none)` |
-| 2 | a later connection took over: `connectionGenerations[session] != generation` (1663) | `.accept(.none)` |
-| 3 | no registered generation, and a later connection's join record is live, or older (1671–1672) | `.accept(.none)` |
-| 4 | otherwise | `.accept(.detach)` |
+Publish the caller slot before begin and acquire host work before launching. Every end owes cleanup. The playerless task awaits disconnectEnds and finishes without a keeper call or lane transfer. The joined task awaits disconnectEnds, keeperLeave and leaveCompleted in order. Both entries use answered sends without mail credits. The first ends only the exact still-live flip arm and still-marked old awaiting actions. Capture physical retire count separately. A fired arm, already retired ID or reused session cannot consume replacement work.
 
-`.none` writes nothing and owes nothing. The flow exits at the commit, and the engine frees the lanes (the item still owns them). That matches today, where a `none` plan's `keeperLeave` worker returns `false` at once.
+Preserve TA:1791–1811. With an entry and attempt leave by generation only. With entry alone use leaveEntryOrIdentity. With attempt alone skip the identity call. With neither leave by identity. Catch every result including landClosed, other port errors and cancellation. Even a skipped or failed keeper call reaches leaveCompleted once. No throw escapes the wrapper. Preserve diagnostic distinctions. After answers log plain snapshots (R1 until M1a) on task or caller before resolving the caller, including counts and failure details. Close host work once in defer.
 
-## D3. The apply, for `.detach`
+## D5. Completion, G6 and R1
 
-The apply runs in the commit's step through PR 1's model functions, with no `Turn`. In today's order (TA:1673–1717 and `endSessionOwnState`, 1614–1636):
+Generalize PR 3's JoinAnswerSlot (TA:3296–3308,3638–3654, answerAfterLeave) over result type and reuse it for disconnect. Allocate an unambiguous caller key before the item gets its lane ID (M:33–34,158–163). Retain result until consumption even if completion beats lookup. Keep AM:329,760–765 Bool. After sendAndWait, ignored/refused before transfer finishes directly and releases registration. For a real end publish ownership of the slot at handoff before the caller can inspect it. Await the same slot through key-only or joined work. A duplicate or stale answer never resolves a newer caller. TA:1692–1706 keeps ignoring caller cancellation. No resumed caller edits membership.
 
-| Today (TA) | Model write in the apply | Owed host work (in the plan, run by the command) |
-|---|---|---|
-| 1673 `incrementDisconnects` | — | K3: `plan.counters.disconnects = 1` |
-| 1681–1687 the in-flight attempt: `left = true`, and for a `started` record `handle?.cancel()` | `joinAttempts[session].left = true` | `.cancelJoin(startKey)`: the handle lives in `joinAttemptHosts` (PR 3 D3) |
-| 1690–1692 `memberEntry` | read into the plan | — |
-| 1617–1619 `connectionGenerations`, `ended`, `memberJoinAttempts` | removed or inserted | — |
-| 1621 `routerAnswerOwed` | removed | — |
-| 1622 `failInTurnJoin(…, .disconnected, removeRecord: true)` | PR 1's model part (the joining record, the router's answer, the ticket, the membership's joined player, the slot release) | `.discardHeld(session, includingQueued: true)` (TA:2263) and the waiter's resolve via 0b's `prepare(.failure(.disconnected))` (Q2). `prepare` returns `(arm, notify)`: `notify` runs in `runOwed`, and the arm, the waiter's live `.flipTimer(arm)` key, goes in the plan (`plan.flipArm`) and is ended in `disconnectEnds`' step (D4). Today `resolve` ends it with `coreSend(.cancelFlipTimeout(arm))` (TA:789–795); neither the apply (no `Turn`) nor `runOwed` (C5) can |
-| 1700–1707 the unbind: the player read, the player's version (K2), `invalidateMembership`, `unregisterSession` | model functions (K1) | K2: `plan.playerVersion`; the command counts `droppedPlayerEvents` with `pendingEventManager` against that version, and the log in `.leaveCompleted` reads it |
-| 1627 `endInboundQueue` | `endInboundQueue(session)` (AdapterMachine+Inbound.swift:141) | K3: its dropped count goes in `plan.counters` |
-| 1628 `inboundClosedSessions.remove` | `inboundClosed.remove` (K4) | — |
-| 1629 `sessionTickets.end` | `tickets.end` | — |
-| 1630 `lagQuery(.lagEnd)` | the lag map's remove (AdapterMachine+Lag.swift:92–93) | — |
-| 1631 `lagQuery(.actionsEnd)` | S2: `actions[id].connectionEnded = true` for each of the session's actions; no `turn.end` (no `Turn` in an apply) | the retire runs in `disconnectEnds` (D4) |
+In leaveCompleted verify the ticket and both owners before any write. Re-read current sessions for the player. A remaining session keeps caches and slot. If empty, release the model slot subject to live naming attempts (S:487–490, endingAttemptOf nil). Stage ordered output clearing sync cache, perPlayerTables and initialSyncingPlayers and recording the outsideTurn clear as at TA:1721–1730. Stage before draining successors. Release both owners together and drain FIFO. Deliver the clear before replacement effects and caller resolution. No query from the arm. Stale/duplicate inputs do nothing to current owners, caches, keys or slot.
 
-**For a joined player:**
-- `nextLeaveTicket += 1`;
-- the session lane's and `.membership`'s owner becomes `.leaving(ticket)` (D6);
-- the apply owes `.keeperLeave(plan, ticket)`.
+R1 sink pattern (#327). Drafts travel as data on the input. The ordered adapter flush submits the clear to the keeper after the borrow ends and outside C5. No callable draft and no submission inside runOwed. P5 establishes parity for ordinary answered delivery. Tickless with OnLeave, the clear follows the leave record. On a tick land the clear lands in the current tick before the next tick's OnLeave. Without OnLeave there is no leave record. Keep existing recorder and failure guards. Stop for maintainer review if delivery moves inside a borrow/handoff or the record boundary changes.
 
-**For a session that wasn't joined** (no player): no ticket, and the lanes free at the exit. Today's "was not joined" log moves to the command. When the apply still has keys to end (a `plan.flipArm`, or an awaiting action marked `connectionEnded`), it owes `.endSessionKeys(session, arm)`. Its arm opens a `HostWork` identity and launches one task, whose one await is the same `disconnectEnds(session, arm)` entry (D4).
+### Settlement reachability (M4b)
 
-`#1069 r1`'s order (unbind before any mailbox-taking query) holds by construction: the unbind and the rest are one step (K1).
+| Candidate loss | Reachability and disposition |
+|---|---|
+| Flow.swift:3013,3024 stale answers | Only the step sequence (2754,2870,2946). Detach uses validate/decide (2640–2677,2716–2740). Neither stale answer can discard this transfer. No mutant row. |
+| Refused verdict, cancellation or admission refusal | Prior to apply there is no transfer. Keep ordinary refused exit, clean caller slot and hold no work. Ignored and caller cancellation controls D14/D17. AM:763–765 supplies neither a draining nor a caller flag. |
+| Nested handoff refusal | TurnActor.swift:329–350,592–615 excludes entry under C5. Neither ordinary begin nor normal releasing entry runs from an arm. The teardown query AM:665–674 sweeps starts, not disconnect owners. No nested command in this design. Preserve TA:340–345 fail-closed diagnostic. No manufactured nested handoff row. |
+| Final check or adapter land failure discards decisions | Flow.swift:1615,1688–1689,1722,3244–3285,3633–3636,3699. No adapter before-final-check mail override, AM:764 returns nil. No current route to record this failure on detach. No injected final-check row. |
+| Real keeper failure after transfer or adapter epoch advance | Reachable. Fail closed on the old cohort, complete with the observed outcome, fence replacements and balance work (D2,D12,D13b,D18). Neither is a discarded detach transfer. Permanent end remains open below. |
 
-The order of the owes:
-1. `.cancelJoin`;
-2. `.discardHeld`, then the waiter's `notify`;
-3. `.keeperLeave` (or `.endSessionKeys` for a session that wasn't joined).
+Repeat this gate at merge. Any newly reachable discarded transfer requires a real-route test and fail-closed settlement of its own caller, owners and work before implementation proceeds.
 
-`runOwed` runs them in that order. Today's order is the same: the cancel, then the discard inside `failInTurnJoin`, then the leave after `detach` returns.
+## D6. Lane ownership and terminal boundary
 
-## D4. The command `.keeperLeave(plan, ticket)`
+Tag owners .item(UInt64) or .leaving(ticket). Queues retain item IDs. Update M:120–136,208–259,264–300 including both take assertions, free checks, snapshots, both FIFO assignments, outbox checks and pruning. Exit frees only its own .item. Joined apply changes both owners together. Only the matching completion frees .leaving. Adapt JoinEndChainTests:641–643 and TransportAdapterRegisterSessionTests owner comparisons.
 
-A new `AdapterMachine.Owed` case. Its arm in `runOwed` runs synchronously and enters no core (C5):
-1. Open a `HostWork` identity for the ticket (K7) and create the leave's completion slot `leaveHosts[ticket]` (D5).
-2. Add `plan.counters` to the host counters (K3). Count `droppedPlayerEvents` against `plan.playerVersion` (K2), and store it in `leaveHosts[ticket]`.
-3. Launch one task that, in order:
-   1. `await adapter.disconnectEnds(session, plan.flipArm)`: an answered entry, `.endSessionKeys(session, arm)`. Its step:
-      - ends the flip timer, `if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }`, as 0b's `.endSuperseded(…, arm:)` does (0b AdapterMachine.swift:581–582);
-      - retires each of the session's actions that is marked `connectionEnded` and still awaiting (the `endActions` loop, ACT:97–104).
-      
-      It is stale-safe by its keys rather than by the ticket: an arm is ended only while live, and a reconnect's new actions aren't marked `connectionEnded`. The `actionsEnded` trace (TA:1632) moves here.
-   2. `let outcome = await keeperLeaveOutcome(plan, keeper)`: today's `keeperLeave` (TA:1727–1748), wrapped so that it never throws. A keeper failure, `landClosed` and the task's cancellation each become a `LeaveOutcome`.
-   3. `await adapter.leaveCompleted(ticket, outcome)`: an answered entry, `.leaveCompleted(ticket, outcome)`.
-   
-   Then it closes the `HostWork` identity.
+P7 is open for the maintainer. B TransportAdapter+LandKeeperTransport.swift:123–139, TA:1954–1971, AM:448–449, M:176–200 show destruction/ticket cleanup and a precommit start sweep. The epoch sweep preserves disconnects. No demonstrated production destroy hook immediately answers an already parked disconnect. Do not infer that behavior from a model end. Leave permanent end policy, hook and D18 terminal expectation undecided.
 
-**C8:**
-- the task makes three awaits, in the order above;
-- the arm's host writes are `leaveHosts`, the counters and the `HostWork` table;
-- the arm launches one `Task`.
+## D7. Remove queued across all three flows (Q3)
 
-## D5. `.leaveCompleted`, and what the caller waits for
+F:334–385 serves disconnect, flip timeout and session-only join start. Retain the gates. Remove the production queued prepare and both old holds. No new seam. Existing DEBUG beforeRun applies to prepare workers (FlowBuilder.swift:1329–1346), including joinStartEntry at F:290. A validate link has no such worker. Use event-driven waitForSettle with an item-specific lane snapshot while a predecessor keeps it stable. When an item can vanish, use an existing durable effect or enforce predecessor order. Bounds guard hangs only.
 
-### The step
-When `lanes.owner == .leaving(ticket)`, the step:
-- logs the outcome (today's `disconnectClear` switch, TA:1752–1777);
-- re-reads membership (G6): `sessions.releaseSlotIfLast(player, ending:)`. When the player had no session left, it owes `.clearPlayerCaches(player)`: the sync engine's cache, `perPlayerTables`, the stream clear and `initialSyncingPlayers` (TA:1643–1655's host part). Otherwise it logs "another session keeps it" with `droppedPlayerEvents` from `leaveHosts[ticket]`;
-- releases both lanes (`owner = nil`, the freed lists) and runs `drainLanes` in its epilogue (M:265);
-- resolves the completion: `leaveHosts.removeValue(ticket)?.notify` runs in `runOwed`.
+W has 24 membershipQueued hits across ten files (21 executable, three comments) and four disconnectBeforeDetach hits across two. Full lines in P6.
 
-A stale ticket releases nothing (D5 row). After the teardown it owes no clears and releases nothing (D12, K8). Its completion still resolves, so the caller returns.
+- Differential/DiffScenarios:174,176,223,225,432,438,442,444 replace observe/reach pairs by ordered predecessor or durable completion for the intended operation, including second arrival. DifferentialHarnessHooksTests:257 establish B before releasing A.
+- FlipTimeoutCommitTests:234 hold another session's land owner at leave. Inspect one pending timeout then zero. TransportAdapterDisconnectOwnershipTests:124 hold S2 at joinStartEntry before bind for the clear-first case. A different session's start has no land gate. Separately allow S2 to bind for D3/D4.
+- TransportAdapterRegisterSessionTests:359,647 hold a same-ID predecessor at keeper leave and observe the queued start before sweep. Replace helper :147–150 and callers :282,310,418,453,524,550,588,739 with stable placement or completed effect. Replace :435,441,475 by decision witnesses including playerless ends and :919 by ordered start placement. Update comments :145,352 and HeldLeaveResolverLaneTests:78.
+- HeldLeaveResolverLaneTests:104, InitializeResolversLandFailureHostedTests:66, JoinEndChainTests:495,621, LandRouterJoinTimeoutTests:520 and TakeoverRetiresOldSessionTests:683 observe the specific blocked item behind its predecessor or its durable outcome.
+- KeeperOnlyLeaveRetireTests:609 hold another session's prior leave, queue disconnect, append removal, release and verify the taking entry. Also post before free begin. Preserve :622–626 and SupersedeCloseOrderTests:789. Posting after commit is the negative control.
 
-### The caller
-Today `_onDisconnectImpl` returns once the keeper's leave returned and the player's state was cleared (TA:1586–1589). P1 (j) lists the callers that depend on this:
-- `LR:404–412`: the router counts the forward in flight, and a shutdown waits for it;
-- `LR:595–596`: `leaveFinished()`, then the session's close;
-- `LR:1213`, `LR:1712`: a stale admission's undo and the flip failure;
-- the benchmark handle and `StepWorkload`;
-- 114 test calls in 62 files.
+## D8. Sites and pins
 
-**Proposal (Q1):** keep that contract. `_onDisconnectImpl` gets the ticket in the commit's reply (`flowReply`), then awaits `leaveHosts[ticket]`'s completion.
-- The wait is the caller's, after its reply. It is not a wait inside the flow, so rule 6 holds.
-- The completion exists before the caller resumes: `runOwed` creates it at the commit entry's hand-off, and the caller runs on the adapter's actor after that entry ends (PR 3's D5 argument).
-- A `.none` plan has no ticket, and the caller returns at once, as today.
-- `_onDisconnectImpl` writes nothing after the await: it returns, or logs the commit's failure as today (TA:1598–1603). It has the same shape as M3's `landDidFail` (#1696), where the caller awaits a completion after its reply.
-- Mutant: create the slot in the task → the caller finds none and returns early (row D14 red).
+Update F, TA, AM, S/M/A, adapter output delivery (TransportAdapter+TurnActor.swift:57), AdapterTestPort.swift and SettleWait.swift. Preserve non-disconnect ends. ActFreezeLintTests:16 goes 4 → 2 (F:194,197 stay). LinkWorkerAwaitLintTests:215–222 goes 8 → 3. TurnRulesLintTests:148 goes 5 → 3 retaining DEBUG access. Recount C8 command tasks and ordered awaits at :651–658 and launchers :666–675. Retain startJoin, flipTimedOut, registerMapping and supersedeClose. List the joined task's three awaits and key-only task's single await and any actual launcher calls. Verify changed source against the lists at merge and in the code PR.
 
-## D6. The lanes
+## D9. First commit and settlement (K7, Q4)
 
-- **The owner:** `MembershipLane.owner: UInt64?` (M:121) becomes `LaneOwner?`, an enum: `.item(UInt64)` or `.leaving(UInt64)`.
-- **Its readers, each adapted:**
-  - `isFree` (M:127);
-  - `takeOrQueueSessionLane` / `takeOrQueueLandLane` (M:205–227) and their asserts;
-  - `ownsLanes` (M:232): `.item(item.id)`;
-  - `releaseMembershipLane` (M:239): frees only `.item(item.id)`; a `.leaving` owner isn't the exiting item's, so the exit removes nothing;
-  - `drainLanes` (M:265): hands a lane on only when `owner == nil`;
-  - `checkLanesDrained`;
-  - the snapshot (`MembershipLanesSnapshot`, M:131), which gains the leaving owners for tests.
-- **The prune** (M:297) prunes instances, not owners, and is unchanged.
-- **The core's end** (land failure, the adapter's teardown) clears every `.leaving` owner in its end step. The parked waiters end with the core, as today.
-- **The membership epoch** (`endMembershipEpoch`, M:197) doesn't touch a `.leaving` owner: the teardown doesn't end disconnects. The owner's own completion releases it.
+ForTesting additions include the DEBUG-only onSettleEvaluationForTesting hook for D13. At each evaluation capture pending, host count and waiter status synchronously without reentry or suspension. This observes settlement only. D7 adds no scheduling seam.
 
-## D7. The `queued` hold, and the other seams (K5, K6)
+Add .leave beside AdapterTestPort.swift:151. Count pending transfer in the model from commit. Include it in the settle predicate before the entry-end handoff (TurnActor.swift:1310–1324,311–320). Acquire a HostWork identity before launch and keep pending visible until that identity exists. Acknowledge pending in the first answered entry. Hold host work through the last answer, logging and completion, ending once on actual task exit. Apply both phases to key-only work. Use SettleWait.swift:17–34,81–91,110–136 for joint observation. AM:548 and harnessSettle alone cannot prove it. AdapterTestPort.swift:27–45 permits live flip timers.
 
-- **`.disconnectBeforeDetach`:** 4 uses in 2 files (P1 (i)). They move to 0b's hold at the `runOwed` hand-off, before `.keeperLeave`'s arm runs, or to a hold in the task before `disconnectEnds` (a new `HoldPoint`, `.leaveTaskStarted`). The code PR lists each use with its new point.
-- **The `queued` lane link's `holds.at`:**
-  - it is the last LinkWorkerAwaitLint entry this PR removes (P1 (k): `removedBy` "PR 2 and PR 4 … the later one removes it");
-  - its seam `.membershipQueued` has 23 uses in 9 test files (P1 (i)), in the join, flip-timeout and disconnect suites;
-  - **The replacement (Q3):** an event-driven `waitForSettle` on the lane snapshot. The check reads the item's place in the lanes and answers when it shows; `within:` is only a hang guard, never the signal. It is re-checked at each settle check, so no timing decides it.
-  - **Uses where the hold stopped an item that would otherwise run** (a closed gate; P2). Each gets its own hold, or is shown to need none:
+## Rows and red controls
 
-    | Use | What the hold stopped | After PR 4 |
-    |---|---|---|
-    | DifferentialHarnessHooksTests.swift:257 | B's leave, before A's leave was released, to force B before A | none needed: wait until B's place shows, then open `gateA`; A's leave queues behind B's |
-    | TransportAdapterDisconnectOwnershipTests.swift:124 | S2's start, while the disconnect's keeper leave is held | none needed: the start parks at its session lane behind the disconnect's `.leaving` owner (D6); wait for its place |
-    | TransportAdapterRegisterSessionTests.swift:357 | a join start with its place, before its gate (the teardown's walk ends it) | its own hold: a predecessor. A disconnect of an earlier connection under the ID, held at `TransportAdapterHoldPoint.leaveTaskStarted` (D7's new seam, in `.keeperLeave`'s task before `disconnectEnds`), owns the lane as `.leaving`. So the start parks at its gate with its place: wait for the place, then run the teardown, then open the hold |
-    | TransportAdapterRegisterSessionTests.swift:639 | the same, for the teardown's sweep before the commit | the same predecessor hold, at `.leaveTaskStarted` |
+The source mutants below are self-contained. Spell out the behavior and mutant in any code comment that cites the commands spec. Use real entry/port outcomes and existing holds. No timing polls.
 
-  - **The other uses only observe** (an open gate that counts arrivals), and become the snapshot wait:
-    - HeldLeaveResolverLaneTests:104;
-    - InitializeResolversLandFailureHostedTests:66;
-    - JoinEndChainTests:497, 624;
-    - LandRouterJoinTimeoutTests:520;
-    - TakeoverRetiresOldSessionTests:683;
-    - RegisterSession's `queuedSignal` helper (:150, 9 callers) and :902's arrival count;
-    - DiffScenarios' `.observe`/`.reach` steps (:174–176, 223–225, 432–444), which get a lane-place step in the differential vocabulary.
-  - The code PR lists each use with its new wait.
-- **The implicit-order sweep** (`sst-core-change` step 4) covers the moved order. The leave and the clear now run after the flow's commit, in a task. Rows that read keeper state right after a disconnect's flow (not its caller) now wait on the completion.
+| Row | Required witness and red control |
+|---|---|
+| D1 | Same-ID reconnect with/without takeover sees leave before join and stays bound. Early release breaks ordering. |
+| D2 | Success, keeper port error, landClosed and task cancellation all reach completion once and free lanes. Success-only completion strands the reconnect. |
+| D3/D4 | Rejoin on another session matches main in both orders. A bound survivor keeps state. Unconditional clear loses it. Verify ordered flush before later replacement and caller. Run the real record split with OnLeave. Tickless clear follows the leave record. Tick land clear lands in the current tick before the next tick's OnLeave. Submitting the clear before the keeper leave must turn this row red. |
+| D5/D9 | Wrong ticket then duplicate valid completion cannot release replacement, clear twice or resolve twice. Remove owner/ticket check. |
+| D6 | At keeper leave the old awaiting action key is gone. Reversing the calls leaves it live. |
+| D7 | Exhaust mail credits and fill ordinary mailbox. Leave and reconnect finish. Credited completion stalls. |
+| D8 | After sync sweep the last session clears cache, unprotected slot, lanes and caller. A live naming attempt protects its slot. |
+| D10/D11 | Pending and awaiting at decision, gap result, pending submission arriving in gap and reused ID. No old answer or live old key at leave. Dropping connectionEnded or rescanning by ID breaks isolation. |
+| D12 | A genuinely retired owner cannot clear or release on late completion. Do not simulate retirement with an epoch bump. Terminal setup depends on D18. |
+| D13 | Register settle waiter before commit. At every settle evaluation from commit through outstanding work require pending or host identity. Check at pre-handoff evaluation, held leave and final exit, including key-only path. Dropping pending exposes the gap. |
+| D13b | Each D2 outcome and key-only exit balances one begin/end. Duplicate answer cannot double-end. |
+| D14 | Fast result before lookup, held leave, delayed key-only cleanup and caller cancellation. Caller waits for all owed answers and logs. A reentrant logger observes completed state outside the core. Early answer or early slot deletion fails. |
+| D15 | Queue player-targeted events with a surviving member. Count at the captured version before consumption. If supersession rules prevent setup construct the state in a pure AdapterSessions.endSession unit case and compare old and invalidated stamps against the queue fixture. |
+| D16 | Both valid ends increment disconnect once and add exactly the inbound and deferred drops. Include zero keys. Dropping counters fails. |
+| D17 | Both D-mail takes and late control. Valid playerless end gives +1 and one not-joined log, no duplicate removal effects. Missing client and stale generations give zero, no task and free lanes. |
+| D18 | Epoch advances preserve held and queued disconnects and sweep precommit starts. Permanent destruction with parked caller awaits maintainer decision. |
+| D19 | Joined and playerless, fired arm and ID reuse. Inspect exact old flip key absence before deadline and replacement survival independently of settle. Use constructed pure end facts if supersession blocks setup, plus live key checks on reachable paths. Reading current arm fails. |
+| X1 | Lints enforce D8 and C8. At the code PR rerun all PR 2 T-rows and PR 3 J-rows, including D7 seam rows for both, disconnect rows and bound-only mapping tests. SyncStreamLeaveReplayTests:334–349 must stay green. |
 
-## D8. Sites that change
+### Source mutants carried from the commands spec
 
-| Site | Today | After PR 4 |
-|---|---|---|
-| F:250–272 `disconnect` | `detach` prepare (hold, act) + `keeperLeave` commit (keeper leave, act) | `detach` as the owing commit (D2, D3) |
-| F:45–55, TA:1659–1717 `disconnectDetach` (ACT) | the checks and the session's end | deleted: the checks go to the validate, the writes to the apply, the host part to the owes |
-| F:52, TA:1752–1793 `disconnectClear` (ACT) | the log and the last-session clear | deleted: the log and G6 go to `.leaveCompleted`, the caches to `.clearPlayerCaches` |
-| TA:1614–1636 `endSessionOwnState` | shared by the disconnect and a join's end (#1097) | its model part becomes a model function both callers use; the join's end (TA:3831's caller) keeps its own segment |
-| TA:1727–1748 `keeperLeave` | static, throws into a value | `keeperLeaveOutcome`, used by the task |
-| TA:1590–1605 `_onDisconnectImpl` | returns at the flow's end | awaits the leave's completion (D5) |
-| M:120–128 `MembershipLane` | `owner: UInt64?` | `LaneOwner?` (D6) |
-| `AdapterMachine.Owed` | 0b's, PR 3's | + `.keeperLeave`, `.cancelJoin`, `.discardHeld`, `.clearPlayerCaches` |
-| ActFreezeLint | `== 4` (after PR 3) | `== 2` |
-| LinkWorkerAwaitLint | 8 | 3: `detach` ×2, `keeperLeave` ×2, `queued` (P1 (k)) |
-
-## D9. K7: the leave task's host work (PR 4's first commit)
-
-- **What the commit adds:**
-  - a `HostWorkCategory` for the leave (`leave`), beside PR 3's join-answer category;
-  - the open/close pair the `.keeperLeave` arm uses (D4 step 1 and the task's end), through the same adapter helper PR 3's D4 adds;
-  - `hasBackgroundWork` and `settle()` read it through #1692's counts.
-- **Its rows:**
-  - D13: `settle()` waits while a leave is held between `disconnectEnds` and `leaveCompleted`, and returns after `leaveCompleted`;
-  - D13b: every exit of the task (success, a keeper failure, `landClosed`, a cancel) closes the identity once.
-  - Mutant: close the identity before `leaveCompleted` → D13 red (settle returns early).
-- **No conflict with PR 1–3:** the commit touches `HostWork.swift`'s category list and the adapter's helper from PR 3. No code that exists before PR 4 changes: the task it counts is new in PR 4.
-  - The one shared piece is the helper. PR 3 adds it, and PR 4 opens after PR 3 merges.
-  - So this isn't a #1665 slice (Q4). The commit comes first, and D13 goes red until D4's task exists. The commit carries D13b on a stub task, and D13 turns on with D4.
-
-## Rows
-
-The spec's rows D1–D7, D10–D13, each with its spec mutant, plus:
-
-| Row | Observation | Mutant (red) |
-|---|---|---|
-| D14 (D5) | `onDisconnect` returns only after `OnLeave` ran and the player's last-session clear did (a hold before `leaveCompleted`; the caller hasn't returned) | create the completion in the task, or resolve it at the commit |
-| D15 (K2) | a player with queued `.player` events disconnects while another session of the player stays; the log's `droppedPlayerEvents` equals the count before the invalidate | count after the apply's invalidate → 0 |
-| D16 (K3) | the disconnect counter and the inbound end's dropped count reach the host counters once per disconnect | drop `plan.counters` |
-| D17 (D2) | the `.none` verdicts (no client, a takeover, an older connection) write nothing, owe nothing, free the lanes at the exit, and the caller returns at once | owe `.keeperLeave` for `.none` → a keeper leave runs |
-| D19 (the arm) | a joining session (its flip timer armed) disconnects, joined and not joined: after the disconnect no `.flipTimer` key is live (the timers at baseline), and `harnessSettle` (AdapterTestPort.swift:40–47) settles before the flip deadline | drop the arm (don't end it in `disconnectEnds`) → a live `.flipTimer` until the deadline; the settle waits (red under the row's bound) |
-| D18 (D6) | the land failure while a `.leaving` owner holds the lanes: the core's end clears it, and the queued reconnect's chain ends with the core | skip the clear → the snapshot keeps the owner |
-| X1 | ActFreezeLint 2; LinkWorkerAwaitLint 3; 0b's lint lists `.keeperLeave`'s three awaits | the lints' own |
-
-Mutants are source mutants for the cloud kit, listed in the code PR's body. Exit tests run in CI and the cloud.
-
-## MUST NOT
-
-- No await between the decision and its effects in the flow: the flow ends at the commit. The caller's wait for the completion is outside the flow.
-- No mail credit on the disconnect path (S4). Both completions are answered entries.
-- No core entry from `runOwed`'s arms. The task's entries come after the hand-off (C5).
-- `.keeperLeave`'s task must not throw past its wrapper: every exit reaches `leaveCompleted` (D2 row).
-- Don't release the lanes at the flow's exit for a joined player (arm 1 changes what clients see, P3).
+- D1 releases both lanes at flow exit, letting a same-ID join overtake leave.
+- D2 sends leaveCompleted only on success, stranding reconnect after failure or cancellation.
+- D3 lets the old leave remove a different session's replacement entry.
+- D4 clears the player's state without re-reading live membership.
+- D3/D4 submits the stream clear before the keeper leave, reversing tickless record order.
+- D5 skips the ticket comparison and releases another owner's lanes.
+- D6 calls keeper leave before disconnectEnds, leaving an action key live at OnLeave.
+- D7 returns leaveCompleted as credited mail, stalling when all credits are held.
+- D8 skips disconnect cleanup after the sync sweep and leaves stale state.
+- D9 applies a second completion for the same ticket twice.
+- D10 delays the connectionEnded mark until physical cancellation, allowing a gap answer.
+- D11 removes the connectionEnded check at A:59, letting a late pending submission survive.
+- D12 accepts a retired owner's completion and clears replacement state.
+- D13 omits host work while leave is held, allowing early settlement.
 
 ## Pull requests
 
-| PR | Carries | Exit |
-|---|---|---|
-| B3-1c PR 4. One PR, in commits: D9 (K7's `HostWork` wiring, first, with its own rows); D6 (the owner enum); D3 + D2 (the commit); D4 + D5 (the command, the completion, the caller); D7 (the seams, the `queued` hold); D8's pins; the sweep's row fixes | D1–D8; rows D1–D7, D10–D18, X1 | rows green on the Mac and in CI; mutants red in the cloud; ActFreezeLint 2, LinkWorkerAwaitLint 3 |
-
-It opens after PR 3 merges.
-
-## Open questions
-
-- **Q1: answered by Review.** Keep the contract: the caller awaits the completion after its reply, like M3's `landDidFail` (#1696), and `_onDisconnectImpl` writes nothing after the await (D5).
-- **Q2: answered by Review.** Reuse 0b's `prepare`/`notify`, with the arm carried in the plan and ended in `disconnectEnds`' step (D3, D4).
-- **Q3: answered by Review.** An event-driven `waitForSettle` on the lane snapshot (`within:` only as a hang guard). The uses where the hold stopped an item are listed, each with its own hold or shown to need none (D7).
-- **Q4: answered by Main.** K7's wiring is PR 4's first commit, with its own commit and rows (D9). A separate #1665 slice only if that commit had to touch code that exists before PR 4 and that PR 1–3 would conflict with. It doesn't (D9).
+One PR after PR 3 merges. D7 also removes queued from PR 2's flip-timeout flow and PR 3's join-start flow. Commit D9 with accounting rows first, then D6, D2/D3/D1, D4/D5, D7, D8 and sweep coverage. Include D1–D19, D13b and X1. Record Mac and CI results and cloud source mutants in the code PR. Terminal expectations require the maintainer decision before coding that path.
 
 ## Probes
+
+Rev 0.3 used static source probes at B and W. Each script prints numbered source excerpts or matching lines. Run from the repository root with both commits available.
+
+- `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P5-clear-order.sh` (`P5-clear-order.out`) — static B/W delivery and #327 ordering. TurnCore.swift:751–755,770–774 pops the borrow. TurnDomain.swift:189–207 defers nested delivery. TurnActor.swift:1358–1384 flushes outputs before replies outside the C5 arm (:282–286,345–349). TA:5600–5626 → LandKeeper.swift:2797–2808 → KeeperOwner.swift:48–56,761–763,847–853 → LiveLandTurns.swift:391–394 → KeeperMachine.swift:1105–1113 accepts ordinary draft input. B TA:1649,5613–5626 and LandKeeper.swift:5467–5478, W LandKeeper.swift:5442–5450,5466–5483,5808–5817 and KeeperMachine.swift:3798–3830 explain the split. B SyncStreamLeaveReplayTests:334–349 and RecordTurnBoundaryLiveTests:171–178 pin it.
+- `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P6-migration.sh` (`P6-migration.out`) — W static census of holds, pins, mapping and launchers. Repeat against PR 3 merge SHA.
+- `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P7-parked-caller.sh` (`P7-parked-caller.out`) — static B destruction and parked callers. TransportAdapterRegisterSessionTests:484–502,557–593 cover epoch survival. LandFailureCloseContractTests:600–623 destroys before router forwarding. MembershipModelTests:504–527 explicitly ends a model. No exact live destruction row found to run. No build requested.
+
+## Historical evidence and revision notes through rev 0.2
+
+These earlier assumptions and counts are retained for history. Rev 0.3 above governs implementation.
 
 - `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P1-disconnect-sites.sh` (`.out`), `git grep` at main `66b52bfec`, no build. Its sections:
   - (a) the flow's links, the hold, the acts and the keeper leave;
