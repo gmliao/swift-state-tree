@@ -1,0 +1,2 @@
+# scripts/check-debug-only-uses.py: <file> <name>  # <reason>, one line per reviewed use of a
+# DEBUG-only declaration outside #if DEBUG that the check can't resolve (#1711, #1700).
