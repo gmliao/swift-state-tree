@@ -248,7 +248,10 @@ package struct AdapterMachine: FlowHost {
         /// owed answer's take, the attempt's close mark and the ended mark, then the writer
         /// element owed. `.finalFrame`.
         /// `endsInbound`: the session's inbound closes and its queue ends in the same step (an
-        /// inbound overflow's close, Review N10 on #546 B3-1c PR 1 commit 5).
+        /// inbound overflow's close, Review N10 on #546 B3-1c PR 1 commit 5). The inbound end
+        /// runs before `finalFrame`'s guards, and a refused final frame (`.finalFrame(nil)`)
+        /// drops the queue's count: unreachable for the one caller, which passes no generation
+        /// and no owed key. A caller that passes either returns the count in the nil case too.
         case finalClose(SessionID, generation: UInt64?, owedBy: UInt64??, frame: Data, FinalCloseSpec, endsInbound: Bool)
         /// A writer drop's model part (spec §1, `writersDropped`): each session's owed answer
         /// ended, its attempt's close mark and its ended mark, and its close owed. `.closeEnds`.

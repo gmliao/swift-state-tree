@@ -691,7 +691,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Membership coordinator (centralizes all membership management).
     /// The authentication each connect carried (#1159), the host part of the membership (plan
     /// §1.1): no decision reads it. Removed with the session's end.
-    private var authInfoBySession: [SessionID: AuthenticatedInfo] = [:]
+    private(set) var authInfoBySession: [SessionID: AuthenticatedInfo] = [:]
 
     /// The adapter's sessions, read between steps: a copy of the model's value (its tables are
     /// copy-on-write, so the copy shares their storage).
