@@ -1,6 +1,6 @@
 # B3-1c PR 2: the flip timeout decides in its commit link and owes one command (#546)
 
-Status: open · rev 0.1 · plan only. Rev 0.1 follows #1698's rev 0.2 (`7eb366fe9`): PR 1 is one PR, and its §2.4 takes the mailbox at each host and act query (see Rev 0.1 below).
+Status: open · rev 0.2 · plan only. Rev 0.2 folds Review's GO on rev 0.1 (review 6404164382): Q1 and Q2 settled (see Rev 0.2 below). Rev 0.1 follows #1698's rev 0.2 (`7eb366fe9`): PR 1 is one PR, and its §2.4 takes the mailbox at each host and act query (see Rev 0.1 below).
 
 - **Base:** main `930ba822b`.
 - **Spec:** v6.14 §2 "flipTimeout (PR 2)", §0 and §3 (`origin/plan/b31c-v6` @ `c5748d0a8`).
@@ -38,7 +38,7 @@ PR 2 stacks on PR 1's code and on flow-commit-owes. Nothing in it needs 0b's two
 - `MembershipItem` (MI:23, `@PlainData`, `FlowValue`) gains `flipTicket: SessionTicket?`. `SessionTicket` is `Ticket<SessionLifeKey>` (AdapterTicketKeys.swift:50), plain (spec rev 6.10, `Generations.swift`).
 - `runFlipTimeout` (TA:2070–2079) sets `item.flipTimeout = true` and `item.flipTicket = ticket`, then `sendAndWait(.membership(item), cancellation: .ignoresCancel)` as today.
 - **Deleted:** `PendingFlipTimeout`, `pendingFlipTimeouts` and `nextFlipTimeoutKey` (TA:3779–3784), the insert and the `defer` remove (TA:2071–2074), and `item.key` for this chain (TA:2077). `item.key` stays for the join start (TA:3033).
-- `pendingChainRendezvousCountForTesting` (TA:5001) becomes `pendingJoinStarts.count` (PR 1's `joinStarts.count`) plus the engine's live `flipTimeout` instances. The engine count is read with `core.read`, from the flow table's records whose definition is `AdapterFlows.flipTimeout`. The function's name and meaning ("chains that haven't answered") stay. Its 4 uses in 3 test files keep working (P1 (i)).
+- `pendingChainRendezvousCountForTesting` (TA:5001) becomes `pendingJoinStarts.count` (PR 1's `joinStarts.count`) plus the engine's live `flipTimeout` instances. The engine count is read with `core.read`, as a count of `flows.records` whose `definition` is the flip timeout's index (`flipTimeoutIndex`, F:165), the engine's existing pattern for live instances by definition (`flowInstances(definition:group:_:)`, Flow.swift:1993 at main `0087a0bdd`, filters the same records by `record.definition`). No dedicated engine counter (Review, Q2). The function's name and meaning ("chains that haven't answered") stay. Its 4 uses in 3 test files keep working (P1 (i)).
 
 ## D2. The decision: `run`, the commit link
 
@@ -54,7 +54,7 @@ PR 2 stacks on PR 1's code and on flow-commit-owes. Nothing in it needs 0b's two
 - **E1, E2 (validate):** `sessions.joining[item.session]?.ticket == item.flipTicket`. A ticket that is nil, or not the record's, refuses with `FlipTimeoutRefusal.stale`. A missing record (the session flipped, was removed by a disconnect, or a newer admission replaced it) refuses the same way.
   - The refusal reaches `onFailure` → `.failed(error)` (spec J11's path), and `runFlipTimeout` ignores the answer as today (`try?`).
   - A refused round stages nothing (flow-commit-owes A2).
-- **An already-failed record is accepted, as today.** `timeOutJoin` (TA:2187–2189) checks the ticket only. `failInTurnJoin` then re-marks `failed`, repeats the discards (no-ops by then) and returns at the resolved waiter, so no second count or log. Keeping the validate to the ticket keeps that; the command's waiter check (D3) keeps "no second count". Refusing an already-failed record would also be correct, but it would be a behaviour change with no row asking for it.
+- **An already-failed record is accepted, as today.** `timeOutJoin` (TA:2187–2189) checks the ticket only. `failInTurnJoin` then re-marks `failed`, repeats the discards (no-ops by then) and returns at the resolved waiter, so no second count or log. Keeping the validate to the ticket keeps that; the command's waiter check (D3) keeps "no second count". Settled (Review, Q1): accepted, as today. The `failed` write is idempotent, the discards find nothing, and the command's `waiter.result == nil` guard returns before the count and the log; T8 pins it.
 - **E3 (apply):** the same model write `failInTurnJoin` makes for this reason (TA:2211, `removeRecord: false`), through PR 1's model function, inside the commit's step. No query: the apply runs in an adapter step and writes `self`.
 - **E4–E7 (apply's owes):** one `.flipTimedOut(session: SessionID, ticket: SessionTicket)` (D3), through the owing overload, so it is staged with the step and handed to `runOwed` at that entry's end only if the step commits.
 - **The `timeout` link is deleted** (F:225–227): its prepare, its worker and its `interimAct` (ActFreezeLint 6 → 5). The flow's reply type becomes `MembershipItem` (the commit's value) instead of `Bool`. Its only reader, `runFlipTimeout`, ignores it.
@@ -172,8 +172,8 @@ One PR: the spec has one per flow, and every step here changes the one flow. It 
 
 ## Open questions
 
-- **Q1 (Review):** keep accepting an already-failed record (D2, today's behaviour), or refuse it in the validate?
-- **Q2 (Review):** `pendingChainRendezvousCountForTesting` reading the engine's live instances (D1), or a dedicated engine count per definition?
+- **Q1 (settled, rev 0.2):** an already-failed record is accepted, as today (D2); T8 pins it.
+- **Q2 (settled, rev 0.2):** the rendezvous count reads `flows.records` by definition index through `core.read`, the engine's existing pattern (D1); no dedicated counter.
 
 ## Probes
 
@@ -197,7 +197,7 @@ One PR: the spec has one per flow, and every step here changes the one flow. It 
   - PR 1's names (`sessions.joining`, `failJoin`, `joiningHosts`) are #1698's plan as of rev 0.2 `7eb366fe9` (unchanged from rev 0); the code PR follows PR 1 as merged.
   - The adapter's final check can be failed during the timeout's commit step for T4: assumed from the engine's settlement rule (flow-commit-owes A3); T4 is written red-first.
   - 0b's hold at the `runOwed` hand-off exists for T5 (spec H7); if it doesn't, T5 adds it as a test seam.
-  - The engine exposes a per-definition live-instance count readable by `core.read` (D1): unverified; Q2 offers the alternative.
+  - (Settled in rev 0.2: the engine's records carry `definition`, and `flowInstances` already filters them by it, Flow.swift:1993 at main `0087a0bdd`; D1 counts them the same way.)
 
 Probes: P1 — rev 0: a git grep census at main `930ba822b` (`P1-flip-timeout-sites.sh`, output `P1-flip-timeout-sites.out`); no build (the plan changes documentation only).
 
@@ -210,4 +210,13 @@ Probes: none — rev 0.1 re-reads #1698's rev 0.2 at `7eb366fe9` (§1.2's names,
 | Dependency | PR 1 is one PR (#1698 rev 0.2 @ `7eb366fe9`), not 1b; every "1b" reads "PR 1" |
 | Names | `sessions.joining`, `failJoin`, `joiningHosts` are unchanged in rev 0.2 (its §1.2) |
 | The `flipTimeoutAct` site | It is one of §2.4's act sites: PR 1 makes its `.failJoin(…, .timeout)` query the first statement of the act's segment, taking the mailbox, with the ticket check in its step. PR 2 deletes that site: the check and the write move into `run`'s commit step, which is already an entry, so PR 2 adds no mailbox take (D2, D5) |
+
+Probes: none — rev 0.2 folds Review's answers to Q1 and Q2; the one source fact (`flowInstances` filters `flows.records` by `record.definition`) was read at main `0087a0bdd` (Flow.swift:1990–2002), as Review cited it.
+
+## Rev 0.2 (Review's GO on rev 0.1, review 6404164382)
+
+| Point | Change |
+|---|---|
+| Q1 | Settled: an already-failed record is accepted, as today; idempotent write, empty discards, the waiter guard before the count and the log; T8 unchanged |
+| Q2 | Settled (a should): the rendezvous count is `flows.records` filtered by the flip timeout's definition index, through `core.read`, as `flowInstances` (Flow.swift:1993) does; no dedicated counter. This settles rev 0's unverified assumption |
 
