@@ -2061,18 +2061,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
-    /// A flip timeout's chain (#546 B3-2c, `AdapterFlows.flipTimeout`): its session's lane and
-    /// `.membership`, in main's queue order, then one fenced act (`flipTimeoutAct`). The ticket
-    /// stays here by the item's key, a rendezvous only. A chain that ends before its act (the
-    /// adapter's end) does nothing, as an unrun queue item did.
+    /// The timer's admission waits its turn on the session and membership lanes.
     private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
-        nextFlipTimeoutKey += 1
-        let key = nextFlipTimeoutKey
-        pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)
-        defer { pendingFlipTimeouts.removeValue(forKey: key) }
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.flipTimeout = true
-        item.key = key
+        item.flipTicket = ticket
         _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
     }
 
@@ -2087,8 +2080,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// A flip timeout's act, in its chain's last link: the timeout of the waiter it was armed for,
     /// re-checked in `timeOutJoin` (the admission's ticket current, the session still joining).
     func flipTimeoutAct(_ item: MembershipItem) {
-        guard let key = item.key, let pending = pendingFlipTimeouts.removeValue(forKey: key) else { return }
-        timeOutJoin(sessionID: pending.sessionID, ticket: pending.ticket)
+        guard let ticket = item.flipTicket else { return }
+        timeOutJoin(sessionID: item.session, ticket: ticket)
     }
 
     /// The router's join budget ran out before it saw the session's admission (#104). Decided
@@ -3867,13 +3860,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         (core.read { $0.joinAnswers.count }, joinAnswerCallers.count, joinAnswerThrown.count)
     }
 
-    /// A flip timeout's waiter, by its chain's key (B3-2c): a rendezvous, never a fence.
-    private struct PendingFlipTimeout {
-        let sessionID: SessionID
-        let ticket: SessionTicket
-    }
-    private var pendingFlipTimeouts: [UInt64: PendingFlipTimeout] = [:]
-    private var nextFlipTimeoutKey: UInt64 = 0
     /// A join's end found its connection closed outside the lanes after the keeper admitted the
     /// session (#1097, I1). No disconnect may follow such a close, and one that does finds no
     /// member, so the end undoes the whole admission, in the disconnect's order: what is the
@@ -5136,13 +5122,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         (hasJoinAttempt(sessionID), memberJoinAttempt(of: sessionID) != nil)
     }
 
-    /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
-    /// Tests (#1291, #546 B3-2): the chains' rendezvous on the actor whose chain hasn't answered
-    /// yet (registrations, join starts, join ends); every exit removes its own.
+    /// Join starts awaiting an answer and live timeout chains, including those parked on lanes.
     package func pendingChainRendezvousCountForTesting() -> Int {
-        joinStartHosts.count + pendingFlipTimeouts.count
+        joinStartHosts.count + core.read { model in
+            model.flows.records.values.count { $0.definition == AdapterFlowBehavior.flipTimeoutIndex }
+        }
     }
 
+    /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
     package func sessionTicketForTesting(_ sessionID: SessionID) -> SessionTicket? {
         sessionTicket(of: sessionID)
     }

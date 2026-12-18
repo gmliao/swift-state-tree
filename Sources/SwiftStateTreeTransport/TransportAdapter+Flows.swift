@@ -162,7 +162,7 @@ package final class AdapterFlowBehavior: Sendable {
 
     private static let disconnectIndex = 1
     private static let joinStartIndex = 2
-    private static let flipTimeoutIndex = 3
+    static let flipTimeoutIndex = 3
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so

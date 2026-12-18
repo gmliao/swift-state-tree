@@ -32,9 +32,9 @@ package struct MembershipItem: FlowValue, Equatable {
     package var key: UInt64? = nil
     /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
     package var disconnect: Bool = false
-    /// A join's flip timeout (B3-2c): the flip timeout's chain; its waiter's ticket stays on the
-    /// actor by the item's `key`.
+    /// A flip timeout still routes to its flow if its ticket is missing. Validation refuses it.
     package var flipTimeout: Bool = false
+    package var flipTicket: SessionTicket? = nil
     /// A disconnect's client.
     package var clientID: ClientID? = nil
     /// The disconnect or join start's connection generation.
