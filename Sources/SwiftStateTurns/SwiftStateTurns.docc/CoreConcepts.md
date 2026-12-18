@@ -31,10 +31,9 @@ API: ``TurnActor/send(_:)``, ``TurnActor/sendAndWait(_:cancellation:)``, ``Turn/
 
 An *effect* is work the machine needs done outside a step, written as data: "load player 7's profile". A step can't wait for the database, so it asks for the work, and the actor's `perform` does it off the actor. Its result comes back as a new input.
 
-There are two ways to ask. A *request* is work that a key owns and that the core tracks (the next sections explain both). `run` is untracked work: no key owns it, and nothing waits for it, such as a log line.
+There are two ways to ask. A *request* is work that a key owns and that the core tracks (the next sections explain both). Use `run` for work that no key owns, such as writing a log line. Ending a key never cancels this work. If the worker returns a result, the actor handles it as a control input.
 
 ```swift
-// Untracked work: no key owns it, and nothing waits for it.
 turn.run(.log("joined \(player)"))
 ```
 
