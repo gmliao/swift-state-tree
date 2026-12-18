@@ -1,6 +1,6 @@
 # B3-1c PR 3: the join start decides in its commit link and owes `.startJoin` (#546)
 
-Status: open · rev 0.1 · plan only. Rev 0.1 records Main's approval of Q1 and its conditions (see Rev 0.1 below).
+Status: open · rev 0.2 · plan only. Rev 0.1 records Main's approval of Q1; rev 0.2 folds Review's GO (Q2–Q4 answered, one should; see Rev 0.2 below).
 
 - **Base:** main `66b52bfec`.
 - **Spec:** v6.14 §2 "joinStart (PR 3)", H1–H8, DI-4, DI-5 and DI-7 (`origin/plan/b31c-v6` @ `c5748d0a8`), and #546's design inputs D4, D5, D7 and D11 (issuecomment-7826691206).
@@ -97,7 +97,11 @@ In the commit's step, with no `Turn`, through PR 1's model functions:
 ## D4. The command `.startJoin`
 
 A new `AdapterMachine.Owed` case; `runOwed`'s arm runs synchronously. It enters no core: C5, 0a's trap and 0b's lint.
-1. **Identity first** (DI-4, DI-5): it opens one `HostWork` identity for this start's answer (category `joinAnswer`), held by the task launched below and closed after the `joinAnswered` entry returns. `settle()` waits on it (J13).
+1. **Identity first** (DI-4, DI-5):
+   - the arm calls `beginHostWork(category: .joinAnswer)` (SettleWait.swift:81) before it launches the task, and passes the `HostWork` into it;
+   - the task calls `endHostWork(_:)` (SettleWait.swift:87) after the `joinAnswered` entry returns, on both arms;
+   - `.joinAnswer` is a new `HostWorkCategory`, compared by identity (Q4); `settle()` waits on it (J13);
+   - **C5:** `beginHostWork`'s `hostWorkChanged()` (SettleWait.swift:114) at most schedules an `afterDelivery` that runs `checkSettleWaiters`. That reads the settle waiters and enters no core: no `send`, `query` or step.
 2. **The advance** (spec step 1): `joinStartHosts[key].attemptEnd?.advance(to: .keeperStarted)`. A direct start (no `attemptEnd`) skips this step.
 3. **Lost:**
    - launch the task: `await adapter.joinAnswered(key, .staleRefused)`;
@@ -106,7 +110,7 @@ A new `AdapterMachine.Owed` case; `runOwed`'s arm runs synchronously. It enters 
    - `let handle = keeper.makeJoin(…)`: the same arguments as TA:3248–3257, from `joinStartHosts[key]` and the payload. It is nonisolated and synchronous, launches its task and enters no core (LandKeeper.swift:1642). Then `joinAttemptHosts[key].handle = handle`.
    - **D11:** `let mapping = outboundWriter.enqueueMapping(session, for: player, generation: generation)`.
      - `.accepted`: the element will register when the writer reaches it.
-     - `.droppedAfterFinish`: the writer is finished (the adapter's teardown); the mapping will never register.
+     - `.droppedAfterFinish`: the writer is finished; the mapping will never register. `finish`'s only production caller is the land's destruction (`TransportAdapter+LandKeeperTransport.swift:134`, from `onLandDestroyed`), so the keeper is destroyed by then, and the join's answer is the teardown's (Q2).
      - The task carries `mapping` into its answer (`JoinAnswer.mappingQueued: Bool`), so the decision never counts a refused marker as a mapping. 0b's harness arm ignores the result; this arm doesn't.
    - Launch the task: `let outcome = try await handle.outcome()` → `attemptEnd?.advance(to: .outcomeReceived)` → `await adapter.joinAnswered(key, answer)`.
 
@@ -147,7 +151,10 @@ A new `AdapterMachine.Owed` case; `runOwed`'s arm runs synchronously. It enters 
   - The `.registrationBound` hold (TA:3645) moves to the writer's before-mapping hold.
 - **DI-7, the rejected answer.** Today a decision that binds nothing (a deny, a stale answer, a closed admission: `followUp.undoMapping`, or no follow-up) removes the held mapping by its owner (TA:3640–3663, r18).
   - Under (C) the element may already have registered it, so the decision's owed calls enqueue a second writer element, `.unmapping(session, player, generation)`, which removes the mapping only if it is still this generation's.
-  - FIFO puts it after the registering element, so the two never race (J14). Q3 asks Review to confirm the element against WST's API (an owner-free remove by generation is new).
+  - FIFO puts it after the registering element, so the two never race (J14).
+  - **The element's call (Q3):** a new owner-free `WebSocketTransport.unmapSession(_:for:connectionGeneration:)`, which removes the pair's mapping only while its generation is `connectionGeneration`.
+  - **The hold API goes.** After PR 3 no hold is outstanding: every caller of `mapSession`, `commitMapping` and the owner-keyed `unregisterSession(_:for:owner:)` is on the join path (F:305, F:316; TA:3643, 3646, 3662). So the three methods (WST:717, 730, 749), the owner field and their counters are deleted.
+  - **Caveat:** the public `registerSession(_:for:)` can map the same pair outside the join, and `unmapSession`'s generation check doesn't tell the two mappings apart when their generations match. That is no change from today's owner-free public path, and no join row depends on it.
   - With `mappingQueued == false` there is nothing to remove, and no element is enqueued.
 
 ## D6. Sites that change
@@ -160,7 +167,7 @@ A new `AdapterMachine.Owed` case; `runOwed`'s arm runs synchronously. It enters 
 | TA:3017–3102 `admitJoin` | rendezvous table, reads `completion`/`refusal`/`refusedByCheck` | `JoinStartRefusal` switch; reads `joinStartHosts[key].completion` |
 | TA:3324–3332 `awaitJoinAnswer`, the credit | credited post | deleted (answered entry) |
 | TA:3630–3700 `runJoinAnswerOwed` | commit or undo of a held mapping | the `.unmapping` element on a rejected answer; the rest unchanged (DI-6's cut is its own change) |
-| WST:717, 749 `mapSession`, `commitMapping` | join path | no join caller left (deleted if nothing else calls them; P1 lists none) |
+| WST:717, 730, 749 `mapSession`, `unregisterSession(_:for:owner:)`, `commitMapping`, and their owner and counters | the join path's two-phase hold | deleted (Q3): no caller outside the join path; + `unmapSession(_:for:connectionGeneration:)` for the `.unmapping` element |
 | `Transport` | `isLiveConnection` | + `liveConnection(of:)`, `LiveConnection` (Q1) |
 | `AdapterMachine.Owed` | 0b's two | + `.startJoin` |
 | LinkWorkerAwaitLint `interim` | six `start` entries (P1 (i)) | removed (14 → 8) |
@@ -182,7 +189,7 @@ Spec rows J1–J14 and K4, each with its mutant as the spec words it, plus:
 | Row | Observation | Mutant (red) |
 |---|---|---|
 | J11 | each `JoinStartRefusal` case reaches `admitJoin` itself; its counter moves once; `.alreadyJoined` logs once | wrap in `onFailure` |
-| J15 (D11) | with the writer finished before the command (teardown), the win arm's `enqueueMapping` returns `.droppedAfterFinish`; the answer's decision binds no mapping; no `.unmapping` element; the caller's answer is today's for an unmapped start | ignore the result (count it as queued) → an `.unmapping` element is enqueued, or the decision binds |
+| J15 (D11) | with the writer finished before the command (the land destroyed, `onLandDestroyed`), the win arm's `enqueueMapping` returns `.droppedAfterFinish`; the decision binds no mapping; no `.unmapping` element; the caller gets the teardown's answer (`landClosed`, today's for a join answered after the land's end) | ignore the result (count it as queued) → an `.unmapping` element is enqueued, or the decision binds |
 | J16 (D5) | the completion exists when `admitJoin` resumes (a hold at the hand-off, then `admitJoin` resumes) | create the completion inside the task |
 | J17 | the `ledger` prepare's run has no await (lint fixture) | add `await Task.yield()` → lint red |
 | F1 | the FIFO row: a public `.player` send enqueued after the mapping element reaches the session; one before it is dropped (spec) | enqueue the element before the keeper join |
@@ -210,9 +217,9 @@ One PR: the spec has one per flow. `parkTestHold`'s fixture change (DI-6) goes i
 ## Open questions
 
 - **Q1: approved by Main (standing rule).** `Transport.liveConnection(of:)`, with a default answering `.unknown`, and the public, non-`@frozen` `LiveConnection`, under D1's conditions.
-- **Q2 (Review):** D11's branch: a refused mapping marker makes the decision treat the join as today's unmapped start, which joins with no mapping (TA:3176's refusal only covers an ended connection). Or should a refused marker refuse the join? The writer is finished only in a teardown, where the answer is `landClosed` anyway.
-- **Q3 (Review):** DI-7: the `.unmapping(session, player, generation)` writer element, which removes a mapping only if it is still this generation's. WST has no owner-free remove by generation today (P1 (e): `unregisterSession(…, owner:)`). Add one, or have the registering element keep the owner for the decision to pass?
-- **Q4 (Review):** one `HostWork` category for the join answer (`joinAnswer`), or reuse #1692's existing category?
+- **Q2: answered by Review.** A refused marker is today's unmapped start. `.droppedAfterFinish` implies the keeper was destroyed (`finish`'s only caller), so J15 asserts the teardown's answer.
+- **Q3: answered by Review.** Add the owner-free `unmapSession(_:for:connectionGeneration:)`; delete the hold API and its counters (D5, D6), with the public `registerSession(_:for:)` caveat.
+- **Q4: answered by Review.** A new `HostWorkCategory` (`.joinAnswer`), compared by identity. Sources at main have none to reuse.
 
 ## Probes
 
@@ -244,4 +251,15 @@ Probes: none — rev 0.1 records Main's answer to Q1 and its conditions; no new 
 | Point | Change |
 |---|---|
 | Q1 | Approved by Main (standing rule for source-compatible public additions). The conditions:<br>• the default `.unknown` keeps third-party conformers compiling;<br>• `LiveConnection` is not `@frozen`;<br>• a `///` doc on both says `.unknown` means no ledger;<br>• the code PR's Public API section lists both, with the docs entry (D1) |
+
+Probes: none — rev 0.2 folds Review's answers; the facts it adds are Review's, cited by line (`finish`'s caller, the hold API's callers, SettleWait.swift:81–114).
+
+## Rev 0.2 (Review's GO)
+
+| Point | Change |
+|---|---|
+| Q2 | A refused marker is today's unmapped start. `.droppedAfterFinish` ⇒ the keeper was destroyed, so J15 asserts the teardown's answer (D4, Rows) |
+| Q3 | Owner-free `unmapSession(_:for:connectionGeneration:)`; the hold API (`mapSession`, owner-keyed `unregisterSession`, `commitMapping`) and its counters are deleted; the public `registerSession(_:for:)` caveat (D5, D6) |
+| Q4 | A new `HostWorkCategory` `.joinAnswer` (D4) |
+| Should (D4 step 1) | It names `beginHostWork` (in the arm, before the task) and `endHostWork` (in the task, after `joinAnswered`), and says why `hostWorkChanged`'s `afterDelivery` enters no core (C5) |
 
