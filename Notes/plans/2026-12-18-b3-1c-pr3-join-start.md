@@ -299,6 +299,7 @@ any transport and forwards no generation. Its `onConnect` does not populate a so
 Probes: none — this records Review's decision and the call-site census at ec1051bcf.
 
 ## Review follow-up (R2)
+- The D7 seam is live in release, a no-op unless installed (Flows:290 `beforeRun`; KeeperOwner `.joinReplyPublished`).
 
 A lost advance leaves a started record without a keeper handle until the answer task
 submits its stale refusal. We accept that window. A disconnect can remove the start
