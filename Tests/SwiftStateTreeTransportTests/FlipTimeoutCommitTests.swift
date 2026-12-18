@@ -5,6 +5,7 @@ import Synchronization
 import Testing
 import SwiftStateTreeTestSupport
 import SwiftStateTurnsTesting
+@testable import SwiftStateTurns
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -12,9 +13,20 @@ private final class TimeoutCount: Sendable {
     let count = Mutex(0)
 }
 
+private final class TimeoutLines: Sendable {
+    let log = EventLog()
+    let inHandoff = Mutex<(@Sendable () -> Bool)?>(nil)
+
+    func record(_ name: String) {
+        let probe = inHandoff.withLock { $0 }
+        if probe?() == true { log.append("inside " + name) }
+        log.append(name)
+    }
+}
+
 private struct TimeoutLog: LogHandler {
-    let lines: TimeoutCount
-    var logLevel: Logger.Level = .info
+    let lines: TimeoutLines
+    var logLevel: Logger.Level = .debug
     var metadata: Logger.Metadata = [:]
     subscript(metadataKey key: String) -> Logger.Metadata.Value? {
         get { metadata[key] }
@@ -26,7 +38,9 @@ private struct TimeoutLog: LogHandler {
         source: String, file: String, function: String, line: UInt
     ) {
         if message.description == "Join failed before it completed", case .string("timeout")? = metadata?["reason"] {
-            lines.count.withLock { $0 += 1 }
+            lines.record("timeout")
+        } else if message.description == "Targeted events to a joining session were not delivered" {
+            lines.record("drop")
         }
     }
 }
@@ -34,7 +48,7 @@ private struct TimeoutLog: LogHandler {
 private struct TimeoutFixture {
     let clock: HeldTurnClock
     let harness: AdapterTestHarness<FlipTimeoutClockState>
-    let lines: TimeoutCount
+    let lines: TimeoutLines
     let session = SessionID("timeout")
     let client = ClientID("client")
     var adapter: TransportAdapter { harness.adapter }
@@ -42,7 +56,7 @@ private struct TimeoutFixture {
     init() async throws {
         let clock = HeldTurnClock()
         self.clock = clock
-        let lines = TimeoutCount()
+        let lines = TimeoutLines()
         self.lines = lines
         let land = Land("timeout-commit", using: FlipTimeoutClockState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
@@ -77,6 +91,30 @@ private struct TimeoutFixture {
 
 @Suite("Flip timeout commit and handoff", .timeLimit(.minutes(2)))
 struct FlipTimeoutCommitTests {
+    @Test("Both timeout log callbacks run after the owed handoff")
+    func timeoutLogHandoff() async throws {
+        let f = try await TimeoutFixture()
+        _ = try await f.admit()
+        let adapter = f.adapter
+        let fire = try #require(await adapter.flipTimeoutForTesting(f.session))
+        await adapter.holdOrDropEvent(EncodedFrame(data: Data([1]), kind: .text), for: f.session)
+        f.lines.inHandoff.withLock { probe in
+            probe = { [weak adapter] in
+                guard let adapter else { return false }
+                return adapter.assumeIsolated { isolated in // lint-allow: turns-isolated: observe the handoff flag from the adapter's synchronous log callback
+                    isolated.core.binding?.delivery.runningOwed ?? isolated.core.runningOwed
+                }
+            }
+        }
+        await fire()
+        try #require(await f.lines.log.waitFor("drop"))
+        try #require(await f.lines.log.waitFor("timeout"))
+        let events = f.lines.log.events
+        #expect(!events.contains("inside drop"))
+        #expect(!events.contains("inside timeout"))
+        await f.harness.keeper.forceShutdown()
+    }
+
     @Test("T1 A current timer fails the waiter once and discards both buffers")
     func currentTimer() async throws {
         let f = try await TimeoutFixture()
@@ -97,7 +135,8 @@ struct FlipTimeoutCommitTests {
         #expect(await adapter.inboundDroppedForJoiningSessions == 1)
         #expect(await adapter.flipTimeoutDeliveriesForTesting?[ticket] == 1)
         #expect(await adapter.inTurnJoinFailures[.timeout] == 1)
-        #expect(f.lines.count.withLock { $0 } == 1)
+        try #require(await f.lines.log.waitFor("timeout"))
+        #expect(f.lines.log.events.filter { $0 == "timeout" }.count == 1)
         await f.harness.keeper.forceShutdown()
     }
 
@@ -219,7 +258,8 @@ struct FlipTimeoutCommitTests {
         await fire()
         #expect(await f.adapter.flipTimeoutDeliveriesForTesting?[ticket] == 2)
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == 1)
-        #expect(f.lines.count.withLock { $0 } == 1)
+        try #require(await f.lines.log.waitFor("timeout"))
+        #expect(f.lines.log.events.filter { $0 == "timeout" }.count == 1)
         await #expect(throws: JoinFlipError.timeout) { try await f.adapter.awaitJoined(sessionID: f.session) }
         await f.harness.keeper.forceShutdown()
     }

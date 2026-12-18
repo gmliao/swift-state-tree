@@ -231,13 +231,29 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 flipTimeoutDeliveriesForTesting?[ticket, default: 0] += 1
                 #endif
                 // The commit marked the record failed. Only discard this admission's buffers.
+                let dropped: Int
                 if joiningHosts[session]?.ticket == ticket {
-                    discardHeldEvents(of: session, includingQueued: false)
+                    dropped = takeHeldEventCount(of: session, includingQueued: false)
+                    eventsDroppedForJoiningSessions += dropped
                     discardDeferredInbound(of: session)
+                } else {
+                    dropped = 0
+                }
+                // Even a missing waiter may have discarded events to report. A user log handler
+                // can enter a core, so emit both lines on this actor after the handoff (C5).
+                var timedOut = false
+                defer {
+                    if dropped > 0 || timedOut {
+                        let total = eventsDroppedForJoiningSessions
+                        Task { [timedOut] in
+                            if dropped > 0 { self.logJoiningEventDrop(dropped, total: total) }
+                            if timedOut { self.logFailedJoin(session, reason: .timeout) }
+                        }
+                    }
                 }
                 guard let waiter = joinWaiters[session], waiter.ticket == ticket, waiter.result == nil else { continue }
                 inTurnJoinFailures[.timeout, default: 0] += 1
-                logFailedJoin(session, reason: .timeout)
+                timedOut = true
                 waiter.settle(.failure(.timeout))
             case let .registerMapping(session, player, generation):
                 outboundWriter.enqueueMapping(session, for: player, generation: generation)
@@ -5741,7 +5757,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     func noteEventsDroppedForJoiningSessions(_ count: Int) {
         guard count > 0 else { return }
         eventsDroppedForJoiningSessions += count
-        let logger = self.logger, total = eventsDroppedForJoiningSessions
+        logJoiningEventDrop(count, total: eventsDroppedForJoiningSessions)
+    }
+
+    private func logJoiningEventDrop(_ count: Int, total: Int) {
+        let logger = self.logger
         // The rate limit's clock is read when the line is emitted, after the commit: part 3
         // reads no clock (#954 §4.8).
         logAfterCommit { [self] in
@@ -5852,7 +5872,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// still queued for it are counted too: no later plan finds the session to count them.
     /// Call it before the session's membership changes, while their stamps still match.
     private func discardHeldEvents(of sessionID: SessionID, includingQueued: Bool = false) {
-        guard let joining = joiningSession(of: sessionID) else { return }
+        noteEventsDroppedForJoiningSessions(takeHeldEventCount(of: sessionID, includingQueued: includingQueued))
+    }
+
+    /// Clear the held frames without invoking the logger. The caller counts the loss immediately.
+    private func takeHeldEventCount(of sessionID: SessionID, includingQueued: Bool) -> Int {
+        guard let joining = joiningSession(of: sessionID) else { return 0 }
         var count = joining.heldEvents.count
         if includingQueued && useStateUpdateWithEvents {
             count += pendingTargetedEventBodies(
@@ -5862,10 +5887,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 endingBefore: pendingEventManager.targetedEventCount
             ).count
         }
-        guard count > 0 else { return }
+        guard count > 0 else { return 0 }
         joiningHosts[sessionID]?.heldEvents = []
         joiningHosts[sessionID]?.heldBytes = 0
-        noteEventsDroppedForJoiningSessions(count)
+        return count
     }
 
     /// Opcode 107: the event frames of the first `end` queued targeted events for each session

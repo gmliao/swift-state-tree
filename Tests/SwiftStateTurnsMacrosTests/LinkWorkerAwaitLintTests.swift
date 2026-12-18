@@ -653,7 +653,7 @@ extension LinkWorkerAwaitLint {
     static let adapterPath = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
     static let sanctionedCommands: [CommandKey: CommandTasks] = [
         CommandKey(path: adapterPath, command: "flipTimedOut"):
-            CommandTasks(tasks: [], why: "Discard this ticket's buffers and settle its waiter synchronously"),
+            CommandTasks(tasks: [[]], why: "One actor job logs both the event loss and timeout after handoff so user handlers cannot re-enter under C5"),
         CommandKey(path: adapterPath, command: "registerMapping"):
             CommandTasks(tasks: [], why: "Only submit a marker to the writer"),
         CommandKey(path: adapterPath, command: "supersedeClose"):
