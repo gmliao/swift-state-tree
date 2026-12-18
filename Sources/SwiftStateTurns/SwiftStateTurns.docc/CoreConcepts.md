@@ -31,7 +31,7 @@ API: ``TurnActor/send(_:)``, ``TurnActor/sendAndWait(_:cancellation:)``, ``Turn/
 
 An *effect* is work the machine needs done outside a step, written as data: "load player 7's profile". A step can't wait for the database, so it asks for the work, and the actor's `perform` does it off the actor. Its result comes back as a new input.
 
-There are two ways to ask. A *request* is work that a key owns and that the core tracks (the next sections explain both). Use `run` for work that no key owns, such as writing a log line. The core counts these effects in `TurnWork.effects` until the actor processes each worker's return. A call to `waitForQuiescence(.effects)` without a key waits for them.
+There are two ways to ask. A *request* is work that a key owns and that the core tracks (the next sections explain both). Use `run` for work that no key owns, such as writing a log line. Ending a key never cancels this work. If the worker returns a result, the actor handles it as a control input.
 
 ```swift
 turn.run(.log("joined \(player)"))

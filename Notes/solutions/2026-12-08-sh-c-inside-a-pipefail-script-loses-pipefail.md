@@ -32,9 +32,9 @@ passed. The script's header promised the opposite: an empty parsed report stops 
 
 ## Root cause
 
-The gate ran the pipeline in a new shell with `sh -c`. On the affected images, that shell
-(dash) ran without the parent script's `pipefail` setting. It reported only the last command's
-status. A computed ratio with a `total > 0 ? … : 0` guard then turns
+The gate ran the pipeline in a new shell with `sh -c`. In the gate's `swift:*-noble`
+images, that shell (dash) ran without the parent script's `pipefail` setting. It reported only
+the last command's status. A computed ratio with a `total > 0 ? … : 0` guard then turns
 "no input" into the best possible value.
 
 ## Fix
