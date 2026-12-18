@@ -389,10 +389,13 @@ struct LinkWorkerAwaitLintTests {
 //   are rejected anywhere in an arm, and so are a Task inside a Task, and an async closure that
 //   awaits outside a task (it would run later, unaccounted) (Q2, Q4).
 // - an arm with several patterns, a `default:` arm or a pattern that names no case is rejected (Q3).
-// - a call, anywhere in an arm, to a function whose body (in any scanned file) launches a task is
+// - a call anywhere in an arm to a function that launches a task or calls a direct launcher is
 //   a LAUNCHER (Q2, matched by name, conservatively: every declaration with that name counts).
 //   It passes only when listed `==` by (path, command case, callee) with its reason. Its own
 //   awaits aren't followed (a stated limit), and a listed launcher no arm calls is stale.
+// Limits: follow one helper to a direct launcher. Longer chains risk unrelated matches by base name.
+// Write Task literals directly, not Task<Void, Never>.init(operation:), and dispatch in one switch:
+// explicit initializer calls and a second dispatch switch in runOwed are outside this syntax scan.
 // Whether a sanctioned callee really is an entry that validates the command's ticket, or the one
 // port the command exists for wrapped so it can't throw, is not a syntax question (Q5): each
 // entry's reason says it, and review checks it.
@@ -432,6 +435,7 @@ extension LinkWorkerAwaitLint {
 
     static func scanCommands(_ files: [(path: String, source: String)]) -> CommandScan {
         var scan = CommandScan()
+        var callers: [String: Set<String>] = [:]
         for file in files {
             let tree = Parser.parse(source: file.source)
             let converter = SourceLocationConverter(fileName: file.path, tree: tree)
@@ -444,6 +448,12 @@ extension LinkWorkerAwaitLint {
             let spawns = SpawnVisitor(viewMode: .sourceAccurate)
             spawns.walk(tree)
             scan.launching.formUnion(spawns.launching)
+            for (callee, names) in spawns.callers { callers[callee, default: []].formUnion(names) }
+        }
+        // Resolve across files after collecting all direct launchers. Stop at one wrapper.
+        let direct = scan.launching
+        for name in direct {
+            if let wrappers = callers[name] { scan.launching.formUnion(wrappers) }
         }
         return scan
     }
@@ -472,9 +482,15 @@ extension LinkWorkerAwaitLint {
         return nil
     }
 
+    static func callBase(_ called: ExprSyntax) -> String? {
+        called.as(DeclReferenceExprSyntax.self)?.baseName.text
+            ?? called.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+    }
+
     /// The function names whose bodies launch a task.
     private final class SpawnVisitor: SyntaxVisitor {
         var launching: Set<String> = []
+        var callers: [String: Set<String>] = [:]
         private var functions: [String] = []
 
         override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -485,8 +501,11 @@ extension LinkWorkerAwaitLint {
         override func visitPost(_ node: FunctionDeclSyntax) { functions.removeLast() }
 
         override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-            if let name = functions.last, LinkWorkerAwaitLint.isTaskLiteral(node) || LinkWorkerAwaitLint.spawnKind(node) != nil {
+            guard let name = functions.last else { return .visitChildren }
+            if LinkWorkerAwaitLint.isTaskLiteral(node) || LinkWorkerAwaitLint.spawnKind(node) != nil {
                 launching.insert(name)
+            } else if let callee = LinkWorkerAwaitLint.callBase(node.calledExpression) {
+                callers[callee, default: []].insert(name)
             }
             return .visitChildren
         }
@@ -597,8 +616,7 @@ extension LinkWorkerAwaitLint {
                 }
             }
             let called = node.calledExpression
-            let base = called.as(DeclReferenceExprSyntax.self)?.baseName.text
-                ?? called.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+            let base = LinkWorkerAwaitLint.callBase(called)
             if let base, base != "Task", let key = arm?.key {
                 calls.append((Launcher(path: path, command: key.command, callee: LinkWorkerAwaitLint.normalized(called.trimmedDescription)), base, line(node)))
             }
@@ -655,8 +673,8 @@ extension LinkWorkerAwaitLint {
         CommandKey(path: adapterPath, command: "registerMapping"):
             CommandTasks(tasks: [], why: "Only submit a marker to the writer"),
         CommandKey(path: adapterPath, command: "supersedeClose"):
-            CommandTasks(tasks: [["transport.closeWithoutThrowing"]],
-                         why: "The nonthrowing port closes only the captured generation on writer refusal"),
+            CommandTasks(tasks: [[]],
+                         why: "After handoff the actor logs and launches the close without waiting for the transport"),
     ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
     static let interimCommands: [CommandKey: CommandTasks] = [:]
@@ -664,6 +682,8 @@ extension LinkWorkerAwaitLint {
     static let commandLaunchers: [Launcher: String] = [
         Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
             "Feed the marker to the existing FIFO consumer",
+        Launcher(path: adapterPath, command: "supersedeClose", callee: "self.launchSupersedeClose"):
+            "Close only the captured generation and update tracking through a weak adapter reference",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueue"):
             "Send the stamped denial and close as one writer element",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueueClose"):
@@ -703,7 +723,7 @@ extension LinkWorkerAwaitLint {
                     findings.append("\(call.launcher): missing launcher reason")
                 }
             } else {
-                findings.append("\(call.launcher.path):\(call.line) [\(call.launcher.command)]: `\(call.launcher.callee)` launches a task or submits work (a function named `\(call.base)` creates one), unlisted: list it in `commandLaunchers` with its reason, or launch the task as a literal at the arm (Q2)")
+                findings.append("\(call.launcher.path):\(call.line) [\(call.launcher.command)]: `\(call.launcher.callee)` launches a task or submits work (a function named `\(call.base)` creates one or calls a launcher), unlisted: list it in `commandLaunchers` with its reason, or launch the task as a literal at the arm (Q2)")
             }
         }
         for launcher in launchers.keys.sorted(by: { $0.description < $1.description }) where !calledLaunchers.contains(launcher) {
@@ -783,7 +803,10 @@ struct CommandTaskAwaitLintTests {
                               why: "two ticket-checked entries into the adapter's own core around the leave port"),
     ]
 
-    static let launchers: [Lint.Launcher: String] = Lint.commandLaunchers.merging([
+    // The fixture uses an inline close task so it can exercise exact await matching.
+    static let launchers: [Lint.Launcher: String] = Lint.commandLaunchers.filter {
+        $0.key.callee != "self.launchSupersedeClose"
+    }.merging([
         Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
             "Publish mapping only after a successful advance",
         Lint.Launcher(path: path, command: "startJoin", callee: "keeper.makeJoin"):
@@ -877,6 +900,13 @@ struct CommandTaskAwaitLintTests {
         #expect(findings.count == 18, "\(findings.joined(separator: "\n"))")
         #expect(findings.filter { $0.hasPrefix("stale command entry") }.count == 4)
         #expect(findings.contains { $0.contains("Other.swift") && $0.contains("[keeperLeave]") && $0.contains("with no entry") })
+    }
+
+    @Test("An unlisted helper calling a task launcher from an arm fails")
+    func twoHopLauncher() {
+        let arms = Self.edited("let handle = keeper.makeJoin(key)", "relay(key)\n                    let handle = keeper.makeJoin(key)")
+        let findings = Self.check(arms + "\nfunc relay(_ key: StartKey) { keeper.makeJoin(key) }")
+        #expect(findings.count == 1 && findings.first?.contains("[startJoin]: `relay` launches a task") == true, "\(findings)")
     }
 
     @Test("A launcher passes only when listed (==); an unlisted one and a stale listing fail")

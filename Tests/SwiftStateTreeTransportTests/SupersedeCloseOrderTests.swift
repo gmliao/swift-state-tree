@@ -117,7 +117,9 @@ private actor OrderedCloseRecordingTransport: AdapterHarnessMappingSink {
     private(set) var orderedCloses: [String] = []
     let closeSignal = TestGate()
 
-    init() { closeSignal.open() }
+    init(holdClose: Bool = false) {
+        if !holdClose { closeSignal.open() }
+    }
 
     func setDelegate(_ delegate: TransportDelegate?) { self.delegate = delegate }
     func start() async throws {}
@@ -828,6 +830,31 @@ extension SupersedeCloseOrderTests {
 #endif
 
 extension SupersedeCloseOrderTests {
+    @Test("A refused supersede close does not retain the adapter while held", arguments: [false, true])
+    func fallbackLifetime(fallback: Bool) async throws {
+        let transport = OrderedCloseRecordingTransport(holdClose: true)
+        defer { transport.closeSignal.open() }
+        let definition = Land("fallback-lifetime", using: RegisterSessionTestState.self) { Rules {} }
+        let keeper = LandKeeper( // keeper-entry: allow keep the keeper alive without binding it to the adapter
+            definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false
+        )
+        weak var released: TransportAdapter?
+        do {
+            let adapter = TransportAdapter( // keeper-entry: allow the harness would retain the adapter under test
+                keeper: keeper, transport: transport, landID: "fallback-lifetime"
+            )
+            released = adapter
+            let writer = await adapter.outboundWriter
+            try #require(await writer.finish(timeout: .seconds(10)))
+            if fallback {
+                await adapter.runOwed([.supersedeClose(a, generation: 5, denial: nil)])
+                try #require(await transport.closeSignal.waitForArrivals(1))
+                #expect(await adapter.detachedClosesInFlight == 1)
+            }
+        }
+        #expect(released == nil)
+    }
+
     @Test("K2: writer ceiling and finish each fall back to the captured close once", arguments: [false, true])
     func refusedDenial(finished: Bool) async throws {
         let definition = Land("refused-denial", using: RegisterSessionTestState.self) { Rules {} }
