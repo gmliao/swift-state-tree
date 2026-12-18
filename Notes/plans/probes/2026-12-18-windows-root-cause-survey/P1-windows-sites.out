@@ -1,0 +1,75 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · git grep, no build (main) · wip/b31c-pr3 5b7363110 · wip/b31c-pr1 90fd2742e · 0b fe2bf9200
+## Q1 the DEBUG log tripwire traps only in a commit's part 3 (FlowTripwire.userCode)
+origin/main:Sources/SwiftStateTreeTransport/CommitTripwireLogHandler.swift:37:        FlowTripwire.userCode("the transport adapter's log handler (\(level): \(message))")
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift:59:    package static func userCode(_ entry: @autoclosure () -> String) {
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-60-        #if DEBUG
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-61-        if isCommitting {
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-62-            fatalError("#954 D27: \(entry()) entered after a flow step's final check; part 3 runs framework code only")
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-63-        }
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-64-        #endif
+origin/main:Sources/SwiftStateTurns/FlowTripwire.swift-65-    }
+## Q2 logAfterCommit defers only during a sync commit; else emits now
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift:2252:        if commitLogs != nil {
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-2253-            commitLogs?.append(emit)
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-2254-        } else {
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-2255-            emit()
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-2256-        }
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-2257-    }
+## Q3 per-site #1705 fixes (isolated log jobs) on the in-flight branches
+fe2bf9200: 1 comment sites
+origin/wip/b31c-pr1: 4 comment sites
+origin/wip/b31c-pr3: 2 comment sites
+## Q4 runOwed: C5 is a debug check (runningOwed flag), the release build has none
+origin/main:Sources/SwiftStateTurns/TurnActor.swift:342:        // forbidden entry traps, and no release-build code reads the flag (C5 is a debug check).
+## Q5 an entry takes the mailbox before its step; checkedQuery returns nil on refusal
+origin/main:Sources/SwiftStateTurns/TurnActor.swift:161:        if began { beginEntry(entry) }
+origin/main:Sources/SwiftStateTurns/TurnActor.swift:192:        guard acceptsEntry(in: domain) else { return nil }
+## Q6 lagQuery: nil from checkedQuery is silent (no land failure) unless refusesNestedCoreEntry stopped it
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift:4734:    func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-4735-        guard !refusesNestedCoreEntry(entry, .query) else { return nil }
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-4736-        return checkedQuery(query, in: domain)
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-4737-    }
+## Q7 coreSend is @discardableResult
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift-4727-    @discardableResult
+origin/main:Sources/SwiftStateTreeTransport/TransportAdapter.swift:4728:    func coreSend(_ entry: String, _ input: AdapterMachine.Input) -> Bool {
+## Q8 settle keeps model writes
+origin/main:Sources/SwiftStateTurns/Flow.swift:3689:    /// It drops the step's handoffs and staging only: a link body's writes to the model stay.
+## Q9 the adapter's flowFinalCheck is constant nil
+origin/main:Sources/SwiftStateTree/Runtime/KeeperFlows.swift:120:    func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
+origin/main:Sources/SwiftStateTreeTransport/AdapterMachine.swift:666:    package func flowFinalCheck(_: AdapterFlowBehavior) -> String? { nil }
+origin/main:Sources/SwiftStateTurns/Flow.swift:1417:    func flowFinalCheck(_ behavior: Behavior) -> String?
+## Q10 routes to the socket at wip/b31c-pr3
+writer consumer:
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/OutboundWriter.swift:224:                    if !frames.isEmpty { await transport.sendSessionFrames(frames) }
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/OutboundWriter.swift:226:                        await transport.closeSessionAfterQueuedFrames(
+public send (.player reads playerSessions, no generation):
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/WebSocketTransport.swift:500:    public func send(_ message: Data, to target: EventTarget) {
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/WebSocketTransport.swift:512:        case let .player(playerID):
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/WebSocketTransport.swift:549:            case let .player(playerID):
+direct transport.close* outside the writer (adapter, router):
+TransportAdapter.swift: 6
+LandRouter.swift: 8
+Sources callers of Transport.send/sendBatch with .player:
+none
+test callers:
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:272:        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:300:        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1179:        await f.transport.send(Data("to-p1".utf8), to: .player(f.player))
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:111:        await transport.send(Data("to-player-before".utf8), to: .player(player))
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:125:        await transport.send(Data("to-player-after".utf8), to: .player(player))
+origin/wip/b31c-pr3:Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:738:        await f.transport.send(Data([1]), to: .player(f.player))
+## Q11 default sendSessionFrames ignores generations
+origin/wip/b31c-pr3:Sources/SwiftStateTreeTransport/Transport.swift:55:    /// implementation ignores generations and forwards to `sendBatch` with `.session` targets.
+## Q12 unfenced (nil-generation) closes/ends at wip/b31c-pr3
+      10
+## Q13 the router's join error sends on the transport directly (deliver), outside any writer
+origin/main:Sources/SwiftStateTreeTransport/LandRouter.swift:1962:    private func deliver(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil) async {
+origin/main:Sources/SwiftStateTreeTransport/LandRouter.swift:1468:                await transport.sendSessionFrames([SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: .text)])
+origin/main:Sources/SwiftStateTreeTransport/LandRouter.swift:1686:            await transport.sendSessionFrames([
+origin/main:Sources/SwiftStateTreeTransport/LandRouter.swift:1795:            await transport.sendSessionFrames([SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: generation, kind: kind)])
+origin/main:Sources/SwiftStateTreeTransport/LandRouter.swift:1975:            await transport.sendSessionFrames([
+## Q14 WST's per-socket tombstone: a frame after the close marker is dropped
+origin/main:Sources/SwiftStateTreeTransport/WebSocketTransport.swift:465:    private func enqueue(_ data: Data, kind: WebSocketFrameKind, into queue: SessionSendQueue) {
+origin/main:Sources/SwiftStateTreeTransport/WebSocketTransport.swift-466-        if queue.closeMarkerYielded {
+origin/main:Sources/SwiftStateTreeTransport/WebSocketTransport.swift-467-            framesDroppedAfterCloseMarker += 1
+origin/main:Sources/SwiftStateTreeTransport/WebSocketTransport.swift-468-            return
