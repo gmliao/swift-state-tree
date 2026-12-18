@@ -297,3 +297,15 @@ are benchmarks and the public `TransportAdapterBenchmarkHandle.performJoin` whic
 any transport and forwards no generation. Its `onConnect` does not populate a socket ledger.
 
 Probes: none — this records Review's decision and the call-site census at ec1051bcf.
+
+## Review follow-up (R2)
+
+A lost advance leaves a started record without a keeper handle until the answer task
+submits its stale refusal. We accept that window. A disconnect can remove the start
+and free capacity first. Neither disconnect nor teardown needs a handle to cancel.
+The answer still owns its host work until the decision returns. Its start key fences
+cleanup from a later attempt on the same session. A retry restores the prior member
+attempt only while the losing start still owns that entry.
+
+Probes: none — this records the existing decision exercised by
+`JoinOwedCommandEndsTests.expiryAtHandoff(_:)` for retry, disconnect and teardown.

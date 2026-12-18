@@ -253,6 +253,7 @@ public actor WebSocketTransport: Transport {
     private let liveConnections = Mutex<[SessionID: UInt64]>([:])
     /// Count registration attempts, including markers that outlive their connection.
     private(set) var mappingAttempts = 0
+    /// Registrations refused because the connection disappeared or its generation changed.
     private(set) var lateMappingCommits = 0
     private var lastMissingSessionLogAt: [SessionID: Date] = [:]
     private var lastMissingPlayerLogAt: [PlayerID: Date] = [:]
@@ -688,7 +689,7 @@ public actor WebSocketTransport: Transport {
         return queue.generation
     }
 
-    /// Tests: how many mapping records the transport keeps.
+    /// Tests: total number of active player-session pairs.
     func mappingRecordCountForTesting() -> Int { playerSessions.values.reduce(0) { $0 + $1.count } } // unordered: count-contains
 
     /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
@@ -698,7 +699,7 @@ public actor WebSocketTransport: Transport {
         liveConnections.withLock { $0[sessionID] == generation }
     }
 
-    /// The generation a direct start would have received from mapSession before option B.
+    /// Snapshot the current socket generation so a direct join cannot bind a later connection.
     package nonisolated func joinGenerationSnapshot(_ session: SessionID) -> UInt64? {
         liveConnections.withLock { $0[session] }
     }

@@ -266,6 +266,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(probes.events.contains("join-takeovers-driven failed=true"), "premise: \(probes.events)")
         #expect(keeper.failure != nil, "control: the land failed")
         let events = log.events
+        #expect(events.filter { $0.hasPrefix("new ") && !$0.hasPrefix("new says ") } == ["new error JOIN_DENIED"], "\(events)")
         #expect(!events.contains("old close \(SessionClose.Code.superseded)"), "the old session was retired on a failed land: \(events)")
         #expect(await keeper.currentState().players == [PlayerID("p1"): old.rawValue], "the old session's OnLeave ran on a failed land")
     }

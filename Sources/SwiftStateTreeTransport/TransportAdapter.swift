@@ -90,7 +90,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A membership item, after its place on its session's lane is taken (its chain's `queued`
     /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
-    /// DEBUG worker entry after the session lane grant and before the ledger read.
+    /// Worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
     /// The FIFO consumer has reached the bound marker but has not registered the session.
     case registrationBound
@@ -3705,20 +3705,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let followUpWork = beginHostWork(category: .joinFollowUp)
         Task {
             defer { self.endHostWork(followUpWork) }
-            if let generation = plan.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
-            if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
-            if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
-            if let followUp {
-                if let generation = followUp.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
-                if followUp.undoClosed {
-                    if let generation = plan.entryGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
-                    // The leave's completion is an input (§R5.5): its flush clears the player's
-                    // state in a segment that reads the player's sessions then.
-                    await self.sendJoinAnswerLeaveCompleted(plan)
-                }
-                if followUp.requestSync {
-                    await JoinWorkContext.$current.withValue(followUpWork) { await holds.at(.joinSyncRequested) }
-                    await keeper.requestJoinSyncTurn()
+            await JoinWorkContext.$current.withValue(followUpWork) {
+                if let generation = plan.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
+                if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
+                if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
+                if let followUp {
+                    if let generation = followUp.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
+                    if followUp.undoClosed {
+                        if let generation = plan.entryGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
+                        // The leave's completion is an input (§R5.5): its flush clears the player's
+                        // state in a segment that reads the player's sessions then.
+                        await self.sendJoinAnswerLeaveCompleted(plan)
+                    }
+                    if followUp.requestSync {
+                        await holds.at(.joinSyncRequested)
+                        await keeper.requestJoinSyncTurn()
+                    }
                 }
             }
             self.joinAnswerOwedEnded()

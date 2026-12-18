@@ -120,6 +120,8 @@ struct AdapterLateRegistrationTests {
         delegate.forward.open()
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.transport.mappingAttempts == 1)
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed more than the join's own mapping")
         #expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
     }

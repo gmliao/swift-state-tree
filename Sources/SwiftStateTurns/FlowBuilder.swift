@@ -1335,16 +1335,17 @@ extension Flow where M.Frame == FlowNoFrame {
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> Then<Next> {
-        // Hold a worker after it owns its lanes, before it observes external state.
-        // Keep the link's own run closure visible to the await lint.
-        #if DEBUG
-        let execute: @Sendable (Ask, FlowWorker<M>) async throws -> Resolved = { ask, worker in
-            if let beforeRun { await beforeRun() }
-            return try await run(ask, worker)
+        // The join ledger can hold its worker after the lane grant in either build.
+        // Other links use their original run closure without an extra async call.
+        let execute: @Sendable (Ask, FlowWorker<M>) async throws -> Resolved
+        if let beforeRun {
+            execute = { ask, worker in
+                await beforeRun()
+                return try await run(ask, worker)
+            }
+        } else {
+            execute = run
         }
-        #else
-        let execute = run
-        #endif
         return self.prepare(
             label, resolving: resolving, yields: yields, deadline: deadline, runsIn: runsIn,
             { host, _, carried in prepare(host, carried) }, run: execute,

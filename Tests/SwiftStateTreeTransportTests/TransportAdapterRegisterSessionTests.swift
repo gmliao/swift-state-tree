@@ -300,7 +300,6 @@ struct B3MembershipGapTests {
     }
 
     /// G1: teardown fences both the granted start before its act and the queued successor.
-    #if DEBUG
     @Test("G1 on the session lane: a join start queued behind its session's held item doesn't start after the teardown")
     func g1QueuedJoinStartAfterTeardownStartsNothing() async throws {
         let f = await RegisterSessionFixture()
@@ -331,7 +330,6 @@ struct B3MembershipGapTests {
         #expect(await f.keeper.currentState().joins == 0, "the keeper ran the queued join after the teardown")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 }
 
 // B3-1's interim kept join starts of different sessions in main's start order on `.membership`
@@ -381,7 +379,6 @@ struct B3LanePlacesTests {
     /// Round 2's MF1: the start's operation is a nonisolated closure, so it hops onto the adapter
     /// after the item's grant and its epoch check; a teardown in that hop must still stop it. The
     /// hold at `startJoinQueued`'s entry stands in for the hop.
-    #if DEBUG
     @Test("A join start whose teardown runs in the hop onto the adapter doesn't start a keeper join")
     func teardownInTheHopToTheStartStartsNothing() async throws {
         let f = await RegisterSessionFixture()
@@ -405,10 +402,8 @@ struct B3LanePlacesTests {
         // it) refuses it, counted once.
         #expect(await f.adapter.staleJoinAttemptsRefused == 1)
     }
-    #endif
 
     /// A disconnect behind a busy session owns the land lane before its detach can run.
-    #if DEBUG
     @Test("A disconnect keeps its membership place while its session lane is busy")
     func disconnectKeepsItsPlaceBehindABusySession() async throws {
         let f = await RegisterSessionFixture()
@@ -441,9 +436,7 @@ struct B3LanePlacesTests {
         #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("A withdrawn start between a held start and a queued disconnect hands the lane to the disconnect once")
     func handoffSkipsTheWithdrawnStart() async throws {
         let f = await RegisterSessionFixture()
@@ -476,7 +469,6 @@ struct B3LanePlacesTests {
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 }
 
 /// B3-1b (#546, plan `Notes/plans/2026-12-10-b3-membership-on-the-core.md` §3.1.2 "Leave"): a
@@ -813,7 +805,6 @@ struct JoinStartEndTests {
         return count
     }
 
-    #if DEBUG
     @Test("R1-a: a router join's start queued behind its session's held owner ends at its budget's expiry: it leaves the queue, runs no keeper join")
     func expiryEndsAQueuedStart() async throws {
         let sc = try await scene()
@@ -833,9 +824,7 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == 1, "the ended start ran a keeper join")
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("R1-b: an expiry after the grant ends the start before the ledger read")
     func expiryAfterTheGrantEndsTheStart() async throws {
         let f = await RegisterSessionFixture(clock: HeldTurnClock())
@@ -857,7 +846,6 @@ struct JoinStartEndTests {
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
     @Test("R1-c: an expiry while the keeper's join runs takes the cancel path: no end input, nothing ended or kept")
     func expiryAfterTheKeeperJoinStartedSendsNoEnd() async throws {
@@ -877,7 +865,6 @@ struct JoinStartEndTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
-    #if DEBUG
     @Test("R1-f: two starts of one session ID; the router attempt's expiry ends only its own")
     func expiryEndsOnlyItsOwnAttempt() async throws {
         let sc = try await scene()
@@ -898,9 +885,7 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == baseline + 1)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("R1-g: an expiry while the admission is before its enqueue: the start is never queued")
     func expiryBeforeTheEnqueue() async throws {
         let sc = try await scene()
@@ -920,9 +905,7 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == 1)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("R2-a: a direct admitJoin behind a held owner is refused at its joinDeadline on the core's clock and leaves no lane")
     func directDeadlineRefuses() async throws {
         let sc = try await scene()
@@ -949,9 +932,7 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == 2)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("R2-b: a direct admitJoin without joinDeadline arms no sleep and is admitted after the owner")
     func directWithoutDeadlineWaits() async throws {
         let sc = try await scene()
@@ -972,9 +953,7 @@ struct JoinStartEndTests {
         await release(sc)
         #expect(try await join.value != nil)
     }
-    #endif
 
-    #if DEBUG
     @Test("R2-c: a router join's start arms no deadline at its park, joinDeadline or not")
     func routerStartArmsNoDeadline() async throws {
         let sc = try await scene()
@@ -994,9 +973,7 @@ struct JoinStartEndTests {
         await release(sc)
         #expect(try await join.value != nil)
     }
-    #endif
 
-    #if DEBUG
     @Test("R2-f: release first under a due, undelivered joinDeadline: the hand-off wins and the start is admitted")
     func releaseFirstUnderADueJoinDeadline() async throws {
         let sc = try await scene()
@@ -1031,7 +1008,6 @@ struct JoinStartEndTests {
         #expect(await sc.owner.value == 2)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
     @Test("R2-d: a joinDeadline already passed: admitted when both lanes are free")
     func passedDeadlineWithFreeLanesRuns() async throws {
@@ -1041,7 +1017,6 @@ struct JoinStartEndTests {
         #expect(await f.adapter.joinStartDeadlineRefusals == 0)
     }
 
-    #if DEBUG
     @Test("R2-d: a joinDeadline already passed, behind a held owner: refused at once, no lane")
     func passedDeadlineBehindAnOwnerIsRefused() async throws {
         let sc = try await scene()
@@ -1053,9 +1028,7 @@ struct JoinStartEndTests {
         await release(sc)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
-    #if DEBUG
     @Test("R2-e: a far-future joinDeadline doesn't wrap: behind a held owner it waits, and is admitted after the release")
     func farFutureDeadlineWaits() async throws {
         let sc = try await scene()
@@ -1068,13 +1041,11 @@ struct JoinStartEndTests {
         await release(sc)
         #expect(try await join.value != nil)
     }
-    #endif
 
     // The registration deadline rows (#1291) on the join's `joinDeadline` (#1333 PR C §5.1, D7):
     // the subjects the two waits share. C-3 retires the registration's rows.
 
     /// The registration's "grant first, then the deadline passes while it runs".
-    #if DEBUG
     @Test("R2-g: grant first, then the joinDeadline passes while the start runs: it is admitted")
     func grantFirstThenTheJoinDeadlinePasses() async throws {
         let sc = try await scene()
@@ -1096,13 +1067,11 @@ struct JoinStartEndTests {
         #expect(await sc.owner.value == 2)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
     /// The registration's "deadline first: it leaves the queue unread, and the owner's release
     /// hands the lane to the next item", on s3's lane (#546 B3-3d D1: a start queues only there).
     /// It takes in R2-i's subject, a start's session's next item taking the lane, since a start
     /// no longer owns its session's lane while it waits on `.membership`.
-    #if DEBUG
     @Test("R2-h: joinDeadline first: the start leaves its session's queue, and the owner's release hands the lane to the next item")
     func joinDeadlineFirstHandsTheQueueOn() async throws {
         let sc = try await scene()
@@ -1124,14 +1093,12 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == 2, "the refused start reached the keeper")
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 
     /// The registration's "a re-park keeps the caller's deadline", on s3's lane. X and R are two
     /// direct starts of s3 (R1-f: both queue), behind the owner. When X is refused, R stays
     /// parked, and the core sleeps again for R's own instant (about t0+7), not a fresh budget
     /// (about t0+10). (A start no longer has a second lane to be handed while it waits, #546
     /// B3-3d D1.)
-    #if DEBUG
     @Test("R2-j: two starts behind one owner: after the first's refusal, the second still ends at its own instant")
     func reparkKeepsTheJoinDeadline() async throws {
         let sc = try await scene()
@@ -1163,5 +1130,4 @@ struct JoinStartEndTests {
         #expect(await sc.f.keeper.currentState().joins == 2)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
-    #endif
 }
