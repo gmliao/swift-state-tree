@@ -171,7 +171,9 @@ A handler can't throw after it writes (#586). The bodies of `HandleAction`, `Han
 - it emits nothing: `validate` can't emit, and `apply` doesn't run;
 - it is recorded like any other input and listed as rejected, so replay runs its `validate` again and checks that it refuses the same inputs ([Reevaluation: Rejected Inputs](reevaluation.md#rejected-inputs-35)).
 
-`OnJoin` and `OnLeave` can't fail: whether a player may join is `CanJoin`'s decision ([Land DSL: Join Checks](land-dsl.md#join-checks)), and a leave always happens. `OnInitialize` and the destroy-phase handlers (`OnFinalize`, `OnDestroyWhenEmpty`) may still throw, and keep what they wrote before the throw.
+`OnJoin` and `OnLeave` can't fail: whether a player may join is `CanJoin`'s decision ([Land DSL: Join Checks](land-dsl.md#join-checks)), and a leave always happens.
+
+`OnInitialize` can refuse during `validate`. This fails initialization before `apply` writes any state. By default, a resolver that throws also fails initialization before the handler runs. With `onResolverFailure: .continue`, the handler runs without the resolver group's outputs. The bodies of `OnFinalize` and `DestroyWhenEmpty(after:_:)` cannot throw.
 
 ### Event Handler Flow
 

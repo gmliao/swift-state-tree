@@ -32,10 +32,10 @@ passed. The script's header promised the opposite: an empty parsed report stops 
 
 ## Root cause
 
-`sh` is dash on Debian and Ubuntu (the `swift:*-noble` images). `sh -c` starts a new shell; it
-doesn't inherit the parent's `set -o pipefail`, and dash has no `pipefail` before version 0.5.11.
-So the pipeline inside it reports only its last command's status. A computed ratio with a
-`total > 0 ? … : 0` guard then turns "no input" into the best possible value.
+The gate ran the pipeline in a new shell with `sh -c`. On the affected images, that shell
+(dash) ran without the parent script's `pipefail` setting. It reported only the last command's
+status. A computed ratio with a `total > 0 ? … : 0` guard then turns
+"no input" into the best possible value.
 
 ## Fix
 
