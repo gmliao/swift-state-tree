@@ -1,3 +1,4 @@
+# commit 2d51781d257e9b9020315cddf13264e97156827a · git version 2.42.0
 == main ccebdb6ed, 0a head c52b6b9bf
 == (a) the keeper's caller: the drain flow's failureNotice prepare link, its run awaits the port; no commits: link; uncancellable
 ccebdb6ed:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:82:            .prepare("failureNotice", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,

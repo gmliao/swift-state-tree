@@ -5,6 +5,7 @@
 set -uo pipefail
 M=${1:?main commit}; A=${2:?0a head commit}
 show() { git show "$1:$2" | awk -v s="$3" -v e="$4" 'NR>=s && NR<=e { print NR": "$0 }'; }
+echo "# commit $(git rev-parse HEAD) · $(git --version)"
 echo "== main $M, 0a head $A"
 echo "== (a) the keeper's caller: the drain flow's failureNotice prepare link, its run awaits the port; no commits: link; uncancellable"
 git grep -n 'failureNotice\|landDidFail\|commits:\|uncancellable' "$M" -- Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift
@@ -28,5 +29,5 @@ echo "== (g) M2 settled the pending sequence's consumer (action-reply-fence plan
 git grep -n 'func abandonedBeforeTheLaunch\|A disconnect while submitAction returns a pending job' "$M" -- Tests
 git grep -n 'actionAwait(id, context, sequence)\|connectionEnded == true { retireAction' "$M" -- Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift
 echo "== (h) the model already keys plain data by SessionID (a close plan of SessionID and UInt64? is plain)"
-git grep -n 'inboundQueues\[\|var inboundQueues' "$M" -- Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift | head -3
+git grep -n 'inboundQueues\[\|var inboundQueues' "$M" -- Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift | sed -n 1,3p
 git grep -n -B1 'package struct InboundQueue' "$M" -- Sources/SwiftStateTreeTransport/AdapterMachine+Inbound.swift
