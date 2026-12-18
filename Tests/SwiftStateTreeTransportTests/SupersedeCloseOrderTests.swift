@@ -948,6 +948,7 @@ extension OwedMappingTests {
         AdapterTestPort.holdWriter(writer) { await held.arrive() }
         try #require(await held.waitForArrivals(1))
         try #require(await AdapterTestPort.decideMapping(on: h.adapter, session: session, player: player, generation: nil))
+        #expect(writer.backlog.elements == 1)
         #expect(await transport.mappings.isEmpty)
         held.open()
         await writer.waitForIdle()
