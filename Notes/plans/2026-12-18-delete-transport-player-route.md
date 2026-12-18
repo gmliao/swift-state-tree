@@ -1,10 +1,13 @@
 # Delete the transport's player route and its mapping machinery (#1710, #546)
 
-Status: open · rev 0 (spec only; no code until B3-1c PR 3 merges) · census at `wip/b31c-pr3` `db669e1ac`; rerun at PR 3's merge commit before the code (§6).
+Status: open · rev 0.1 (Review's rulings on Q1–Q4 folded in; see Rev 0.1) · spec only; no code until B3-1c PR 3 merges · census at `wip/b31c-pr3` `db669e1ac`; rerun at PR 3's merge commit before the code (§6).
 
 ## 1. Decision and scope
 
-- **The maintainer's decision (#1710):** delete the transport-level player/broadcast route, plus `WebSocketTransport`'s `playerSessions` map and all the mapping machinery. This ships as its own pull request, right after PR 3 merges. 0b merges as it is. `EventTarget` stays.
+- **The maintainer's decision (#1710):** delete the transport-level player/broadcast route, plus `WebSocketTransport`'s `playerSessions` map and all the mapping machinery. This ships as its own pull request, right after PR 3 merges. 0b merges as it is. The land DSL's `EventTarget` stays.
+- **Two `EventTarget` types:**
+  - The land DSL's `SwiftStateTree.EventTarget` (`Land/Types.swift:93`: `.all`, `.player`, `.client`, `.players`, …) is **untouched**.
+  - The transport's `SwiftStateTreeTransport.EventTarget` (`Transport.swift:220`) **loses `.player`, `.broadcast` and `.broadcastExcept`** (rev 0.1, Q1). It becomes a session-only enum.
 - **Why:**
   - #1715's P3 showed that the public `send(_:to:)` with `.player` or `.broadcast` reaches another land's session on a shared transport, which breaks #84's per-land rule.
   - No production code calls it (§2.1, census A3).
@@ -17,7 +20,7 @@ Status: open · rev 0 (spec only; no code until B3-1c PR 3 merges) · census at 
   - the r18/r7 registration rules.
 - **Not in scope:**
   - The land DSL's `SwiftStateTree.EventTarget` (`Land/Types.swift:93`).
-  - The adapter's own expansion of player and broadcast targets through its membership (`TransportAdapter+Outbound.swift` `sessionIDs(for:)`, `EventSendingPipeline`). That is the land's route and it stays.
+  - The adapter's own expansion (it moves to a package `OutboundTarget`, D1, and keeps its behavior) of player and broadcast targets through its membership (`TransportAdapter+Outbound.swift` `sessionIDs(for:)`, `EventSendingPipeline`). That is the land's route and it stays.
   - The ledger (`liveConnections`, `isLiveConnection`, `joinGenerationSnapshot`, `connectionGeneration(for:)`), and the frame generation stamp.
 
 ## 2. Census (P1, at `db669e1ac`)
@@ -28,7 +31,7 @@ Line numbers are at `db669e1ac`; §6 reruns them at PR 3's merge commit.
 
 | Deleted requirement or symbol | Definition | Production callers | Notes |
 |---|---|---|---|
-| `Transport.send(_:to:)` / `sendBatch(_:)` with `.player`, `.broadcast`, `.broadcastExcept` | `Transport.swift:42/48`; WST `send` :481, arms :493/:502/:507; `dispatchBatch` :520, arms :530/:538/:542 | **none** (A3: the only production `send` is `Tools/AutobahnEcho/main.swift:35`, `.session`) | The requirements stay, because `Transport`'s default `sendSessionFrames` (`Transport.swift:160`) forwards `.session` frames through `sendBatch`. Only WST's routing of the three cases goes (Q1) |
+| `Transport.send(_:to:)` / `sendBatch(_:)` with `.player`, `.broadcast`, `.broadcastExcept` | `Transport.swift:42/48`; WST `send` :481, arms :493/:502/:507; `dispatchBatch` :520, arms :530/:538/:542 | **none** (A3: the only production `send` is `Tools/AutobahnEcho/main.swift:35`, `.session`) | The requirements stay, with the session-only enum: `Transport`'s default `sendSessionFrames` (`Transport.swift:160`) forwards `.session` frames through `sendBatch`. The three cases leave the enum (D1), so WST's arms and every match on them go at compile time (A6) |
 | `WebSocketTransport.playerSessions` | WST:248 | readers: WST:494, :531 (the two arms above); writers: :391 (`stop`), :639–643 (disconnect removal), :687 (`registerSession`) | test hook `playerSessionsForTesting` WST:708, also read by `admittedNotRegisteredForTesting` TA:5074 |
 | `WebSocketTransport.registerSession(_:for:)` (**public**) and `registerSession(_:for:connectionGeneration:)` (package) | WST:672, :680 | the writer's consumer OW:219 (package form); **no** Sources, Examples or Tools caller of the public form | `CountingTransport.registerSession` (Benchmarks :36) is that type's own method, uncalled (§2.3) |
 | counters `mappingAttempts`, `lateMappingCommits`; `mappingRecordCountForTesting` | WST:255, :257, :693 | none in production; tests only (§3) | |
@@ -54,11 +57,12 @@ Line numbers are at `db669e1ac`; §6 reruns them at PR 3's merge commit.
 
 | Conformer | Today | Change |
 |---|---|---|
-| `WebSocketTransport` | routes `.player` through `playerSessions`, and `.broadcast`/`.broadcastExcept` over every `sessionQueues` entry (which crosses lands) | The three arms in `send` and `dispatchBatch` stop routing (Q1). `logOutgoing` (WST:1021–1025) keeps its description switch |
+| `WebSocketTransport` | routes `.player` through `playerSessions`, and `.broadcast`/`.broadcastExcept` over every `sessionQueues` entry (which crosses lands) | The three arms in `send` (:493/:502/:507), `dispatchBatch` (:530/:538/:542) and `logOutgoing` (:1021–1025) are deleted with the cases |
 | `SwiftStateTreeBenchmarks/CountingTransport` | counts any target; its own `playerSessions` (:13) and `registerSession` (:36–37), commented "required by TransportAdapter" | Delete the dictionary and the method: nothing calls them, and the comment is false |
-| `Examples/GameDemo/.../EncodingBenchmark/CountingTransport` + `ViewCapture.target(_:)` | counts and captures any target; `ViewCapture` switches on all four cases | **No change**: `EventTarget` keeps its cases |
+| `Examples/GameDemo/.../EncodingBenchmark/CountingTransport` + `ViewCapture.target(_:)` | counts and captures any target; `ViewCapture` switches on all four cases (:40–43) | `ViewCapture` keeps the `.session` arm only (:42–43 go) |
 | `KeeperStepBench/StepWorkload` | `send` is a no-op | none |
-| about 60 test transports (Tests, Demo, GameDemo) | count, record `"\(target)"`, or nothing; they only ever get `.session`, through the default `sendSessionFrames` | none, except `SupersedeCloseOrderTests`' `OrderedCloseRecordingTransport`, which drops its `AdapterHarnessMappingSink` conformance (§3) |
+| about 60 test transports (Tests, Demo, GameDemo) | count, record `"\(target)"`, or nothing; they only ever get `.session`, through the default `sendSessionFrames` | Most need no change. A6 lists the ones that match the deleted cases, which drop those arms: `AtomicPatternIndexAdapterTests:70`, `EventFramePackBytesTests:57`, `TransportAdapterDebugFreezeTests:141–142`, `TransportAdapterMergedBroadcastTests:125–126`. `SupersedeCloseOrderTests`' `OrderedCloseRecordingTransport` drops its `AdapterHarnessMappingSink` conformance (§3) |
+| the adapter (not a conformer) | `EventSendingPipeline.swift:103–146` builds a transport `EventTarget`; `TransportAdapter+Outbound.swift` `sessionIDs(for:)` (:224–226) expands it; TA:4542, :4566, :4607 consume it | All move to the package `OutboundTarget` (D1). `TransportAdapterJoiningAdmissionTests:238–244` calls `sessionIDs(for:)` with the new type |
 
 ## 3. Test rows
 
@@ -85,6 +89,7 @@ The rows come from P1 part B, 68 lines over 17 files. Each row has one dispositi
 | `JoinEndChainTests:1192` "A public WebSocket player send can reach the old socket before its takeover close" | #1710's bypass, pinned to turn red once ordered | The bypass is deleted, which resolves #1710 |
 | `SupersedeCloseOrderTests:734` "FIFO: public player routing changes only at marker consumption" (×2) | option B: the routing change happens at the marker's FIFO position | No marker, no routing |
 | `SupersedeCloseOrderTests:999` "A ledgerless transport observes the nil-generation mapping only at FIFO consumption" | the harness sink's view of the marker | No marker, no sink |
+| `BindFenceTests:378` r2b direct, **second arm** (`.registrationBound`; rev 0.1, Q2) | the marker registered only the decision's connection, never a replacement socket | With no transport map there is no registration to fence |
 | `WebSocketTransportRegisterSessionTests` (whole suite: :32, :42, :56, :65, :90, :97, :104) | `registerSession`'s contract: connected only (#549), the generation (B3-4 row e), the disconnect race | The API is removed. The connected/generation facts the suite also shows are the ledger's, which `isLiveConnection` rows pin |
 
 **Split row:** `JoinFlipBeforeCommitTests:74` "A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after".
@@ -93,6 +98,7 @@ The rows come from P1 part B, 68 lines over 17 files. Each row has one dispositi
 
 ### 3.2 Kept (K): the mapping assertion goes
 
+- `BindFenceTests:378` r2b direct, **first arm** (`beforeDecision`, `.joinAnswerStep`): it keeps the bind's own fence (`endedConnectionBindsRefused == 1`, the empty membership) and drops its `playerSessionsForTesting`/`mappingAttempts` lines (rev 0.1, Q2).
 - `BindFenceTests:146` r2; :210 r1s; :262 r1t control (`lateMappingCommits == 0`); :346 r3 (`mappingRecordCountForTesting() == 0`); :369 r2b on the join's end; :404 r2c.
 - `JoinEndChainTests:173` E1; :208 E2; :428 r19; :450 r19b; :576 r18 refused concurrent start (`mappingAttempts == 0`); :647 X2 (×2); :706 x2; :740 x2c; :765 d1; :816 d1b; :878 x3; :1075 Cell 6; :1247 J9/J12/J13 (×3); :1313 J15 (rewritten with D3, which keeps its `landClosed` answer).
 - `JoinFlipBeforeCommitTests:203` (×2).
@@ -108,7 +114,6 @@ Each of these states its property in its name without the map: the join binds no
 | Row | Property kept | Map-only part dropped |
 |---|---|---|
 | `BindFenceTests:226` r1t | #1460: the binding's owner is the disconnect `stop` delivers, and it leaves the keeper's entry once | "the commit is counted late" (`lateMappingCommits`) |
-| `BindFenceTests:378` r2b direct (×2) | The `.joinAnswerStep` arm: a direct join never binds a replacement socket (the generation snapshot) | The `.registrationBound` arm's "the marker maps the old generation only": that arm retires, or re-seats if D2's seam gives it a meaning (Q2) |
 | `JoinAnswerWindowLeakTests:78` (fixture) and `JoinEndChainTests:1125` Review-2 | Review-2 on 2c: a disconnect between the answer and the owed work leaves the keeper's player once | "no mapping is committed for the removed connection" |
 | `JoinEndChainTests:1152` "Adapter player sends after takeover reach only the replacement" | The adapter's own player sends after a takeover go only to the replacement | Option B's FIFO placement of the old registration |
 | `JoinFlipBeforeCommitTests:40` fixture, :74 (kept half), :325, :390 | :325, the first action in the window after the answer is handled as the bound player's (routed by session); :390, #1640 F1: owed work held by a hold that doesn't park stays busy for the settle | "before its marker's delivery" |
@@ -119,20 +124,30 @@ Each of these states its property in its name without the map: the join binds no
 - **W, `SupersedeCloseOrderTests:921`** "Refusal uses the keeper note credit even with a full ordinary mailbox": `refusedOwed([.registerMapping(…)])` (DEBUG) and `decideMapping` (release) use the mapping as an arbitrary owed command. They take another `AdapterMachine.Owed` case (`.supersedeClose`), or a harness step that owes one.
 - **W, `SupersedeCloseOrderTests:107`:** `OrderedCloseRecordingTransport` drops `AdapterHarnessMappingSink`.
 - **W, `LinkWorkerAwaitLintTests`:** the scanner's seed `launching` set (:428) drops `"enqueueMapping"`. The fixtures :770 / :912 / :975 / :986–988 swap the `.registerMapping` arm and the `enqueueMapping` text for another command (`.supersedeClose` / `enqueueClose`). They test the lint, not the mapping. If the lint's real-source pins count the `.registerMapping` arm, they go down by one.
-- **U, `MachinePortLintTests:490`:** `"transport.send(Data(), to: .broadcast)"` is a string fixture for the port lint; `EventTarget` keeps `.broadcast`.
-- **U, `Examples/GameDemo/Tests/CountingTransportAnswerWaitTests`** :20, :62, :75: `.broadcast` to the benchmark's own `CountingTransport`, which counts any target.
+- **U, `MachinePortLintTests:490`:** `"transport.send(Data(), to: .broadcast)"` is a string fixture for the port lint, never compiled; the lint matches the call, not the target.
+- **W, `Examples/GameDemo/Tests/CountingTransportAnswerWaitTests`** :20, :62, :75–76: `.broadcast` to the benchmark's own `CountingTransport` becomes `.session(…)`. The rows test the answer wait, not the target.
+- **W, `TransportAdapterJoiningAdmissionTests:238–244`:** `sessionIDs(for:)` takes the package `OutboundTarget`; the rows stay.
 
 ## 4. Design
 
-- **D1. WebSocketTransport's non-session targets.** `send` and `dispatchBatch` route only `.session`. A `.player`, `.broadcast` or `.broadcastExcept` frame is not delivered:
-  - it is counted (`framesDroppedUnroutedTarget`);
-  - it is logged once per rate window;
-  - a DEBUG `assertionFailure` names the change.
-  - `Transport.send`'s documentation and `EventTarget`'s case docs (`Transport.swift:220–236`) say a transport delivers session targets only, and a land's player and broadcast targets go through its adapter.
-
-  The alternative is Q1.
+- **D1. A session-only transport `EventTarget`; the adapter's own target type** (rev 0.1, Q1).
+  - `SwiftStateTreeTransport.EventTarget` keeps `.session(SessionID)` only. `Transport.send(_:to:)` and `sendBatch(_:)` stay as requirements with that enum.
+  - The adapter's internal target becomes a package `OutboundTarget` (`.session`, `.player`, `.broadcast`, `.broadcastExcept`), so the land's route keeps its behavior. It covers the three files A6 lists:
+    - `EventSendingPipeline` (`SendDecision.immediate`'s target, the conversion at :103–146);
+    - `TransportAdapter+Outbound.swift` (`sessionIDs(for:)`);
+    - `TransportAdapter.swift` (:4542–4607).
+  - `ViewCapture` and the test transports that matched the deleted cases (A6) drop those arms.
+  - `Transport.send`'s documentation and `EventTarget`'s case docs (`Transport.swift:220–236`) say a transport delivers sessions, and a land's player and broadcast targets go through its adapter.
+  - No runtime drop and no counter: the compiler is the guard.
 - **D2. The seam after a bound decision.** `.registrationBound` sat in the writer's consumer, at the marker. Its users (§3.3) need "after the bound decision, before the owed follow-up runs". The seam is the start of `runJoinAnswerOwed`'s task (TA:3694–3720), named `.joinFollowUpStarted` (its HostWork category is `.joinFollowUp`, TA:3705). It is a hold point, so a row parks there as it parked at `.registrationBound`. #1640 F1's busy-while-held property (`:390`) still holds, because the task's HostWork is open across the hold.
 - **D3. `landClosed` without the marker.** Today a bound decision's answer is `landClosed` when the marker's enqueue returns `.droppedAfterFinish` (TA:3482–3483; PR 3 D11: `finish`'s only caller is `onLandDestroyed`). Without the marker, the same branch reads the writer's finished flag (`OutboundWriter.isFinished`, OW:360, which says whether `finish(timeout:)` was called) in the same segment. J15 (`JoinEndChainTests:1313`) keeps its answer and loses only `mappingAttempts == 0`.
+  - **What the marker's enqueue could return at `db669e1ac`** (A5, rev 0.1, Q3). The marker goes through `enqueueControl` (OW:330–345), which has two results:
+    - `.accepted`: the decision's answer stands;
+    - `.droppedAfterFinish` when `continuation` is nil: the answer becomes `landClosed`.
+  - `.droppedOverCeiling` comes only from the frame path `enqueueLocked` (OW:297): a control element carries no bytes, so the ceiling never drops the marker, and no ceiling answer path needs a replacement.
+  - `isFinished` (OW:360–364) reads the same `continuation == nil` under the same lock, so D3's read and the old refusal agree exactly.
+  - The WST-side refusals (`registerSession` answering nil for an ended or replaced connection, `lateMappingCommits`) vanish with the map. They answered nothing to the join's caller: the marker's consumer discarded `registerSession`'s result (OW:219, `_ =`).
+  - **Order with PR 4:** PR 4's rev 0.4 sends `.landEnded` from `TransportAdapter+LandKeeperTransport.swift:131` before the writer finish at :134. So when `isFinished` is true, the terminal latch is already set, and the two agree on order.
 - **D4. Deletions.** Everything in §2.1 goes in one commit per layer:
   1. the WST map, the public and package `registerSession`, the counters and the log helper;
   2. `OutboundElement.mapping`, `enqueueMapping`, the consumer arm and `mappingHolds:`;
@@ -144,7 +159,9 @@ Each of these states its property in its name without the map: the join binds no
 
 ## 5. Public API change
 
-> `WebSocketTransport.registerSession(_:for:)` is removed. `WebSocketTransport.send(_:to:)` and `sendBatch(_:)` deliver `.session` targets only: `.player`, `.broadcast` and `.broadcastExcept` are no longer routed by the transport (dropped, counted, and a DEBUG assertion). Address a session, or emit through a land, whose adapter expands player and broadcast targets through its own membership. `EventTarget` keeps its cases, and the `Transport` protocol's requirements are unchanged.
+> The transport's `SwiftStateTreeTransport.EventTarget` loses `.player`, `.broadcast` and `.broadcastExcept`; it addresses sessions only. `Transport.send(_:to:)` and `sendBatch(_:)` stay, with that enum. `registerSession(_:for:)` is removed from `WebSocketTransport` (it isn't a `Transport` requirement, `Transport.swift:27–108`). To reach a player or every client, emit through a land: its adapter expands the target through its own membership. The land DSL's `SwiftStateTree.EventTarget` is unchanged.
+
+This is a source break for code that names the three cases or calls `registerSession`. The maintainer's "delete it" (#1710) covers it, and no Sources, Examples or Tools code calls either (A3, A6).
 
 ## 6. Order and verification
 
@@ -153,20 +170,17 @@ Each of these states its property in its name without the map: the join binds no
    - Build before every push.
    - Run the touched suites: §3's files, `OutboundWriter*`, `WebSocketTransport*`, `AdapterTestPort` users, and the lint filter (`ModelHoldsLintTests|TurnRulesLintTests|LinkWorkerAwaitLintTests|PlainDataLintTests|ActFreezeLintTests|TurnInlinableLintTests`), with `--skip` for each filtered file's exit tests, computed over the whole filter.
    - CI runs the full suite and E2E.
-3. **Mutants** (cloud):
+3. **API-surface check** (rev 0.1): the compiler guards D1, so there is no mutant for it. The census rerun's A6 must list no `.player`/`.broadcast`/`.broadcastExcept` of the transport enum, and part A no `registerSession`.
+4. **Mutants** (cloud):
    - D3 dropped, so J15 answers success: J15 goes red.
-   - D1's arm still routes `.broadcast`: #1715's P3, kept as a new row "a public broadcast on a shared transport reaches no session", goes red.
    - D2's hold removed: the S rows hang at their bound.
 
-## 7. Questions
+## 7. Questions (ruled by Review, rev 0.1)
 
-- **Q1 (for Review; the maintainer if it changes API):** does the transport's `EventTarget` keep `.player`/`.broadcast`/`.broadcastExcept`?
-  - D1 says yes: the adapter uses those cases internally (`EventSendingPipeline.swift:30`, :102–146; `TransportAdapter+Outbound.swift:185–209`), `ViewCapture` and test transports compile unchanged, and "EventTarget stays" is the decision.
-  - The cost is a runtime drop instead of a compile error for an external caller.
-  - The alternative: remove the three cases from the transport's public enum and give the adapter a package `OutboundTarget` (3 files, plus `ViewCapture`). A caller then fails to compile instead of losing frames.
-- **Q2:** D2's seam (`.joinFollowUpStarted` at the follow-up task's start). Does `BindFenceTests:378`'s second arm keep a meaning there, or retire with the marker?
-- **Q3:** D3 reads `OutboundWriter.isFinished` in the decision's segment. Is anything else between the decision and the old marker's enqueue that the marker's refusal covered (PR 3 D11)? At `db669e1ac`, `finish`'s only caller is `onLandDestroyed` (the PR 3 plan's fact), so the flag and the refusal agree.
-- **Q4:** the renames in §2.2 (`mappingRequested` → `startGeneration`, `JoinTimeout.mapping` → `.ledgerRead`): in this PR, or a separate rename? Recommended here, since this PR is the one that makes the old names false.
+- **Q1, the alternative:** remove the three cases from the public transport `EventTarget`, and give the adapter a package `OutboundTarget`. No runtime drop, no `framesDroppedUnroutedTarget`. §5 is rewritten. (D1)
+- **Q2:** `BindFenceTests:378`'s second arm retires ("with no transport map there is no registration to fence"). The first arm stays, minus its map lines. (§3)
+- **Q3:** D3 holds. The marker could only be `.accepted` or `.droppedAfterFinish`; the ceiling never drops a control element (A5). It agrees on order with PR 4's `.landEnded`. (D3)
+- **Q4:** the renames in §2.2 go in this pull request.
 
 ## Pull requests
 
@@ -174,13 +188,25 @@ Pull requests: none yet — this is the spec; the code PR opens after PR 3 merge
 
 ## Probes
 
-Probes: P1 — `Notes/plans/probes/2026-12-18-delete-transport-player-route/P1-census.sh`, output `P1-census.out` (git grep at `wip/b31c-pr3` `db669e1ac`, no build).
+Probes: P1 — `Notes/plans/probes/2026-12-18-delete-transport-player-route/P1-census.sh`, output `P1-census.out` (git grep at `wip/b31c-pr3` `db669e1ac`, no build; rev 0.1 adds parts A5 and A6).
 
 - **P1 (verified):**
   - Part A lists every Sources, Examples and Tools site of the deleted symbols.
   - Part A2 lists WST's three non-session arms.
   - Part A3 shows the only production `send` caller is `.session` (AutobahnEcho).
   - Part A4 lists the conformers.
+  - Part A5 (rev 0.1) shows what the marker's enqueue can return: `.accepted` or `.droppedAfterFinish`; the ceiling only on frames; `isFinished` reads the same condition.
+  - Part A6 (rev 0.1) lists every use of the transport enum's three cases outside WST.
   - Part B lists the 68 test lines with their enclosing `@Test`.
   - The §3 dispositions are read from the row names and doc comments. Each K row's dropped assertion is to be quoted in the code PR (assumption until then).
 - **Also from #1715's P3** (on that pull request's branch, verified at main `c38d982bc`): `.broadcast` reaches another land's session, and `.player(p)` reaches p's session in another land.
+
+## Rev 0.1 (Review's rulings on rev 0)
+
+Probes: P1 — rev 0.1 reruns `Notes/plans/probes/2026-12-18-delete-transport-player-route/P1-census.sh` at `db669e1ac` with parts A5 and A6 added; output `P1-census.out`.
+
+- **Q1:** the transport `EventTarget` becomes session-only, with a package `OutboundTarget` for the adapter. D1, §2.1, §2.3, §3.4 and §5 are rewritten, and the runtime drop is gone.
+- **Q2:** `BindFenceTests:378` is split: the second arm retires, and the first stays without its map lines.
+- **Q3:** D3 now records the marker's possible results (A5) and the order with PR 4's `.landEnded`.
+- **Q4:** the renames are in this pull request.
+- **§6:** the `.broadcast` mutant is replaced by an API-surface check in the census rerun.

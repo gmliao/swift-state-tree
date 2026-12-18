@@ -90,6 +90,67 @@ Sources/SwiftStateTreeTransport/Transport.swift:48:    func sendBatch(_ updates:
 Sources/SwiftStateTreeTransport/Transport.swift:113:    public func sendBatch(_ updates: [(Data, EventTarget)]) async {
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift:481:    public func send(_ message: Data, to target: EventTarget) {
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift:515:    public func sendBatch(_ updates: [(Data, EventTarget)]) async {
+## A5. what the marker's enqueue can return (rev 0.1, Q3): enqueueControl, the ceiling's path, isFinished
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:330:    private func enqueueControl(_ element: OutboundElement) -> OutboundEnqueueResult {
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-331-        lock.lock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-332-        defer { lock.unlock() }
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-333-        guard let continuation else {
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-334-            counters.lock.lock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-335-            counters.droppedAfterFinish += 1
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-336-            counters.lock.unlock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-337-            return .droppedAfterFinish
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-338-        }
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-339-        counters.lock.lock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-340-        counters.elements += 1
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-341-        if case .send = element { counters.closeOnlyElements += 1 }
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-342-        counters.lock.unlock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-343-        continuation.yield(element)
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-344-        return .accepted
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-345-    }
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-346-
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:39:    case droppedOverCeiling
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:171:/// and logged, and `enqueue` returns `.droppedOverCeiling` so the adapter disconnects the
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:297:            return .droppedOverCeiling
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:360:    var isFinished: Bool {
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-361-        lock.lock()
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-362-        defer { lock.unlock() }
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-363-        return continuation == nil
+Sources/SwiftStateTreeTransport/OutboundWriter.swift-364-    }
+## A6. uses of the transport EventTarget's non-session cases outside WebSocketTransport (rev 0.1, Q1)
+Examples/GameDemo/Sources/EncodingBenchmark/ViewCapture.swift:42:        case .broadcast: return "*"
+Examples/GameDemo/Sources/EncodingBenchmark/ViewCapture.swift:43:        case .broadcastExcept(let id): return "!\(id.rawValue)"
+Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:20:        await transport.send(Self.replyFrame, to: .broadcast)
+Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:62:        await transport.send(Self.replyFrame, to: .broadcast)
+Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:75:        await transport.send(Self.replyFrame, to: .broadcast)
+Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:76:        await transport.send(Self.replyFrame, to: .broadcast)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:103:        let transportTarget: EventTarget
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:108:            transportTarget = .broadcast
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:116:            transportTarget = .player(playerID)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:128:            transportTarget = .session(sessionID)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:136:            transportTarget = .session(sessionID)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:142:            transportTarget = .broadcast
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:146:        return .immediate(data: data, target: transportTarget, description: targetDescription)
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:224:        case .broadcast:
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:226:        case .broadcastExcept(let excluded):
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4542:            guard case .immediate(let data, let transportTarget, let targetDescription) = decision else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4566:                    enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: .player(playerID), holding: frame)))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4607:            enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: transportTarget, holding: frame)))
+Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift:70:            case .broadcast: return frame.data
+Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:303:        await f.transport.sendBatch([(Data("to-player-batch".utf8), .player(f.player))])
+Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:313:        await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
+Tests/SwiftStateTreeTransportTests/EventFramePackBytesTests.swift:57:            case .broadcast: break
+Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift:125:        let targets: [SwiftStateTree.EventTarget] = [.all, .players([]), .player(PlayerID("p1"))]
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:141:            case .broadcast: return entry.data
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:142:            case .broadcastExcept(let excluded) where excluded != sessionID: return entry.data
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:238:        #expect(await fixture.adapter.sessionIDs(for: .session(s1)) == [])
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:239:        #expect(await fixture.adapter.sessionIDs(for: .player(p1)) == [])
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:240:        #expect(await fixture.adapter.sessionIDs(for: .broadcast) == [])
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:242:        #expect(await fixture.adapter.sessionIDs(for: .session(s1)) == [s1])
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:243:        #expect(await fixture.adapter.sessionIDs(for: .player(p1)) == [s1])
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:244:        #expect(await fixture.adapter.sessionIDs(for: .broadcast) == [s1])
+Tests/SwiftStateTreeTransportTests/TransportAdapterMergedBroadcastTests.swift:125:            case .broadcast: return entry.data
+Tests/SwiftStateTreeTransportTests/TransportAdapterMergedBroadcastTests.swift:126:            case .broadcastExcept(let excluded) where excluded != sessionID: return entry.data
+Tests/SwiftStateTurnsMacrosTests/MachinePortLintTests.swift:490:        let send = "transport.send(Data(), to: .broadcast)"
 ## B. tests naming a deleted symbol: file:line, enclosing @Test, the line
 Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:20	@Test("An input accepted but never answered: the wait returns when the answers are final, and the shortfall is reported")	await transport.send(Self.replyFrame, to: .broadcast)
 Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:62	@Test("A final mark of an earlier wait doesn't end a later one")	await transport.send(Self.replyFrame, to: .broadcast)

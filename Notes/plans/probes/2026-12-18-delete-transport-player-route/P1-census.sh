@@ -13,6 +13,12 @@ echo "## A3. production callers of Transport.send/sendBatch (any target)"
 git grep -nE '[^A-Za-z](transport|Transport)[A-Za-z]*\.(send|sendBatch)\(' "$R" -- Sources Examples Tools | grep -v '/Tests/' | sed "s|^$R:||"
 echo "## A4. Transport conformers that implement send or sendBatch, outside Tests"
 git grep -nE 'func send\(_ (message|data): Data, to target|func sendBatch\(_ updates' "$R" -- Sources Examples Tools | grep -v '/Tests/' | sed "s|^$R:||"
+echo "## A5. what the marker's enqueue can return (rev 0.1, Q3): enqueueControl, the ceiling's path, isFinished"
+git grep -n -A16 'private func enqueueControl' "$R" -- Sources/SwiftStateTreeTransport/OutboundWriter.swift | sed "s|^$R:||"
+git grep -nE 'droppedOverCeiling' "$R" -- Sources/SwiftStateTreeTransport/OutboundWriter.swift | sed "s|^$R:||"
+git grep -n -A4 'var isFinished: Bool' "$R" -- Sources/SwiftStateTreeTransport/OutboundWriter.swift | sed "s|^$R:||"
+echo "## A6. uses of the transport EventTarget's non-session cases outside WebSocketTransport (rev 0.1, Q1)"
+git grep -nE '(to|target): \.broadcast|\.broadcastExcept|transportTarget|case \.broadcast:|, \.player\(|sessionIDs\(for: \.' "$R" -- Sources Examples Tests | grep -v 'WebSocketTransport.swift' | grep -v '@Sync' | grep -vE 'SyncEngine|SyncPolicy|StateUpdateEncoder' | sed "s|^$R:||"
 echo "## B. tests naming a deleted symbol: file:line, enclosing @Test, the line"
 PAT='[^A-Za-z]registerSession\(|playerSessionsForTesting|mappingRecordForTesting|mappingRecordCountForTesting|mappingAttempts|lateMappingCommits|mappingHolds|redundantMappingUndos|recordMapping|AdapterHarnessMappingSink|registerMappingForHarness|registerMapping\(|decideMapping\(|enqueueMapping|registrationBound|admittedNotRegisteredForTesting|(send|sendBatch)\(.*\.(player|broadcast|broadcastExcept)([^A-Za-z]|$)'
 for f in $(git grep -lE "$PAT" "$R" -- Tests Examples | sed "s|^$R:||"); do
