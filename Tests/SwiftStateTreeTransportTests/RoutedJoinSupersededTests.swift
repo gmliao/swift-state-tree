@@ -2231,12 +2231,9 @@ private extension TransportAdapter {
     func refuseSupersedesAfterTheTake(_ on: Bool) { supersedeRefusalForHarness = on ? .afterTake : nil }
 }
 
-/// Cloud review item 3 on #546 B3-1c PR 1 (pinned, not changed): a routed join's supersede
-/// refused at its query writes nothing, so its owed router answer is neither taken nor sent,
-/// and the land fails. The land's failure close then ends the session with no answer
-/// (`.endWithoutAnswer`, #546 B3-3d §R6.2): one close, 4016, no JOIN_DENIED, and the router
-/// sends nothing after it.
-@Suite("A refused supersede, then the land fails: one end of the session (#546 B3-1c PR 1)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+/// Cloud review item 3 on #546 B3-1c PR 1: a routed join's supersede refused at its query
+/// (a re-entry) writes nothing, and the land fails. The session still ends exactly once.
+@Suite("A refused supersede, then the land fails: one end of the session (#546 B3-1c PR 1, cloud review item 3)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RefusedSupersedeLandFailsTests {
     @Test("A supersede refused after its take: the land fails, and the session ends once")
     func refusedSupersedeThenTheLandFails() async throws {
@@ -2267,15 +2264,20 @@ struct RefusedSupersedeLandFailsTests {
         await adapter.setJoinFlipHeldForTesting(false)
         _ = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
         _ = await direct.value
-        // The invariant (exactly one end): one close, at most one answer, nothing after the
-        // close. Which close and whether the answer goes is pending Main's call (2026-12-18):
-        // since commit 4c a refused supersede leaves the session bound, so the kick's removal
-        // ends it as a host removal (its owed JOIN_DENIED, then 4018) before the land
-        // failure's close reaches it; at main the refused prefix had unbound it first.
+        // The invariant first, the contract: exactly one end of the session, one close, at
+        // most one router answer, nothing on the wire after the close, and the land failed with
+        // `keeperReentry`.
         let events = await connection.events
         #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
         #expect(events.filter { $0.hasPrefix("error:") }.count <= 1, "\(events)")
         #expect(events.last?.hasPrefix("close:") == true, "\(events)")
-        print("ITEM3 events: \(events)")
+        #expect(adapter.outputGate.failure?.kind == .keeperReentry, "the refused supersede didn't fail the land")
+        // Then the sequence at head (Review's ruling (A), 2026-12-18), not a client contract:
+        // a defect path that fails the land. Since commit 4c a refused supersede writes nothing,
+        // so the session stays bound, and the kick's removal of the old entry ends it as a host
+        // removal (its owed JOIN_DENIED, then 4018), winning over the land failure's async 4016
+        // close. At main the refused prefix had unbound it, and the 4016 close ended it.
+        #expect(events == ["error:\(ErrorCode.joinDenied.rawValue):Join ended: the host removed the player from the land",
+                           "close:\(SessionClose.Code.removedByHost)"], "\(events)")
     }
 }
