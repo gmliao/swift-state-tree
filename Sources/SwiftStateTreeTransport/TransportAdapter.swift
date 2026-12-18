@@ -5125,7 +5125,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Join starts awaiting an answer and live timeout chains, including those parked on lanes.
     package func pendingChainRendezvousCountForTesting() -> Int {
         joinStartHosts.count + core.read { model in
-            model.flows.records.values.count { $0.definition == AdapterFlowBehavior.flipTimeoutIndex }
+            model.flows.records.values.count { $0.definition == AdapterFlowBehavior.flipTimeoutIndex } // unordered: count-contains
         }
     }
 
