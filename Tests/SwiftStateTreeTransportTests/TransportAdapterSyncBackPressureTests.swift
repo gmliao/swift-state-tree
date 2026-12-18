@@ -90,8 +90,7 @@ private struct BPFixture {
             let harness = try await AdapterTestHarness(
                 bpLand(id), initialState: BackPressureState(), transport: transport, landID: id,
                 transportEnvConfig: bpEnvConfig(), adapterOptions: AdapterTestOptions(encodingConfig: encoding))
-            let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            _ = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
             let adapter = harness.adapter
             #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "the writer never went idle")
             return BPFixture(

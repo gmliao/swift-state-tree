@@ -238,6 +238,9 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer stopped or restarted since the wake the query answers.
         case stopped
         case count(Int)
+        /// `.endSuperseded`: the inbound frames dropped and the actions ended (main's P12 row
+        /// traces the second after the query).
+        case superseded(dropped: Int, actionsEnded: Int)
         case freezeAdmitted(FreezeAdmission)
         case freezeResumed(FreezeResumeAnswer)
         case joinAnswer(JoinAnswer?)
@@ -582,9 +585,9 @@ package struct AdapterMachine: FlowHost {
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             let dropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
-            _ = endActions(session, &turn)
+            let actionsEnded = endActions(session, &turn)
             turn.owe(.supersedeClose(session, generation: generation, denial: denial))
-            return .count(dropped)
+            return .superseded(dropped: dropped, actionsEnded: actionsEnded)
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):

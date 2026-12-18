@@ -1,0 +1,37 @@
+# commit 1d3ae8ec40483c8603b3bb69839c3df2801d8fe5 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## Flow.swift: decide, the apply link, staged owes, the final check, the commit
+2629:    mutating func decide(
+2652:        let decided = decision.run(&self, &frame, input) { probe?(&turn) }
+2656:        let decided = decision.run(&self, &frame, input)
+2688:                record.value = apply(&self, &frame, record.value)
+3002:                if mutant(.staleAnswerRunsOwes) { staging.owes.append(contentsOf: next.owes) }
+3035:            staging.owes.append(contentsOf: owes)
+3046:            staging.owes.append(contentsOf: owes)
+3051:            staging.owes.append(contentsOf: owes)
+3064:            staging.owes.append(contentsOf: owes)
+3076:            staging.owes.append(contentsOf: owes)
+3085:            staging.owes.append(contentsOf: owes)
+3089:            staging.owes.append(contentsOf: owes)
+3242:        let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
+3608:        flows.owed.append(contentsOf: staging.owes)
+## FlowBuilder.swift: the commit link's spellings
+310:    /// The commit link, as an `.apply`.
+312:        _ label: String, yields: Next.Type, commits: FlowCommit,
+318:    /// The commit link, as a `.validate`.
+320:        _ label: String, yields: Next.Type, commits: FlowCommit,
+328:    /// The commit link, as a `.prepare`.
+330:        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
+340:    /// The commit link, as a `.prepare` that carries its worker's input by value (#1321).
+342:        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type, commits: FlowCommit,
+1084:        _ label: String, yields: Next.Type, commits: FlowCommit,
+1091:        _ label: String, yields: Next.Type, commits: FlowCommit,
+1104:        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
+1120:        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type, commits: FlowCommit,
+## Sources: commit links in use
+Sources/SwiftStateTurns/FlowBuilder.swift:236 .prepare
+Sources/SwiftStateTurns/Flow.swift:652 .
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:380 .validate
+Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift:112 .apply
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:222 .validate
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:261 .prepare
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:290 .validate

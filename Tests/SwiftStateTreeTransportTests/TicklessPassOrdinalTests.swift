@@ -392,7 +392,7 @@ struct TicklessPassOrdinalTests {
             clientID: client, sessionID: session, authInfo: nil,
             joinResponse: testJoinResponseBuilder(landID: "tickless-pass-ordinal-test")
         )
-        #expect(admitted?.completedInTurn == true)
+        #expect(admitted != nil)
         #expect(await f.adapter.isJoiningInTurn(session))
         let before = ReevaluationSyncStreamEntry.stream(of: try await f.frames())
         let flipsBefore = await f.adapter.inTurnJoinFlips

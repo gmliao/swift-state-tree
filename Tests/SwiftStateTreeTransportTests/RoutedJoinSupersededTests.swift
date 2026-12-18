@@ -2067,6 +2067,76 @@ extension RoutedJoinSupersededAtFlipTests {
     }
 }
 
+#if DEBUG
+extension RoutedJoinSupersededAtFlipTests {
+    /// M11 (#1625 PR C), on P4's race: the same player's old-generation removal, held, is released
+    /// into the mailbox from inside the replacement's admission (the keeper's in-step admission),
+    /// and the supersede ends the old session there. A retire that finds a bound session is
+    /// recorded and stopped (`traceBorrows(_:interceptsMatches:)`). Unbind first: no retire finds
+    /// a session, one JOIN_DENIED and one 4017, as with no removal.
+    /// Paired control: with receipt and inline delivery restored together (M10 entry and M10
+    /// delivery), unbind first still leaves no match; moving the supersede's first core query
+    /// before its unbind then makes the nested retire find the old session, which the witness
+    /// catches. Counting `retireSessions` calls can't tell the arms apart.
+    @Test("M11: a supersede raced by its session's pending removal: no retire finds the old session", arguments: [true, false])
+    func supersedeRacedByAPendingRemovalNoMatch(_ removal: Bool) async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let trace = BorrowTrace()
+        await adapter.traceBorrows(trace, interceptsMatches: true)
+        let released = Mutex<Int?>(nil)
+        if removal {
+            let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+            let held = adapter.holdEntryNoticesForTesting()
+            try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+            await adapter.setBeforeAdmissionAdvanceForTesting { _ in
+                let count = held.release()
+                released.withLock { $0 = count }
+            }
+        }
+        await adapter.trackDetachedClosesForTesting()
+        let (newer, _, newerGate) = await h.connect()
+        newerGate.open()
+        let newerEnded = TestGate()
+        newerEnded.open()
+        let newerJoin = try h.startRoutedJoin(newer, ended: newerEnded)
+        defer { newerJoin.cancel() }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        guard closed else { Issue.record("the old session wasn't closed: \(await connection.events)"); return }
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        #expect(trace.matches.isEmpty, "a retire found the session the supersede was ending: \(trace.matches)")
+        // The held removal was released inside the admission and received on an own take; its
+        // retire ran once and found nothing bound. (Without it, the kick's own removal of the old
+        // entry is retired once the same way.)
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        if removal {
+            #expect(released.withLock { $0 } == 1, "control: the held removal wasn't released inside the admission")
+        }
+        #expect(trace.ownReceipts >= 1, "the removal was never received: \(trace.takes)")
+        #expect(trace.delivered("retireSessionsOfEntry(p1", nested: false) == 1, "\(trace.deliveries)")
+        #expect(trace.delivered("retireSessionsOfEntry", nested: true) == 0, "\(trace.deliveries)")
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        #expect(await adapter.queuedClosesForTesting().filter { $0.sessionID == session }.count == 1, "two closes were queued for the old session")
+    }
+}
+#endif
+
 private extension TransportAdapter {
     /// Releases the parked notices into the mailbox, then latches the teardown, in one segment:
     /// the removal is stepped after the latch.
@@ -2103,7 +2173,59 @@ private extension TransportAdapter {
     }
 }
 
+private extension TransportAdapter {
+    /// P6c's no-notice arm: the removal notice is lost (dropped from the hold) at the same point.
+    func dropOwnLeaveNotice(_ notices: EntryNoticeHold) {
+        beforeOwnLeaveReceiveForTesting = { _ in _ = notices.park.takeAll() }
+    }
+}
+
 extension RoutedJoinSupersededAtFlipTests {
+    /// P6c (own mark, #1625 PR C): a join answer's owed leave, its removal notice's delivery held
+    /// through the explicit take (S-1's placement). With the notice: the mark is found by the
+    /// notice's retire, which skips, then removed by the fallback after delivery. With the notice
+    /// lost: only the fallback, which removes it. Mutant: discard the mark before the take; the
+    /// retire then finds no mark, even though the wire output agrees.
+    @Test("P6c: the owed leave's mark stops its notice's retire, and the fallback removes it", arguments: [true, false])
+    func ownLeaveMarkRemoval(_ notice: Bool) async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let trace = BorrowTrace()
+        await adapter.traceBorrows(trace)
+        let leaving = TestGate(), delivery = TestGate(), ended = TestGate()
+        defer { leaving.open(); delivery.open(); ended.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound))
+        let notices = adapter.holdEntryNoticesForTesting()
+        if notice {
+            await adapter.parkOwnLeave(notices, at: delivery, listed: false)
+        } else {
+            await adapter.dropOwnLeaveNotice(notices)
+            delivery.open()
+        }
+        leaving.open()
+        if notice {
+            try #require(await delivery.waitForArrivals(1))
+            #expect(trace.marks.isEmpty, "the mark was removed before the held delivery: \(trace.marks)")
+            delivery.open()
+        }
+        await adapter.domain.waitForDelivery()
+        try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let expected: [BorrowTrace.Mark] = notice
+            ? [.init(player: "p1", byRetire: true, removed: false), .init(player: "p1", byRetire: false, removed: true)]
+            : [.init(player: "p1", byRetire: false, removed: true)]
+        #expect(trace.marks == expected, "\(trace.marks)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
     @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", arguments: [false, true])
     func deferredOwnLeave(listed: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)

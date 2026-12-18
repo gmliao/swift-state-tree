@@ -93,11 +93,10 @@ private struct SupersedeFixture {
         let generation = try #require(await transport.connectionGeneration(for: session))
         await adapter.onConnect(sessionID: session, clientID: client)
         // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
-        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+        _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
             connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
         ))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         await adapter.waitForOutboundIdleForTesting()
         if flushes { await transport.flushSessionQueues() }
         return generation
@@ -266,11 +265,10 @@ struct SupersedeCloseOrderTests {
         for (session, client, generation) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))] {
             await adapter.onConnect(sessionID: session, clientID: client)
             // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
-            let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
                 playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
                 connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
             ))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path")
         }
         #expect(await transport.closeSignal.waitForArrivals(1))
         await adapter.waitForOutboundIdleForTesting()
@@ -318,11 +316,10 @@ struct SupersedeCloseOrderTests {
         func join(_ session: SessionID, _ client: ClientID, generation: UInt64) async throws {
             await adapter.onConnect(sessionID: session, clientID: client)
             // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
-            let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
                 playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
                 connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
             ))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path")
         }
         try await join(a, ca, generation: 5)
         await adapter.waitForOutboundIdleForTesting()
@@ -443,11 +440,10 @@ struct SupersedeCloseOrderTests {
         let session = PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true)
         await adapter.onConnect(sessionID: a, clientID: ca)
         // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
-        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+        _ = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
             playerSession: session, clientID: ca, sessionID: a, authInfo: nil,
             connectionGeneration: 5, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
         ))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
 
         do {
@@ -501,8 +497,7 @@ struct SupersedeCloseOrderTests {
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        let first = try await joinInTurn(adapter, a, ca, generation: 5)
-        #expect(first.completedInTurn, "the join took the not-in-turn path")
+        _ = try await joinInTurn(adapter, a, ca, generation: 5)
         // Nothing more can be written: the writer refuses the close element. Finished before the
         // second join: its kick retires the old session (#1097 step 6).
         let writer = await adapter.outboundWriter

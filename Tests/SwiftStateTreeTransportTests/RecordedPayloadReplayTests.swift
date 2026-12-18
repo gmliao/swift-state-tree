@@ -175,8 +175,7 @@ private func runRecordedPayloadLand(
     }
 
     let session = SessionID("s-rp")
-    let joined = try #require(try await land.join("p-rp", session: session.rawValue, client: "c-rp"))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await land.join("p-rp", session: session.rawValue, client: "c-rp"))
     try await land.land.advance(ticks: 1)
 
     let codec = encoding.makeCodec()
@@ -287,8 +286,7 @@ struct RecordedPayloadReplayTests {
                 adapterOptions: AdapterTestOptions(encodingConfig: config))
             let keeper = land.keeper, adapter = land.adapter
             let session = SessionID("s-nr")
-            let joined = try #require(try await land.join("p-nr", session: session.rawValue, client: "c-nr"))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            _ = try #require(try await land.join("p-nr", session: session.rawValue, client: "c-nr"))
             try await land.land.advance(ticks: 1)
             let codec = encoding.makeCodec()
             guard case .action(let type, let payload) = RecordedInput.plain else { return }

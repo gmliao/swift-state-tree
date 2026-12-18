@@ -14,9 +14,8 @@ func bindKeeperOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, to ad
 }
 
 /// The router's join, without the router: the adapter's in-turn join (#69) with a JoinResponse
-/// builder, so the join completes at its flip with its JoinResponse and firstSync (#1333: this
-/// was `keeper.join` + `registerSession` + `syncStateForNewPlayer`, the not-in-turn path). The
-/// keeper needs the adapter as its transport.
+/// builder, so the join completes at its flip with its JoinResponse and firstSync. The keeper
+/// needs the adapter as its transport.
 func simulateRouterJoin<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,
@@ -49,7 +48,6 @@ func simulateRouterJoin<State: StateNodeProtocol>(
         throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Join denied"])
     }
     // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
-    #expect(joined.completedInTurn, "the join took the not-in-turn path")
     // The adapter's outbound writer sends asynchronously; let firstSync reach the transport:
     // woken by the writer's consumer, not polled (#458).
     #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")

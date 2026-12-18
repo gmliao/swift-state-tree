@@ -29,8 +29,50 @@
 # which guards against the adapter becoming generic again).
 #
 # Usage: scripts/check-turns-inlinable.sh [scratch path]   (default .build)
+#        scripts/check-turns-inlinable.sh --self-test   (the query-branch pattern on fixtures only)
 # Needs the build slot (it builds both benches, then both again in the control).
 set -euo pipefail
+
+# The #1671 leg reads each demangled branch line's TARGET operand: the text inside `<...>` after
+# the address (objdump), or the operand after the mnemonic (otool). A branch to the generic entry
+# is one whose target starts with the entry's name. Never a substring of the line: an
+# optimizer-merged or outlined helper carries another function's name after `in`
+# (`merged $defer #1 <A ...>() -> () in (extension in SwiftStateTurns):...receiveAndQuery(...)`,
+# #1694), and a `generic specialization <...> of ...` target doesn't start with the entry's name.
+branch_targets() {  # demangled branch lines on stdin; prints each line's target operand
+  sed -nE \
+    -e 's/^.*[[:space:]](callq?|jmpq?|bl?)[[:space:]]+[0-9a-f]+ <(.*)>[[:space:]]*$/\2/p;t' \
+    -e 's/^.*[[:space:]](callq?|jmpq?|bl?)[[:space:]]+(.*)$/\2/p'
+}
+generic_query_branches() {  # demangled branch lines on stdin; prints the targets that are a generic query entry
+  branch_targets | grep -E '^[(]extension in SwiftStateTurns[)]:SwiftStateTurns[.]TurnActor[.](checkedQuery|receiveAndQuery)[(]' || true
+}
+
+# The fixtures, run before every scan and by `--self-test`: per line, whether its target is a
+# generic query entry, in both disassemblers' forms.
+query_pattern_self_test() {
+  local failed=0 line want got
+  while IFS='|' read -r want line; do
+    if [ -n "$(printf '%s\n' "$line" | generic_query_branches)" ]; then got=generic; else got=none; fi
+    if [ "$got" = "$want" ]; then echo "ok   self-test: $want: ${line:0:110}"
+    else echo "FAIL self-test: wanted $want, got $got: $line"; failed=1; fi
+  done <<'FIXTURES'
+none|  1363c4:	e8 07 f6 fc ff       	call   1059d0 <merged $defer #1 <A where A: SwiftStateTurns.TurnActor>() -> () in (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?>
+none|0000000100003f50	bl	merged $defer #1 <A where A: SwiftStateTurns.TurnActor>() -> () in (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?
+none|  1363c4:	e8 07 f6 fc ff       	call   1059d0 <generic specialization <SwiftStateTree.LiveLandTurns> of (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?>
+none|0000000100003f50	bl	generic specialization <SwiftStateTree.LiveLandTurns> of (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?
+generic|  1363c4:	e8 07 f6 fc ff       	call   1059d0 <(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?>
+generic|0000000100003f50	bl	(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.receiveAndQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?
+generic|  1363c4:	e9 07 f6 fc ff       	jmp    1059d0 <(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.checkedQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?>
+generic|0000000100003f50	b	(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.checkedQuery(_: A.M.SwiftStateTurns.TurnMachine.Query, in: SwiftStateTurns.TurnDomain) -> A.M.SwiftStateTurns.TurnMachine.Answer?
+FIXTURES
+  return $failed
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  query_pattern_self_test
+  exit $?
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="${1:-$root/.build}"
@@ -327,9 +369,11 @@ query_branches() {
   fi | awk '/[[:space:]](b|bl|callq?|jmpq?)[[:space:]]/ && /checkedQuery|receiveAndQuery/ && !/\+0x/' | swift demangle --compact
 }
 branches="$(query_branches "$keeper_binary")" || exit 1
-if grep -E '(^|[[:space:]<])[(]extension in SwiftStateTurns[)]:SwiftStateTurns.TurnActor[.](checkedQuery|receiveAndQuery)[(]' \
-    <<<"$branches" | grep -v 'generic specialization' > /dev/null; then
+query_pattern_self_test > /dev/null || { query_pattern_self_test; echo "check-turns-inlinable: FAILED: the query-branch pattern's self-test"; exit 1; }
+generic_branches="$(generic_query_branches <<<"$branches")"
+if [ -n "$generic_branches" ]; then
   echo "check-turns-inlinable: FAILED: direct branch to a generic query entry"
+  awk '{ print "  " $0 }' <<<"$generic_branches"
   exit 1
 fi
 if [ -n "$keeper_query_missing$adapter_query_missing" ]; then

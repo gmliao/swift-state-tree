@@ -1,5 +1,14 @@
 # Plan: a failed land's session closes on the adapter's core (#1312 M3, B2 row A30)
 
+**Rev 2.1 (Review's GO on rev 2, folded):** §4.2 cites rule 6 and §7 for the keeper's wait and says it is today's wait, kept; §4.4 names `landDidFail`'s `take` as the close-task table's second writer and why it isn't a frozen site; g2 gets a deterministic killer to try first; Q4 is answered (no C5 sentence).
+
+**Rev 2 (step 2 under B3-1c, plan only; §4 rewritten, §7 new).** Base for §4 and §7: main at `ccebdb6ed`, 0a's head `c52b6b9bf` (#1694), the B3-1c spec v6.13 (`origin/plan/b31c-v6` @ `66dc38125`) and the 0b plan (`origin/plan/0b-adapter-commands` @ `17d0d2c5a`). Step 1 merged as #1566 (rows f1–f11, `LandFailureCloseContractTests`).
+- **Not a flow.** Rev 1's step 2 was a flow with a `FlowValue` close list. Under B3-1c's (C) decision, a caller from outside the adapter reaches a model decision through one answered entry (spec v6 §1, class (1)). So step 2 is **one answered entry, `.landFailed`, whose step makes the five ends in the model and owes one command, `.landFailureClose(plan)`**. The command launches the closes; the call awaits the command's task. No flow, no lane, no `interimAct` (§4.1).
+- **Completion, not acceptance (Codex M7), answered.** The keeper's caller is the drain flow's `failureNotice` prepare link, whose run awaits the port. The drain flow has no `commits:` link and is uncancellable (P8 (a)). So the keeper's wait is a request's wait before any decision of the keeper's, as rule 2 allows, and not a wait after a commit. On the adapter, the decision and every model write happen in one step; the closes are issued by the hand-off at that entry's end (0a H1/H2, P8 (e)); `landDidFail` then awaits the task the hand-off launched, and writes nothing after it (§4.2).
+- **Gate:** B3-1c PR 1 (the five records and membership in the model) and 0b (the adapter's `runOwed`, `refusedOwed` and the command-task lint). It lands after PR 1, as its own PR, before PR 4 (§7).
+- **0b's hook covers the hand-off, not the close's kind.** The 4016 closes stay direct transport closes in a task, not 0b's writer elements: a writer close would wait behind the session's queued frames, which changes f9's and `CloseDecisionOrderTests`' orders (§4.3).
+- **The action-reply-fence plan's "pending sequence's consumer, exactly once" (its :205) is answered by M2** (#1632), by construction; that plan's rev 6.2 records it (P8 (g)).
+
 Rev 1, plan only. Base: main at bf4d4d797; line references are at that base (main has since moved: #1541 merged). Read against #1556's head (471499d4b, #1522's attach-once) for the overlap (§5).
 
 **Rev 1 folds in two reviews of rev 0** (719e7dccd): Review (NOT YET, 1 must) and the Codex track (5 must, 5 should, 5 nit; probes read, not rerun).
@@ -142,23 +151,80 @@ The code PR runs each and records the killer; a mutant no row kills adds a row f
 - They don't assert that the failed land sends nothing after the failure (§1.4); they assert what P7 shows.
 - They don't pin the winning close code beyond f9's two orders.
 
-## 4. Step 2, deferred: the flow (design notes)
+## 4. Step 2: one answered entry and one owed command (rev 2)
 
-**Gate.** The flow lands when its five records are model state, so its decision can be an apply and no `interimAct` is added (#1427, Codex M1). The records:
-- `routerAnswerOwed` and the join record: B3-3d PR 1c ("the join attempt lifecycle and the owed answer", #1541 merged as 1c-1) is where the join half moves;
-- `inboundAfterFlip`: M1 of the move plan, which takes the drain half;
-- `endedSessions` and `inboundClosedSessions`: B3 §2.4 lists both as state leaving the actor, and §3.3 has the disconnect mark the session ended in the model, but no B3 PR names their move (Main recorded the gap at #546, comment 7690892287). Until a step claims them they ride with the step that moves the disconnect's ended mark into the model.
+Rev 1's flow design is replaced. Its constraints still apply: no new `interimAct` (#1427), no lane held (f4a), the hook's await before the decision, creation-only installation, and rows f1–f11 kept as they are.
 
-So step 2's gate is: **`endedSessions` and `inboundClosedSessions` in the adapter's model (B3 §2.4; the gap recorded at #546 comment 7690892287), plus M1's `inboundAfterFlip` and 1c's join records.**
+### 4.1 The shape
 
-**Design, as notes for that plan revision:**
-- **Who decides and who does.** The step decides the close set in the model; the host issues the close work as a request from the commit's step; completion comes back as an input that ends the flow and answers the keeper's held call. No effect is issued inside a link body (Codex M1).
-- **The host branch stays outside the flow.** The hook's await is a request whose answer is a Bool and nothing is read before it or written after it; its `false` becomes the input that re-reads (Codex Q3; Main's). Creation-only installation is the invariant.
-- **A named plain-data target.** The close list is a named `FlowValue` struct (like `LeavePlan`), not a `[(SessionID, UInt64?)]` tuple array, which isn't one (Codex M5, Flow.swift:1124). The input's payload type is named, and that plan's probes include a compile probe.
-- **No lane held.** On the adapter-delegate path a close waits for the disconnect chain that takes `.membership` (§1.3), so a flow holding it deadlocks (f4a, which a lane mutant must kill). With a router the forward isn't awaited, so f4b doesn't show the hazard. That's why f4a stays.
-- **Epoch binding depends on the commit seam** (Codex S4): `flowEndStale` sweeps only instances before their commit (Flow.swift:2160-2177), so "not bound to the membership epoch" holds once the close is past the commit. That plan picks the commit and states it; f5 pins the outcome.
-- **The caller's policy** (Codex S5). `try? await sendAndWait` hides a flow failure while the keeper moves on to its destroy. That plan specifies it: the flow's only failure is the core's end, so the call logs once and returns, which is today's outcome when a close can't run; or it proves every exit.
-- **Rows f1–f11 stay as they are** and must stay green.
+```
+landDidFail(failure)                      // adapter-isolated; the keeper's failureNotice run awaits it
+  await holds.at(.landFailureClose)       // unchanged: before the decision (ClosedGatePendingFailureTests:232, :550)
+  if let hook, await hook() { return }    // unchanged: the host branch, a request before the decision
+  let answer = query(.landFailed)         // ONE answered entry; its step decides and writes the model
+                                          // the entry's end runs runOwed: .landFailureClose launches the close task
+  await closeTasks.take(answer.ticket)?.value   // completion; nothing is written after it
+```
+
+- **The step (`.landFailed`, an answered query, AdapterMachine).** After PR 1 every record it touches is model state. It reads the close set from the model's membership, `connected ∪ joined`, ordered (PR 1's sorted maps, #1580). For each session, in that order, it makes today's five ends as model functions:
+  - the close generation (`connectionGenerations`, else the live join record's, today's `closeGeneration(of:)`, P8 (c));
+  - `routerAnswerOwed` removal;
+  - the join record's closed mark;
+  - `endedSessions` insert;
+  - `inboundClosedSessions` insert (PR 1's K4) and the inbound queue's end. Today that end is a core query from actor code (`endInboundQueue` → `lagQuery(.inboundQueueEnd)`, P8 (c)), a hidden entry under spec v6 §0's helper rule; in the step it is the model function itself (`AdapterMachine+Inbound.swift:141`), and its dropped count goes into the plan (spec v6 K3).
+  
+  It owes `.landFailureClose(plan)` only when the set is non-empty (f6: an empty set starts no close). Its answer is the plan's ticket, or none.
+- **The plan.** `LandFailureClosePlan`, a named `@PlainData` struct: a ticket (`UInt64`, the model's count of failure closes), the closes in order (`[LandFailureClose]`, each a `SessionID` and a `UInt64?` generation) and the dropped-frame count. Plain by its parts: the model already holds `SessionID`-keyed `@PlainData` values (`InboundQueue`, P8 (h)). Rev 1's tuple array (Codex M5) is gone.
+- **The command (`runOwed`, host code, 0a C5).** It adds the dropped count to `inboundDroppedForJoiningSessions` (K3), logs today's `Land failed; closing its sessions with 4016` line, and launches ONE task that closes every session in the plan with `.landFailed` in a task group and awaits them all (today's group, TA:5279–5285 at `ccebdb6ed`). It stores the task in a host table keyed by the plan's ticket. It enters no core and awaits nothing (C5; 0a's trap checks it in every row run). The `Task` literal sits directly in the actor-isolated `runOwed` arm, as 0b's fallback does, so it keeps the adapter's isolation (`Notes/solutions/2026-11-26-a-task-created-outside-the-actor-loses-the-actors-isolation-keep-its-first-step-an-actor-call.md`).
+- **Every reader sees the close at once.** The ends are written in the deciding step, so the outbound filter, `sendFinalFrameAndClose` and the ingress, which read the model after PR 1, see them before any other entry runs (`Notes/solutions/2026-11-26-a-close-decided-in-one-component-must-be-seen-by-the-others-in-its-segment.md`).
+- **The entry is checked.** It goes through the adapter's checked query (`lagQuery`, TA:4696–4699 at `ccebdb6ed`), whose only refusal is a nested entry (`refusesNestedCoreEntry`). This caller is the keeper's link worker, never nested (P8 (a)), so a refusal is unreachable; the code PR asserts on it and adds no fallback that could decide twice.
+- **The completion.** `landDidFail` reads the table after its `query` returned. The hand-off ran before `query` returned (P8 (e): the `defer` that ends the entry runs before the return), so the task is in the table. It awaits the task's value and returns. This is the same completion as today's: the call returns when every close has returned.
+- **The host branch** is unchanged (rev 1 Q3): on a true hook no entry is made and the model is untouched (MC2's row f2 still kills a close started anyway); on false, the entry runs after the hook's await, so a session that connected meanwhile is in the set (f3b, MC4).
+
+### 4.2 Rule 6 and the keeper's wait (Codex M7)
+
+- **The adapter side.** The decision and its writes are one step; the effects the decision needs (the closes) are issued by the host in that entry's hand-off, after the step and before the entry returns. Nothing after the commit point waits inside a turn, and no later step re-decides. `landDidFail`'s await of the close task is host code that owns no state: the five ends are already written, and it writes nothing when it resumes.
+- **The keeper side.** `failureNotice` is a `.prepare` link; its `run` awaits `landDidFail`, and its `apply` passes the progress on unchanged. The drain flow declares no `commits:` link at all, and it is `.uncancellable()` (P8 (a)). So the keeper's destroy handlers wait behind a request, not behind a commit, and FlowLinkCallOutLint's post-commit rule doesn't apply. The rule that permits it is rule 6's "If it does need the result, it's a request, filed before validate" (`Notes/design/handler-principles.md`, the paragraph "A wait after the commit is a window", :125), with §7's "a link's request … asks another machine for its decision … the answering machine changes its own state, in its own commit" (:174).
+- **Not a post-commit wait on either side** (the 2026-12-17 decision on rule 6, #546 issuecomment-7802691241). On the adapter, the commit's decision and writes are done before the wait, and the resumed host code writes nothing any decision reads. On the keeper, no commit has happened: the drain flow has no `commits:` link. **The wait is today's, kept unchanged:** the keeper awaits `landDidFail` before its destroy on main (P8 (a)); step 2 moves where the adapter decides, not who waits. The keeper needs completion, not acceptance, because its destroy must follow the closes (rev 1 f1, f3); a call that returned at the entry's answer would let `OnFinalize` run before the closes end (MC1′, §4.5).
+- **Why not complete through an input.** A second answered entry (`.landFailureClosed(ticket)`) made by the task would change no model state: the closes' outcome is not a fact the adapter decides on (each close's disconnect comes back through the transport on its own, §1.3). An input that decides nothing is the wrong tool; the task's value is the completion.
+
+### 4.3 The command's kind: why not 0b's writer element
+
+0b's writer policy queues o1's 4017 close as a writer element (`OW.enqueueClose`), behind the session's queued frames. The 4016 closes don't go through the writer today (`TransportAdapter+Outbound.swift:35`: "the failure's 4016 closes don't come through here"), and they close at once. As a writer element they would:
+- wait behind queued frames, which changes f9 (the first close to reach the transport sets the code) and `CloseDecisionOrderTests.atOnceCloseDropsFramesAlreadyInTheSessionQueue`;
+- need a writer marker for completion, and the writer is finished only later, at `onLandDestroyed`.
+
+So the kind is a task launch, which C5 allows ("may launch a task"). What 0b provides that M3 uses: the adapter's `Owed` enum and `runOwed` switch (one new case), `refusedOwed` (unreachable here, §4.4) and the command-task await lint (one launcher entry, §4.4).
+
+### 4.4 C8 declaration (0a H5) and the lint entry
+
+| Command | Host state it touches | Non-isolated? | Case-2 observers | Task's awaits, in order |
+|---|---|---|---|---|
+| `.landFailureClose(plan)` | `inboundDroppedForJoiningSessions` (counter), the logger, the close-task table (inserted here; removed by the caller's `take`, keyed by the unique ticket, once: see below) | no (actor-isolated) | none: no writer element, no lock-protected table | `transport.closeSession(_, with: .landFailed, generation:)`, once per close, in one task group |
+
+- **The table's second writer** (Review's should on rev 2). `landDidFail` removes its own entry in actor code (`closeTasks.take(answer.ticket)`, §4.1), outside any command. It isn't a frozen site: the freezes count `worker.interimAct` sites (ActFreezeLint) and awaits in link workers (LinkWorkerAwaitLint), and `landDidFail` is neither. It isn't land or session state either: the entry is a task handle that belongs to the one call that awaits it, written once by the command and taken once by that call; no step, validate or other reader reads it, and the ticket is unique per plan, so there is no race. The code PR names the take in its body's host-state list, and a row checks that the table is empty after the call returns (no handle leaks).
+- **Order class.** Either of 0a H5's classes is fine: the step has no outputs, and the command's host state is disjoint from any. The entry is a query from the keeper's link worker, never a nested send, so `refusedOwed` can't see this kind. No row for it (rev 1's lesson: no row for an unreachable path); the code PR keeps 0b's `refusedOwed` as it is.
+- **The task's awaits** go on 0b's launcher list as one entry: the task group of `closeSession` calls, then nothing, with the reason "today's direct close, M3 §4.3".
+
+### 4.5 Rows and mutants
+
+Rows f1–f11 stay as they are and must stay green; they pin the contract the move keeps. New rows:
+
+| Row | Check | Mutant it kills |
+|---|---|---|
+| g1 | At the first close's hold (the transport's close held, as f8), every session of the set shows all five ends in the model, read through `core.read`, and the adapter made exactly one `.landFailed` entry | MC7: owe one command per session and write each session's ends in a later entry (`core.read` at the hold shows the second session unended) |
+| g2 | The completion: f1's log, with the command's task as the thing awaited | MC1′: `landDidFail` returns after `query` without awaiting the task: f1/f3 go red at the rate rev 1 states for MC1 (ten runs, rate reported). Review's nit on rev 2: the code PR first tries a deterministic killer, with f8's held transport close and a hold placed after `query` returns, waiting for whichever of that hold and `OnFinalize` arrives first and asserting which it was (holds, not timing). If the fixture can't make that row, it keeps the rate and says so |
+| g3 | Hook true: no `.landFailed` entry (the entry counter is 0), the model's ends are unwritten | MC2′: the entry runs before the hook's await (f2 and g3 red) |
+| g4 | Empty set: no command owed (the entry's owed list is `[]`) and f6's outcome | MC8: owe a command for an empty plan (f6's "zero closes" holds, so only g4 kills it) |
+| g5 | The dropped count: f8's counter, now added by the command from the plan | MC6 (rev 1), in its new place |
+
+MC5a–MC5e of rev 1 move with their writes into the step and keep their killers (f10, f7, f8, f11, f8).
+
+### 4.6 What step 2 doesn't change
+
+- **The actions of a failed land's sessions** aren't ended by the failure close today (P8 (b): no `.actionsEnd` in the body); the land's teardown answers a pending action (the move plan's P22). Step 2 adds no end.
+- **The lag state** stays as it is; the failure close doesn't end it today.
+- **The router-delegate path** (§1.3, f4b) and the hook path stay outside the adapter's step.
 
 ## 5. Overlap
 
@@ -171,10 +237,23 @@ So step 2's gate is: **`endedSessions` and `inboundClosedSessions` in the adapte
 
 ## 6. Open questions
 
-- **Q1 (answered by Main): which step moves `endedSessions` and `inboundClosedSessions`?** None is named; they ride with the step that moves the disconnect's ended mark into the model (#546, comment 7690892287). §4 states step 2's gate from it.
+- **Q1 (answered by Main): which step moves `endedSessions` and `inboundClosedSessions`?** None is named; they ride with the step that moves the disconnect's ended mark into the model (#546, comment 7690892287). §4 states step 2's gate from it. **Rev 2:** B3-1c PR 1 now names both: `endedSessions` moves with `connectionGenerations` and `sessionTickets` (spec v6's PR table), and `inboundClosedSessions` joins its move list (spec v6 K4). So the gate is PR 1.
 - **Q2 (closed): a new interim act.** Not proposed (#1427; Review's must).
 - **Q3 (closed): the hook's await stays in actor code.** Creation-only installation is documented in the code PR.
+- **Q4 (answered by Review on rev 2: no C5 sentence): the completion as a host task's value.** C5 governs what a command does to cores and how an outcome reaches its core; this task enters no core and no core reads its outcome, so C5 has nothing to say. The wait belongs to rule 6 (§4.2). The question was: §4.2 has `landDidFail` await the task the command launched, read from a host table keyed by the plan's ticket. 0a C5 says a command's task returns results "only as a post" to its core; this task returns nothing to the core and completes only the call's own wait. Is that inside C5, or does C5 need one sentence for a completion the caller awaits (and no core reads)?
 - **#1563 (filed): a late connection on a failed adapter.** The check goes in the same actor segment as the write that makes the session reachable, at connect, at bind (including a registration in progress) and for the nil-generation case.
+
+## 7. Where step 2 lands in B3-1c (rev 2)
+
+| B3-1c step | What step 2 needs from it | Order |
+|---|---|---|
+| 0a (#1694) | the owed list and the hand-off at every entry's end; C5 | before |
+| 0b | the adapter's `Owed`/`runOwed`, `refusedOwed`, the command-task await lint | before |
+| PR 1 (the model move) | membership, `connectionGenerations`, the join record's projection, `routerAnswerOwed`, `endedSessions` and `inboundClosedSessions` (K4) in the model; the outbound filter reads `endedSessions` from the model | **after PR 1**: its own PR, not folded into PR 1 (PR 1 carries its own release A/B, #621) |
+| PR 2, PR 3, PR 5 | nothing | any order |
+| PR 4 (disconnect) | PR 4's lane mechanism says the adapter core's end "(land failure, the adapter's teardown)" clears every leaving owner. Step 2's `.landFailed` step is that land-failure step | **before PR 4**: PR 4 adds the leaving-owner clear to `.landFailed`'s step, with a row (a leave held at the keeper when the land fails releases its lanes). If PR 4 lands first instead, step 2 adds the clear and the row |
+
+Rule 6 and the spec's helper rule are met by construction (§4.2, "Not a post-commit wait on either side"): no `interimAct`, no lane, no await between the decision and its writes, one hand-off; the keeper's wait is today's request, kept.
 
 ## Probes
 
@@ -194,6 +273,13 @@ So step 2's gate is: **`endedSessions` and `inboundClosedSessions` in the adapte
 
 P1, P2, P4, P5 and P7 are source probes; P3 and P6 are executable. The claims left as **assumptions**, settled by §2's rows in the code PR: f8, f10 and f11 (today's behavior, read from P2), and the kill matrix. Step 2's claims (the commit seam, the compile of the named target) are the deferred plan's probes.
 
+- `Notes/plans/probes/2026-12-14-m3-land-failure/P8-step2-source-facts.sh` (`.out`), rev 2, git grep at main `ccebdb6ed` and 0a's head `c52b6b9bf`, no build. Answers §4: (a) the keeper's caller is a `.prepare` link whose run awaits the port, in a drain flow with no `commits:` link, `.uncancellable()`; (b) today's call and body; (c) `endInboundQueue` is a core query and `closeGeneration(of:)`'s two sources; (d) the `.landFailureClose` hold and its two test users; (e) 0a's `query` ends its entry, and so hands off, before it returns; (f) C5's text on the hook; (g) M2's rows for the pending sequence's consumer; (h) the model's `SessionID`-keyed `@PlainData` values.
+- `Notes/plans/probes/2026-12-14-m3-land-failure/P9-step1-rows-at-main.sh` (`.out`), rev 2: rows f1–f11 (`LandFailureCloseContractTests`) and the two `.landFailureClose` hold users at main `ccebdb6ed`, built and run ×3 (macOS debug), the baseline step 2 must keep.
+
+Probes: none — rev 2.1 folds Review's GO on rev 2 (two shoulds, a nit, the answer to Q4): citations and text only; rule 6 and §7 are cited from `Notes/design/handler-principles.md` (:125, :174) at main.
+
+Probes: P8, P9 — rev 2 (step 2 as one answered entry and one owed command, under B3-1c spec v6.13 and 0a). P8 is a source probe (git grep at `ccebdb6ed` and `c52b6b9bf`, quoted in §4); P9 runs step 1's rows at `ccebdb6ed` on the development Mac. Assumptions left for the code PR: g1–g5 and MC7, MC8, MC1′, MC2′ (unbuilt); the plan struct's `@PlainData` compile (by its parts, P8 (h)).
+
 ## Pull requests
 
 - **Step 1, one PR: "Pin the land-failure close's contract with rows (#1312 M3, step 1)."** Tests only, no source change:
@@ -202,4 +288,9 @@ P1, P2, P4, P5 and P7 are source probes; P3 and P6 are executable. The claims le
   - no `Sources/` line, so `ActFreezeLintTests` and the keeper-entry lint are untouched.
 
   It comes after neither M1 nor M2, and #1556 doesn't affect it.
-- **Step 2, one PR, after Q1's step:** the flow (§4), with its own plan revision first. It doesn't close #1312: M2 and M4 remain.
+- **Step 2, one PR, after B3-1c PR 1 and before PR 4 (§7): "Decide a failed land's closes in one adapter step (#1312 M3, step 2)."**
+  - the `.landFailed` answered query and its step's model writes; the `.landFailureClose` command, its task and the close-task table; `closeSessionsForLandFailure` and the actor code's `endInboundQueue` call in it deleted;
+  - rows g1–g5 and f1–f11 unchanged; mutants MC7, MC8, MC1′, MC2′ and rev 1's MC5a–MC5e, MC6 in their new places, run in the cloud;
+  - 0b's launcher list gains the command's entry; the C8 declaration (§4.4) is in the PR body.
+  
+  With M1, M2 (#1632) and M4 (#1567) merged, it is #1312's last open row (A30).

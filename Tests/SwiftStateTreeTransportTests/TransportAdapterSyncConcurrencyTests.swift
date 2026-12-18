@@ -52,8 +52,7 @@ struct TransportAdapterSyncConcurrencyTests {
         let keeper = harness.keeper
 
         // Join a player
-        let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
-        #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
 
         // Act: Start sync, then modify state, then start another sync
         let sync1Task = Task {

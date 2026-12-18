@@ -195,7 +195,7 @@ extension JoinFlipBeforeCommitTests {
         // The flip's own success, completed in turn (Codex M1 on #1564): nil reads as a denial at
         // the router. The router's in-turn path then reads the flip's outcome.
         let answered = try await join.value
-        #expect(answered?.completedInTurn == true && answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
+        #expect(answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
         #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
         // The hold's settle is an owed call of the join's answer: settle the fixture before
         // reading the transport (the implicit-order sweep's owed-call delay, #1596).

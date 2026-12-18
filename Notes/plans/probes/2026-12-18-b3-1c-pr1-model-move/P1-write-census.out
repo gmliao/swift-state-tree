@@ -1,0 +1,364 @@
+# commit 7f465b1620c3034822b0036660c72f7cb268ed9f · git version 2.42.0
+# B3-1c PR 1: write and iteration census of the adapter state that moves into the turn core
+
+Commit: `7f465b162` (main). Read-only: `git archive` / `git grep` / `grep` over that commit's `Sources/`. No build, no LSP.
+**All caller chains are grep-based** (name match plus a brace-depth parser for the enclosing function), so overloads or same-named functions in other types may hide or add callers. Anything not settled is marked UNKNOWN.
+
+Path shorthands (all under `Sources/SwiftStateTreeTransport/`):
+`TA` = TransportAdapter.swift, `OUT` = TransportAdapter+Outbound.swift, `F` = TransportAdapter+Flows.swift,
+`TAT` = TransportAdapter+TurnActor.swift, `LKT` = TransportAdapter+LandKeeperTransport.swift, `MC` = MembershipCoordinator.swift.
+
+## 0. Context roots
+
+### ACT: the six `AdapterAccess` acts (F), each reached only from one `worker.interimAct { }` closure
+
+| act | AdapterAccess method | interimAct site | adapter function |
+|---|---|---|---|
+| ACT-ST (lagSync ticket) | F:36 `syncTurnTicket` | F:191 | TA `keeperSyncTurnTicket` |
+| ACT-SN (lagSync sync) | F:41 `syncTurnNow` | F:194 | TA `keeperSyncTurnNow` (calls the keeper's `syncTurnNow`, TA:4743, which runs a keeper turn that calls back into INSTEP `runSyncPhaseInTurn`; so INSTEP code can run nested under ACT-SN, grep-inferred) |
+| ACT-D (disconnect `detach`) | F:47 `disconnectDetach` | F:257-258 | TA:1605 `disconnectDetach` |
+| ACT-C (disconnect clear) | F:52 `disconnectClear` | F:264 | TA:1698 `disconnectClear` |
+| ACT-FT (flipTimeout `run`) | F:57 `flipTimeoutAct` | F:226 | TA:2091 `flipTimeoutAct` |
+| ACT-JS (joinStart `run`) | F:63 `joinStartAct` | F:313 | TA:3099 `joinStartAct` |
+
+(Test-only extra callers: `keeperSyncTurnTicket` TA:5095 and `keeperSyncTurnNow` TA:5119, both in DEBUG probes.)
+
+### INSTEP: keeper's step, on the shared executor via `assumeIsolated` (LKT)
+
+| entry | LKT line | adapter function | keeper caller (SwiftStateTree, grep) |
+|---|---|---|---|
+| `admitJoiningSessionInStep` | LKT:22 | TA:2629 `admitJoiningSessionIsolated` | KeeperJoinFlow.swift:671 |
+| `retireSessionInStep` | LKT:36 | TA:2592 `retireSessionIsolated` | KeeperMachine.swift:2269 |
+| `refusesStaleJoin` | LKT:48 | TA:2614 `refusesStaleJoinIsolated` | (not found by `.refusesStaleJoin(` grep; UNKNOWN caller spelling) |
+| `noteJoinInputsConsumed` | LKT:58 | TA:2268 `noteJoinInputsConsumedIsolated` | KeeperTurnSide.swift:374, LandKeeper.swift:6888 |
+| `hasJoinsAwaitingSync` (var) | LKT:68 | TA:2288 `hasJoinsAwaitingSyncIsolated` | UNKNOWN (property) |
+| `runSyncPhaseInTurn` | LKT:103 | `runSyncPhaseInTurnIsolated` → TA:4373 `runSyncPhaseInTurnResult` → `runFullSyncPhase` → `runSyncPhase` → `commitSyncPhase` → TA:5871 `commitSyncPhaseAfterCheck` | LandKeeper.swift:6065, KeeperModel+Drivers.swift:157 |
+| `runSettlePhaseInTurn` | LKT:119 | `runSettlePhaseInTurnIsolated` → `runSettlePhase` → `runFullSyncPhase` → … → `commitSyncPhaseAfterCheck` | LandKeeper.swift:7794 |
+
+### FLUSH: `flush(_:)` TAT:39, outputs that reach the census
+
+| output | TAT line | function |
+|---|---|---|
+| `.actionAnswer` | TAT:42 | TA:6995 `flushActionAnswer` → `sendActionResponse`/`handleActionError` → `enqueueOutbound` |
+| `.lagViewNeeded` | TAT:44 | TA:5035 `runSyncLagTimerPass` → `syncLagTimerPass` → `applySyncLagTick` → `closeLaggingSession` → `endAndCloseSession` |
+| `.flipTimeoutDue` | TAT:45 | `startFlipTimeout` → `Task { runFlipTimeout }` (a new Task: HOST, then ACT-FT through the flow) |
+| `.decideJoinAnswer` | TAT:52 | TA:3320 `decideJoinAnswer` → decideFailedJoin / decideUninsertedJoin / decideInsertedJoin / bindJoin / joinEndUndoClosed / abandonJoining / releasePlayerSlotIfUnused / runJoinAnswerOwed (spawns a Task) |
+| `.clearPlayerAfterJoinLeave` | TAT:53 | TA:3636 → `clearPlayerStateIfLastSession` → `releasePlayerSlotIfUnused` |
+| `.reconcileEntries` | TAT:54 | TA:2399 `reconcileEntries` → `retireSessions` |
+| `.retireSessionsOfEntry` | TAT:55 | TA:2423 `retireSessions` |
+
+Caveat: `coreSend` from inside INSTEP (e.g. `startJoinWaiter`'s `armFlipTimeout`, TA:2056) or ACT may step the adapter core and run `flush` nested; `keeperStepDepth` (TA:2427-2433) exists so `retireSessions` defers itself when that happens. Whether other flush outputs run nested inside INSTEP is UNKNOWN from grep.
+
+### PERFORM: `perform(_:)` TAT:11
+
+Only `.inboundDispatch` → TAT:69 `inboundDispatchWork` → TA:3927 `dispatchDrainedInbound` → TA:3937 `dispatchInbound` → `enqueueOutbound` / `routingTable.route` (TA:3990) → `handlePlayerMessage` → `enqueueOutbound` reaches a census write (only via `writeElement`'s ceiling path). `.freezeJoinSyncWork` reads `hasJoinsAwaitingSyncIsolated` (TA:7481) — a read, no write.
+
+### HOST roots seen
+
+`_onMessageImpl` TA:3843 (transport / router via `onMessage`, `onRoutedMessage`), `_onConnectImpl` TA:1510, `admitJoin` TA:2958/2984 (LandRouter.swift:1190, `performJoin`), `answerJoinBudget` (LandRouter.swift:1476), `sendFinalFrameAndClose` (LandRouter.swift:1540, 1585, 1700), `takeRouterAnswer` (LandRouter.swift:1226, 1679, 1704), `enqueueOutbound` (LandRouter.swift:1969, 1973), `sendEvent` TA:4250 (keeper's `sendEventToTransport` LKT:9), `landDidFail` LKT:144 → `closeSessionsForLandFailure` (keeper KeeperDrainFlow.swift:87), `onLandDestroyed` LKT:152 → `endSessionTicketsForTeardown` (KeeperDrainFlow.swift:125, LandKeeper+ReplayLegacy.swift:1028; also NIOLandServer.swift:425 directly), Tasks spawned on the actor (`runDeferredRetires` TA:2433, `runJoinAnswerOwed`'s Task TA:3601), `*ForTesting` methods.
+
+## 1. Function → context map (used by the tables below)
+
+| function (decl) | contexts | chain (grep) |
+|---|---|---|
+| `disconnectDetach` TA:1605 | ACT-D | F:258 |
+| `disconnectClear` TA:1698 | ACT-C | F:264 |
+| `joinStartAct` TA:3099, `makeJoinStart` TA:3116 | ACT-JS | F:313; makeJoinStart only from TA:3105 |
+| `flipTimeoutAct` TA:2091, `timeOutJoin` TA:2187 | ACT-FT | F:226; timeOutJoin only from TA:2093 |
+| `endSessionOwnState` TA:1565 | ACT-D; FLUSH | TA:1643 (disconnectDetach); TA:3795 (joinEndUndoClosed ← decideInsertedJoin TA:3517 ← decideJoinAnswer) |
+| `admitJoiningSessionIsolated` TA:2629, `admitJoining` TA:1952, `startJoinWaiter` TA:2039, `bindAdmissionInStep` TA:2665, `applySessionPerPlayerPolicy` TA:1888, `supersedeSessions` TA:2323 | INSTEP (admit) | LKT:28 → TA:2644/2656 → TA:1960/1993 → TA:1891 |
+| `retireSessionIsolated` TA:2592 | INSTEP (retire) | LKT:42 |
+| `refusesStaleJoinIsolated` TA:2614 | INSTEP | LKT:53 |
+| `noteJoinInputsConsumedIsolated` TA:2268 | INSTEP | LKT:63 |
+| `hasJoinsAwaitingSyncIsolated` TA:2288 | INSTEP; PERFORM (freezeJoinSyncWork TA:7481); HOST-test (TA:269, 2284) | |
+| `commitSyncPhaseAfterCheck` TA:5871, `applySyncLag` TA:5168, `readyInTurnJoins` TA:2254, `heldEventFrames` TA:5744, `targetedEventsForJoiningSessions` TA:5631 | INSTEP (sync/settle phase; possibly nested under ACT-SN) | TA:5861 ← runSyncPhase ← runFullSyncPhase ← runSyncPhaseInTurnResult TA:4431 / runSettlePhase TA:7560; readyInTurnJoins TA:4422; heldEventFrames ← planSyncPhase TA:6039 ← runFullSyncPhase TA:5403 |
+| `endSupersededSession` TA:2334 | INSTEP (admit via supersedeSessions TA:2326; retire TA:2595); HOST-test (`supersedeForTesting` TA:325) | |
+| `retireSessions` TA:2423 | FLUSH (TAT:55; reconcileEntries TA:2405 ← TAT:54); HOST (Task → `runDeferredRetires` TA:2377, when called with `keeperStepDepth > 0`) | |
+| `endServerClosedSession` TA:2466 | INSTEP (via endSupersededSession); FLUSH, HOST (via retireSessions); HOST-test | TA:2335, TA:2445 |
+| `decideJoinAnswer` TA:3320 and its helpers `decideFailedJoin` TA:3391, `decideUninsertedJoin` TA:3414, `decideInsertedJoin` TA:3436, `bindJoin` TA:3526, `joinEndUndoClosed` TA:3791, `abandonJoining` TA:2710, `joinAnswerFlags` TA:3566 | FLUSH | TAT:52 (the machine emits it at AdapterMachine.swift:615) |
+| `clearPlayerStateIfLastSession` TA:1589 → `releasePlayerSlotIfUnused` TA:2573 | ACT-C (TA:1726); FLUSH (retireSessions TA:2457, clearPlayerAfterJoinLeave TA:3637, decideJoinAnswer TA:3373, abandonJoining TA:2728); HOST (runDeferredRetires → retireSessions) | |
+| `leaveForJoinAnswer` TA:3645 (write inside `afterDelivery { }`, TA:3664-3669) | HOST (a `Task` spawned by `runJoinAnswerOwed` TA:3601, itself called from FLUSH decideJoinAnswer; runs after `await keeper.leaveEntry` and `receiveAndQuery(.takeMailbox)`; `afterDelivery` (SwiftStateTurns/TurnActor.swift:195) runs the body now or after the current delivery) | TA:3604/3616/3618 |
+| `staleJoinAttempt` TA:3829 | INSTEP (refusesStaleJoinIsolated TA:2618); ACT-JS (makeJoinStart TA:3156) | |
+| `failInTurnJoin` TA:2205 | ACT-D (via endSessionOwnState TA:1573); ACT-FT (timeOutJoin TA:2189); FLUSH (endSessionOwnState via joinEndUndoClosed; endServerClosedSession via retireSessions); INSTEP (endServerClosedSession via admit/retire; commitSyncPhaseAfterCheck TA:6002; failHeldEventOverflows TA:5716 ← enqueueEventSynchronously ← runSyncPhaseInTurnResult TA:4382); HOST (endSessionTicketsForTeardown TA:1916; deferInbound TA:3879 ← _onMessageImpl; failHeldEventOverflows ← sendEvent TA:4251; runDeferredRetires Task; supersedeForTesting) | |
+| `discardHeldEvents` TA:5724, `discardDeferredInbound` TA:5704 | all contexts of `failInTurnJoin` (TA:2206-2207); FLUSH (abandonJoining TA:2711-2712, joinEndUndoClosed TA:3793-3794) | |
+| `holdEvents` TA:5674 | INSTEP (commitSyncPhaseAfterCheck TA:5898; holdOrDropEvent ← OUT:189/199 `sessionIDs(for:holding:)` ← sendEventImmediately TA:4517/4558 ← enqueueEventSynchronously ← runSyncPhaseInTurnResult TA:4382); HOST (same holdOrDropEvent chain ← sendEvent TA:4251) | |
+| `deferInbound` TA:3871, `queueBehindDrain` TA:3893 | HOST (_onMessageImpl TA:3857/3863) | |
+| `answerJoinBudget` TA:2130 | HOST (LandRouter.swift:1476; `endJoinBeforeAdmission` TA:2109, whose only callers are in Tests) | |
+| `sendFinalFrameAndClose` OUT:132 | HOST (LandRouter.swift:1540/1585/1700; queueBehindDrain TA:3912; answerJoinBudget TA:2179) | |
+| `writeElement` OUT:67 (census writes only on `.droppedOverCeiling`, OUT:75) | every `enqueueFrames` caller: INSTEP (commitSyncPhaseAfterCheck TA:5985; sendEventImmediately via runSyncPhaseInTurnResult); FLUSH (flushActionAnswer → sendActionResponse TA:7110 / handleActionError TA:7206); PERFORM (dispatchDrainedInbound → dispatchInbound TA:4014 / route → handlePlayerMessage TA:4221); HOST (_onMessageImpl → dispatchInbound; sendEvent; LandRouter.deliver LandRouter.swift:1969/1973) | OUT:58 ← OUT:19/25 `enqueueOutbound` |
+| `markJoinAttemptClosed` TA:2535 | all contexts of writeElement (OUT:106); HOST (sendFinalFrameAndClose OUT:149; closeSessionsForLandFailure TA:5268); FLUSH, INSTEP, HOST-test (endAndCloseSession TA:5306) | |
+| `takeRouterAnswer` TA:2024 | HOST (LandRouter.swift:1226/1679/1704; sendFinalFrameAndClose OUT:145); INSTEP + FLUSH + HOST (endServerClosedSession TA:2478); FLUSH (abandonJoining TA:2718); INSTEP (commitSyncPhaseAfterCheck TA:5915) | |
+| `closeSessionsForLandFailure` TA:5257 | HOST (landDidFail LKT:146, after `await holds.at`) | |
+| `endAndCloseSession` TA:5296 | FLUSH (lagViewNeeded → applySyncLagTick TA:5069 → closeLaggingSession TA:5240); INSTEP (applySyncLag TA:5212 ← commitSyncPhaseAfterCheck TA:5973); HOST-test (TA:5292) | |
+| `endSessionTicketsForTeardown` TA:1900 | HOST (onLandDestroyed LKT:153; NIOLandServer.swift:425) | |
+| `admitJoin` TA:2984 | HOST (LandRouter.swift:1190; public TA:2958 ← performJoin TA:2917 ← TransportAdapterBenchmarkHandle.swift:99) | |
+| `expectAdmissionForTesting` TA:4972, `setEndedSessionCapacityForTesting` TA:240, `insertEndedSessionForTesting` TA:330 | HOST-test | |
+
+## 2. Per field
+
+### 2.1 `joinAttempts: [SessionID: JoinAttemptRecord]` (TA:829)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1631 | write (`left = true`) | disconnectDetach | ACT-D |
+| TA:2539 | write (`closed = true`) | markJoinAttemptClosed | see markJoinAttemptClosed (HOST, INSTEP, FLUSH, PERFORM, HOST-test) |
+| OUT:106 | write via markJoinAttemptClosed | writeElement | INSTEP, FLUSH, PERFORM, HOST (ceiling drop only) |
+| OUT:149 | write via markJoinAttemptClosed | sendFinalFrameAndClose | HOST |
+| TA:5268 | write via markJoinAttemptClosed | closeSessionsForLandFailure | HOST |
+| TA:5306 | write via markJoinAttemptClosed | endAndCloseSession | FLUSH, INSTEP, HOST-test |
+| TA:2643 | write (`state = .admitted`) | admitJoiningSessionIsolated | INSTEP (admit) |
+| TA:2669, 2675, 2676 | write (`replacedConnectionGeneration`, `boundInStep`, `clearedEndedMark`) | bindAdmissionInStep | INSTEP (admit) |
+| TA:3240 | write (insert record) | makeJoinStart | ACT-JS |
+| TA:3372 | write (`removeValue`) | decideJoinAnswer | FLUSH |
+| TA:3507 | not a dict write: calls `markAnsweredByClose()` on the record's `JoinAttemptEnd` (a class, JoinTimeout.swift:278, under its lock) | decideInsertedJoin | FLUSH |
+| TA:5925 | write (`flippedSlot`) | commitSyncPhaseAfterCheck | INSTEP |
+| TA:4976 | write (insert) | expectAdmissionForTesting | HOST-test |
+| TA:2575 | **iterate** `contains(where:)` | releasePlayerSlotIfUnused | ACT-C, FLUSH, HOST (runDeferredRetires) |
+| TA:3835 | **iterate** `contains { }` | staleJoinAttempt | INSTEP, ACT-JS |
+
+Reads only (no write): TA:1617, 1627, 1628 (disconnectDetach), TA:2144, 2165 (answerJoinBudget), TA:2550 (closeGeneration), TA:2615 (refusesStaleJoinIsolated), TA:2632, TA:3164, TA:3336, TA:3567, OUT:140, TA:4994 (test).
+Side effects riding on writes: TA:1632 and TA:2540 call `record.handle?.cancel()` (cancels the keeper join `Task`) when `state == .started`.
+
+Iteration feeds: both are boolean `contains` (annotated `// unordered: count-contains` at TA:2575): result decides whether to release the player slot (TA:2576) / whether the join attempt is stale. Order-insensitive.
+
+### 2.2 `memberJoinAttempts: [SessionID: UInt64]` (TA:246)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1570 | write (remove) | endSessionOwnState | ACT-D, FLUSH |
+| TA:2516 | write (remove) | endServerClosedSession | INSTEP, FLUSH, HOST (runDeferredRetires), HOST-test |
+| TA:3199 | write (set) | makeJoinStart | ACT-JS |
+| TA:3393, 3403 | write (remove) | decideFailedJoin | FLUSH |
+| TA:3418, 3422 | write (remove) | decideUninsertedJoin | FLUSH |
+| TA:3452, 3456, 3469, 3484 | write (remove) | decideInsertedJoin | FLUSH |
+| TA:3537 | write (remove) | bindJoin | FLUSH |
+
+Reads: TA:3832 (staleJoinAttempt: lookup per member of `membershipCoordinator.sessionIDs(for:)`, which is sorted, MC:272), TA:4927, TA:4994 (tests). **Not iterated.**
+
+### 2.3 `joiningSessions: [SessionID: JoiningSession]` (TA:803)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1574 | write (remove) | endSessionOwnState | ACT-D, FLUSH |
+| TA:1994 | write (insert) | admitJoining | INSTEP (admit) |
+| TA:2209 / TA:2211 | write (remove / `inTurn.failed = true`) | failInTurnJoin | ACT-D, ACT-FT, FLUSH, INSTEP, HOST (see §1) |
+| TA:2273 | write (`inTurn.consumed`) | noteJoinInputsConsumedIsolated | INSTEP |
+| TA:2677 | write (`inTurn.transportRegistered`) | bindAdmissionInStep | INSTEP (admit) |
+| TA:2713 | write (remove) | abandonJoining | FLUSH |
+| TA:3547 | write (`inTurn.transportRegistered`) | bindJoin | FLUSH |
+| TA:3667 | write (`inTurn.ownLeaveReturned`) | leaveForJoinAnswer (`afterDelivery` closure) | HOST (Task from runJoinAnswerOwed, after awaits) |
+| TA:3884 | write (deferredInbound append) | deferInbound | HOST (_onMessageImpl) |
+| TA:5680, 5685 | write (heldEvents) | holdEvents | INSTEP, HOST (sendEvent) |
+| TA:5707, 5708 | write (clear deferredInbound) | discardDeferredInbound | contexts of failInTurnJoin + FLUSH |
+| TA:5736, 5737 | write (clear heldEvents) | discardHeldEvents | contexts of failInTurnJoin + FLUSH |
+| TA:5916 | write (`inTurn.failed`) | commitSyncPhaseAfterCheck | INSTEP |
+| TA:5922 | write (remove at flip) | commitSyncPhaseAfterCheck | INSTEP |
+| TA:2255-2263 | **iterate** `.filter{}.map{}.sorted{order}.prefix` | readyInTurnJoins | INSTEP |
+| TA:2270 | **iterate** `.first(where:)` | noteJoinInputsConsumedIsolated | INSTEP |
+| TA:2293 | **iterate** `.values.contains{}` | hasJoinsAwaitingSyncIsolated | INSTEP, PERFORM (freezeJoinSyncWork), HOST-test |
+| TA:5633 | **iterate** `.reduce(0)` | targetedEventsForJoiningSessions | INSTEP |
+| TA:5747 | **iterate** `for (sessionID, joining) in` | heldEventFrames | INSTEP (planning) |
+
+Reads only: TA:344, 1929 (`isJoining`, used by OUT:187-196 expansion), 2166, 2188, 2279, 2441 (retireSessions filter lookup), 3402, 3417, 3451, 3482, 3531, 3545, 3579, 3666, 3856, 4964, 4968, 5178, 5659, 5665, 5675, 5705, 5725, 5768, 5911, 5915.
+
+Iteration feeds:
+- TA:2254 readyInTurnJoins: feeds the sync phase's joiners (TA:4422) → JoinResponse/firstSync frames and flips, an **order-sensitive output**; explicitly sorted by `inTurn.order` (an admission counter, TA:1984) before `prefix(limit)`, annotated `unordered: sorted-after`. Deterministic.
+- TA:2270 first(where:) by `joinSequence`: feeds a flag write (`consumed = true`). Order-insensitive only if `joinSequence` is unique among joining sessions — uniqueness not proven here (UNKNOWN; annotated `count-contains`).
+- TA:2293 contains: boolean (whether a join sync turn is wanted).
+- TA:5633 reduce: count only (dropped-event counter, TA:5901).
+- TA:5747 for-in: builds `[SessionID: [EncodedFrame]]` (dict, annotated `into-set-or-dict`); its consumer sorts by session ID (TA:5898). Note: the loop body can `throw` (`appendEventFrames`, TA:5755), so **which session's encode error aborts the plan first is iteration-order dependent** (whether that is observable is UNKNOWN). `pendingTargetedEventBodies` side effects: UNKNOWN (not read).
+
+### 2.4 `pendingJoinStarts: [UInt64: PendingJoinStart]` (TA:3090) and `nextJoinStartKey: UInt64` (TA:3093)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:3024 | write `nextJoinStartKey += 1` | admitJoin | HOST (after `await holds.at(.admitJoinEntry)`) |
+| TA:3026 | write (insert) | admitJoin | HOST |
+| TA:3031 | write (remove, `defer`; runs after `await sendAndWait`) | admitJoin | HOST |
+| TA:3110 | write (`refusedByCheck`) | joinStartAct | ACT-JS |
+| TA:3178 | write (`refusal = .alreadyJoined`) | makeJoinStart | ACT-JS |
+| TA:3186 | write (`refusal = .queueFull`) | makeJoinStart | ACT-JS |
+| TA:3277 | write (`completion = Task`) | makeJoinStart | ACT-JS |
+| TA:5001 | **iterate** `.count` only | pendingChainRendezvousCountForTesting | HOST-test |
+
+Reads: TA:3056 (admitJoin, after the await), TA:3100 (joinStartAct). The key is minted on HOST and carried in `MembershipItem.key` (TA:3033).
+
+### 2.5 `routerAnswerOwed: [SessionID: JoinAttemptEnd]` (TA:2020)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| OUT:104 | write (remove) | writeElement | INSTEP, FLUSH, PERFORM, HOST (ceiling drop only) |
+| TA:1572 | write (remove) | endSessionOwnState | ACT-D, FLUSH |
+| TA:2026 | write (remove, after identity check `===`) | takeRouterAnswer | see §1: HOST (LandRouter x3, sendFinalFrameAndClose), INSTEP (commitSyncPhaseAfterCheck; endServerClosedSession via admit/retire), FLUSH (abandonJoining; endServerClosedSession via retireSessions), HOST (runDeferredRetires) |
+| TA:2043 | write (set) | startJoinWaiter | INSTEP (admit) |
+| TA:5267 | write (remove) | closeSessionsForLandFailure | HOST |
+| TA:5305 | write (remove) | endAndCloseSession | FLUSH, INSTEP, HOST-test |
+
+Reads: TA:2025, TA:2477. **Not iterated.** Value type is a class (`JoinAttemptEnd`), compared by identity (`===`, TA:2025).
+
+### 2.6 `endedSessions: EndedSessionSet` (TA:230)
+
+`EndedSessionSet` is declared at OUT:364-412 (struct, no `@PlainData`). Stored: `members: [SessionID: UInt64]` (OUT:366), `order: [(sessionID: SessionID, seq: UInt64)]` (OUT:367, a tuple array), `head: Int` (OUT:368), `nextSeq: UInt64` (OUT:369), `capacity: Int` (let, OUT:370). API: `isEmpty`, `contains`, `insert` (mutating), `remove` (mutating), `orderCount`. Internal iteration: `insert` walks `order` FIFO from `head` to evict past `capacity` (OUT:383-389) and compacts with `order[head...].filter` (OUT:397-399) — both over the insertion-ordered array, deterministic; `members` (the dict) is never iterated. All fields value types of plain fields (SessionID is `@PlainData`), but the type has no `PlainData` conformance, and a tuple array can't conform as written (PlainData.swift's `PlainPair` exists for that).
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| OUT:107 | write (insert) | writeElement | INSTEP, FLUSH, PERFORM, HOST (ceiling drop) |
+| OUT:161 | write (insert) | sendFinalFrameAndClose | HOST |
+| TA:241 | write (replace) | setEndedSessionCapacityForTesting | HOST-test |
+| TA:331 | write (insert) | insertEndedSessionForTesting | HOST-test |
+| TA:1569 | write (insert) | endSessionOwnState | ACT-D, FLUSH |
+| TA:2181 | write (insert) | answerJoinBudget | HOST |
+| TA:2515 | write (insert) | endServerClosedSession | INSTEP, FLUSH, HOST |
+| TA:2668 | write (remove) | bindAdmissionInStep | INSTEP (admit) |
+| TA:2703 | write (insert, undo) | undoBindInStep | FLUSH (decideFailedJoin TA:3397, decideInsertedJoin TA:3470/3485, bindJoin TA:3538) |
+| TA:5269 | write (insert) | closeSessionsForLandFailure | HOST |
+| TA:5309 | write (insert) | endAndCloseSession | FLUSH, INSTEP, HOST-test |
+
+Reads (contains/isEmpty only): OUT:56 (enqueueFrames filter over *frames*), OUT:150, TA:2667, 3141, 3830, 4815, 4865, 4988, 5055 (filter over the lag machine's tracked keys), 5178, 6992. **Not iterated by the adapter.**
+
+### 2.7 `connectionGenerations: [SessionID: UInt64]` (TA:227)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1568 | write (remove) | endSessionOwnState | ACT-D, FLUSH |
+| TA:2493 | write (remove) | endServerClosedSession | INSTEP, FLUSH, HOST |
+| TA:2671, 2673 | write (set) | bindAdmissionInStep | INSTEP (admit) |
+| TA:2701 | write (restore) | undoBindInStep | FLUSH |
+
+Reads: OUT:133, 139, 169 (`sessionFrame`, every outbound frame), TA:1609, 1616, 2550, 2669, 2700, 3151. **Not iterated.**
+
+### 2.8 `sessionTickets: GenerationTable<SessionLifeKey>` (TA:615)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1580 | write `end(key)` | endSessionOwnState | ACT-D, FLUSH |
+| TA:1905 | write `endAll()` | endSessionTicketsForTeardown | HOST |
+| TA:1972 | write `issue` | admitJoining | INSTEP (admit) |
+| TA:2488 | write `end(key)` | endServerClosedSession | INSTEP, FLUSH, HOST |
+| TA:2726 | write `end(ticket)` | abandonJoining | FLUSH |
+
+Reads: `isCurrent` TA:2259, 2294, 5010; `ticket(for:)` TA:398, 3533, 3578, 5005; `resolve` TA:3535, 3580. The adapter never calls `reserve`/`renew`/`withdraw`/`issue(_:reserved:)` (grep). **Not iterated by the adapter**; internally `endAll` is `removeAll` ×4 and `endReservation` does `outstanding.min()` / `marks.filter` (Generations.swift, reached only via reservations, unused here).
+
+### 2.9 `inboundClosedSessions: Set<SessionID>` (TA:645)
+
+| site | write / iterate | enclosing function | context |
+|---|---|---|---|
+| TA:1579 | write (remove) | endSessionOwnState | ACT-D, FLUSH |
+| TA:3899 | write (insert) | queueBehindDrain | HOST (_onMessageImpl) |
+| TA:5270 | write (insert) | closeSessionsForLandFailure | HOST |
+| TA:5310 | write (insert) | endAndCloseSession | FLUSH, INSTEP, HOST-test |
+
+Reads: TA:3852 (_onMessageImpl), TA:6992 (actionOutboundEnded). **Not iterated.**
+
+### 2.10 `MembershipCoordinator` (MC, `final class`, `nonisolated(unsafe)` dictionaries MC:39-57)
+
+Mutating methods: `connectClient` MC:69, `registerClient` MC:77, `registerPlayer` MC:89 (calls private `bindMembership` MC:146 → `nextMembershipVersion` MC:139), `unregisterSession` MC:110, `removeJoinedPlayer` MC:121 (calls `invalidateMembership`), `releasePlayerSlot` MC:130, `invalidateMembership` MC:152, `allocatePlayerSlot` MC:207. (`nextMembershipVersion`, `bindMembership` are private.)
+
+| call site | mutator | enclosing function | context |
+|---|---|---|---|
+| TA:1526 | connectClient | _onConnectImpl | HOST |
+| TA:1651 | invalidateMembership | disconnectDetach (inside the `unbind` closure run by endSessionOwnState) | ACT-D |
+| TA:1653 | unregisterSession | disconnectDetach (same closure) | ACT-D |
+| TA:1961 | registerPlayer | admitJoining | INSTEP (admit) |
+| TA:1491 | allocatePlayerSlot | public `allocatePlayerSlot` wrapper (TA:1490) ← admitJoining TA:1968 | INSTEP (admit); the wrapper is `public`, other callers outside Sources UNKNOWN |
+| TA:2486 | invalidateMembership | endServerClosedSession | INSTEP, FLUSH, HOST |
+| TA:2487 | unregisterSession | endServerClosedSession | INSTEP, FLUSH, HOST |
+| TA:2576 | releasePlayerSlot | releasePlayerSlotIfUnused | ACT-C, FLUSH, HOST |
+| TA:2666 | registerClient | bindAdmissionInStep | INSTEP (admit) |
+| TA:2727 | removeJoinedPlayer | abandonJoining | FLUSH |
+| TA:3796 | invalidateMembership | joinEndUndoClosed (unbind closure) | FLUSH |
+| TA:3797 | unregisterSession | joinEndUndoClosed (unbind closure) | FLUSH |
+
+(Flows.swift:316 and TA:3610/3629 `webSocketTransport.unregisterSession` are the transport's, not MC's.) EventSendingPipeline.swift only reads MC (`currentMembershipStamp`, `sessionID(for:)`, `isPlayerCurrent`), no mutator.
+
+MC iteration (readers, for completeness): `sessionID(for: clientID)` MC:265 filter+sorted (EventSendingPipeline.swift:66, 120); `sessionIDs(for: playerID)` MC:272 filter+sorted (many); `allJoinedEntries` MC:289 map+sort (sync recipients TA:5767, reconcileEntries TA:2401, joinedSessionIDs TA:1924); `connectedSessions`/`joinedSessions` MC:299/303 build Sets (count-only TA:4416; closeSessionsForLandFailure TA:5259-5262 unions then sorts by session ID before closing). `allocatePlayerSlot` probes `slotToPlayer` by key (no dict iteration).
+
+## 3. Iteration summary
+
+| field | iterated? | where | feeds |
+|---|---|---|---|
+| joinAttempts | yes | TA:2575, TA:3835 (`contains`) | boolean (slot release; stale refusal) |
+| memberJoinAttempts | no | — | — |
+| joiningSessions | yes | TA:2255 filter/sort, 2270 first(where:), 2293 contains, 5633 reduce, 5747 for-in | 2255: flips/JoinResponse/firstSync frames (sorted by `order`); 2270: a flag write (needs unique joinSequence, UNKNOWN); 2293: boolean; 5633: count; 5747: dict of held frames, later sorted (throw order is iteration-dependent) |
+| pendingJoinStarts | count only | TA:5001 (test) | count |
+| routerAnswerOwed | no | — | — |
+| endedSessions | no (contains/isEmpty); type internally walks its FIFO array | OUT:383-399 | eviction order (deterministic insertion order) |
+| connectionGenerations | no | — | — |
+| sessionTickets | no | — | — |
+| inboundClosedSessions | no | — | — |
+
+## 4. Stored properties: plain data or not
+
+PlainData status checked in `Sources/SwiftStateTurns/PlainData.swift` (std types listed at lines 79-107: Bool, ints, Double, Float, String, Character, Duration, Data, Never, Optional/Array/ContiguousArray/Set/Dictionary/Result when elements are; plus InputID, RequestID, Generation, TurnInstant, Abandonment, TurnError) and by annotations: `SessionID` `@PlainData` (SwiftStateTree/Land/Types.swift:46), `ClientID` `@PlainData` (Types.swift:10), `PlayerID` `@TurnKey` (⇒ PlainData, SwiftStateTree/Sync/PlayerID.swift:12), `Epoch` `@TurnKey` (Generations.swift:22), `Ticket` `@PlainData @TurnKey`, `EpochCounter` `@PlainData`, `GenerationTable` `@PlainData` (Generations.swift:120), `SessionLifeKey` `@PlainData` (AdapterTicketKeys.swift:11). **No PlainData conformance found for `ContinuousClock.Instant`** (git grep for ContinuousClock + PlainData in Sources/Tests: none), nor for `AuthenticatedInfo` (Transport.swift:7), `PlayerSession` (JoinTypes.swift:23), `EncodedFrame` (SyncPhaseTypes.swift:44), `WebSocketFrameKind` (WebSocketTransport.swift:1179).
+
+### JoinAttemptRecord (TA:835)
+
+| property | type | plain? |
+|---|---|---|
+| handle | `KeeperJoinHandle?` (struct holding `Task<KeeperJoinOutcome, any Error>`, `KeeperJoinIntake` final class, `KeeperRequestCount?` final class; KeeperJoinTypes.swift:142) | **no** |
+| authInfo | `AuthenticatedInfo?` (String, String?, [String:String]; no conformance) | structurally yes, no conformance |
+| joinResponse | `@Sendable (PlayerID, Int32) throws -> Data` | **no** (closure) |
+| joinDeadline | `ContinuousClock.Instant?` | **no** (no conformance) |
+| attempt | `UInt64?` | yes |
+| attemptEnd | `JoinAttemptEnd?` (final class, JoinTimeout.swift:185) | **no** |
+| connectionGeneration | `UInt64?` | yes |
+| requestedPlayer | `PlayerID` | yes |
+| state | `State` enum: `.started`, `.admitted(Epoch)` (no annotation) | structurally yes, no conformance |
+| left, closed, transportAsked, boundInStep, clearedEndedMark | `Bool` | yes |
+| mappedGeneration, mappingOwner, replacedConnectionGeneration | `UInt64?` | yes |
+| flippedSlot | `Int32?` | yes |
+
+### JoiningSession (TA:622)
+
+| property | type | plain? |
+|---|---|---|
+| playerID | PlayerID | yes |
+| playerSlot | Int32 | yes |
+| ticket | SessionTicket (`Ticket<SessionLifeKey>`) | yes |
+| inTurn | InTurnJoin | **no** (contains attemptEnd) |
+| heldEvents | `[EncodedFrame]` (Data + WebSocketFrameKind; no conformance) | structurally yes, no conformance |
+| heldBytes | Int | yes |
+| deferredInbound | `[Data]` | yes |
+| deferredInboundBytes | Int | yes |
+
+### InTurnJoin (TA:701)
+
+| property | type | plain? |
+|---|---|---|
+| joinSequence | Int64? | yes |
+| order | UInt64 | yes |
+| joinResponse | Data | yes |
+| consumed, transportRegistered, failed, ownLeaveReturned | Bool | yes |
+| attemptEnd | `JoinAttemptEnd?` (class) | **no** |
+
+### PendingJoinStart (TA:3073)
+
+| property | type | plain? |
+|---|---|---|
+| playerSession | PlayerSession (String/String?/Bool/[String:String]/Bool; no conformance) | structurally yes, no conformance |
+| clientID | ClientID | yes |
+| authInfo | AuthenticatedInfo? | structurally yes, no conformance |
+| connectionGeneration | UInt64? | yes |
+| joinResponse | `@Sendable (PlayerID, Int32) throws -> Data` | **no** |
+| joinAttempt | UInt64? | yes |
+| joinDeadline | ContinuousClock.Instant? | **no** |
+| attemptEnd | JoinAttemptEnd? | **no** |
+| completion | `Task<JoinResult?, any Error>?` | **no** |
+| refusedByCheck | Bool | yes |
+| refusal | `(any Error)?` | **no** |
+
+### EndedSessionSet (OUT:364)
+
+`members: [SessionID: UInt64]` yes; `order: [(SessionID, UInt64)]` structurally yes, but a tuple array (can't be checked by `@PlainData`; would need `PlainPair` or a struct); `head: Int`, `nextSeq: UInt64`, `capacity: Int` yes. Type itself has no conformance.
+
+### GenerationTable<Key> (Generations.swift:120, `@PlainData`)
+
+`counter: EpochCounter`, `current: [Key: Epoch]`, `renewedFrom: [Key: Set<Epoch>]`, `outstanding: Set<Epoch>`, `marks: [Key: Epoch]` — all plain (already conforms).
+
+### SessionTicket (AdapterTicketKeys.swift:50 = `Ticket<SessionLifeKey>`, Generations.swift `@PlainData @TurnKey`)
+
+`key: SessionLifeKey` (`sessionID: SessionID`), `epoch: Epoch` — plain (already conforms).
+
+### Value types of the other fields
+
+`memberJoinAttempts` `[SessionID: UInt64]`, `connectionGenerations` `[SessionID: UInt64]`, `inboundClosedSessions` `Set<SessionID>`, `nextJoinStartKey` `UInt64`: plain. `routerAnswerOwed` `[SessionID: JoinAttemptEnd]`: **not plain** (class values, identity-compared).

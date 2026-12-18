@@ -134,7 +134,7 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
     }
     let stage: FlowLink<KeeperModel> = .apply("stage") { _, frame, value in
         frame.outputs.stage { log.note("staged by the resume entry") }
-        return value
+        return FlowApplied(value)
     }
     // The commit link refuses: a keeper flow's `.done` value is a `KeeperReply`, which no test
     // value is, and a refusal still commits the step (the apply before it stays).
@@ -150,11 +150,11 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
         // This entry settles: its staging is dropped and `failLand` is skipped, so nothing else
         // ends the failing segment (#1453).
         frame.side.sharedDrainFlag.endFailureSegment()
-        return value
+        return FlowApplied(value)
     }
     let commits: FlowLink<KeeperModel> = .apply("commit") { _, frame, value in
         frame.outputs.stage { log.note("staged by the committed entry") }
-        return value
+        return FlowApplied(value)
     }
     // 5b-2a: links whose request's result is taken by the land's input turn (`.inputTurn`),
     // inside `applyInputs`, in that batch's frame.
