@@ -1,6 +1,6 @@
 # B3-1c PR 1: the adapter's decision state into its model (#546)
 
-Status: open · rev 0.2 · plan only. Base: main `7f465b162`; spec v6.14 (`origin/plan/b31c-v6` @ `c5748d0a8`, §1 and DI-1–DI-3); 0a (#1694, head `9f129c01c`); 0b (the adapter's `Owed`/`runOwed`, implemented on the mac-mini, local head `7e3fc845a`, its plan `origin/plan/0b-adapter-commands` @ `17d0d2c5a`). Line references are at `7f465b162` unless marked. `TA` = `TransportAdapter.swift`, `OUT` = `TransportAdapter+Outbound.swift`, `F` = `TransportAdapter+Flows.swift`, `MC` = `MembershipCoordinator.swift`, `AM` = `AdapterMachine.swift`.
+Status: open · rev 0.3 · plan only. Base: main `7f465b162`; spec v6.14 (`origin/plan/b31c-v6` @ `c5748d0a8`, §1 and DI-1–DI-3); 0a (#1694, head `9f129c01c`); 0b (the adapter's `Owed`/`runOwed`, implemented on the mac-mini, local head `7e3fc845a`, its plan `origin/plan/0b-adapter-commands` @ `17d0d2c5a`). Line references are at `7f465b162` unless marked. `TA` = `TransportAdapter.swift`, `OUT` = `TransportAdapter+Outbound.swift`, `F` = `TransportAdapter+Flows.swift`, `MC` = `MembershipCoordinator.swift`, `AM` = `AdapterMachine.swift`.
 
 **Rev 0.2 (Review's NOT YET on rev 0, review 6403926475):** one PR, cut by sites, not by fields (§6, Q2); every new query sits first in its segment, its mailbox take before the site's first write, with the site's guards in its step, and a table names each site's position (§2.4, MF1, MF2); the detach moves wholly in one query, and row D-mail pins mail stepped at its take (MF1); the start key as `JoinAttemptEnd`'s stand-in is a fact (§1.2, P3 (c)(d), Q3).
 
@@ -15,7 +15,7 @@ The spec fixes what moves and the conditions on it (§1, four conditions, rows O
 - **The census** (P1, grep-based at `7f465b162`): every write and iteration site of the moved fields, by context (an interim act, an in-step port call, `flush`, a `perform` worker, host code). The counts per field and context are in §4; the full table with path:line is the probe file.
 - **No ID type is `Comparable`** (P2 (a)). `SortedMap` needs a `Comparable` key (P2 (b)), has no production user yet, and there is no `SortedSet`. Today's deterministic orders all sort by `rawValue` (P2 (c): nine sites, including the coordinator's `sessionIDs(for:)` and `sessionID(for:)`).
 - **An interim act runs between steps.** `flowActIsolated` reads the core, then calls the body (P2 (f)); no entry is open. So an act's model write is a top-level answered query, as the spec's condition 2 says.
-- **Plain data** (P1 §5, P2 (e)): `GenerationTable`, `SessionTicket`, `SessionLifeKey`, `JoinAttemptIdentity`, `SessionID`, `PlayerID`, `ClientID` are plain. Not plain: `KeeperJoinHandle`, `JoinAttemptEnd` (a class compared by identity), the `joinResponse` closures, `Task`s, `any Error`, `ContinuousClock.Instant` (no conformance; the turn core's `TurnInstant` has one), `AuthenticatedInfo`, `PlayerSession`, `EncodedFrame`. `EndedSessionSet` keeps a tuple array. `SenderTicket` (a `package enum`) has no `@PlainData` marker: **assumption** that its cases are plain, settled by the code PR's compile.
+- **Plain data** (P1 §5, P2 (e)): `GenerationTable`, `SessionTicket`, `SessionLifeKey`, `JoinAttemptIdentity`, `SessionID`, `PlayerID`, `ClientID` are plain. Not plain: `KeeperJoinHandle`, `JoinAttemptEnd` (a class compared by identity), the `joinResponse` closures, `Task`s, `any Error`, `ContinuousClock.Instant` (no conformance; the turn core's `TurnInstant` has one), `AuthenticatedInfo`, `PlayerSession`, `EncodedFrame`. `EndedSessionSet` keeps a tuple array. `SenderTicket` (a `package enum`) had no `@PlainData` marker. **Rev 0.3: settled by the code PR's compile** (commit `aacb4f3a6` on the local branch): the model's `admittedTickets` doesn't compile without it, so the code PR adds `@PlainData` to `SenderTicket` (package, no public change; its cases are `entry(Epoch)` and `unfenced`, both plain).
 
 ## 1. The layout
 
@@ -169,7 +169,9 @@ From the spec, unchanged: O1–O6, M1′, M2′, O3's census (a row per site, or
 | I-mail | An inbound frame whose defer branch was chosen by `core.read`, with a flip of its session stepped at the `.deferInbound` take: the step re-checks and doesn't defer for a flipped session | skip the step's re-check: the frame is deferred behind a flip that already happened |
 | N1 | Every INSTEP write runs in a nested `checkedQuery` that is accepted (debug assertion; the census lists each site) | write through a plain `send` (0a H3 refuses: `owedRefused`) |
 
-## 6. The pull request (rev 0.2: one PR)
+## Pull requests
+
+**Rev 0.2: one PR** (§6 of rev 0 cut 1a/1b; withdrawn).
 
 Rev 0's 1a/1b cut moved membership's writes before the other fields' at sites that write both in one segment. Every membership write site but `connectClient` also writes join or session-end fields (§4's table: the detach, the server end, the admission, the join's end undo, the slot release), so a cut by sites leaves membership's half with `connectClient` and the readers. That is no PR of its own (Review's Q2: cut by sites, not by fields; otherwise one PR). So PR 1 is one PR, as the spec has it, in ordered commits:
 1. `Comparable` on the ID types and `SortedSet` (done locally: `1de0e53bf`, `SortedSetTests` and `IdentifierOrderTests` green);
@@ -193,6 +195,8 @@ Exit: the rows above; ActFreezeLint 6; the touched suites; one release A/B again
 - `Notes/plans/probes/2026-12-18-b3-1c-pr1-model-move/P2-source-facts.sh` (`.out`), git grep at main `7f465b162`, no build: (a) no ID type is `Comparable`; (b) `SortedMap`'s key bound, no production user, no `SortedSet`; (c) today's `rawValue` orders; (d) the coordinator's maps; (e) the plain-data status of the types; (f) an interim act runs with no entry open; (g) the model's per-session tables.
 
 - `Notes/plans/probes/2026-12-18-b3-1c-pr1-model-move/P3-mail-takes-and-start-key.sh` (`.out`), rev 0.2, git grep at main `7f465b162`, no build: (a) `beginEntry` takes the mailbox except in a nested entry; (b) an in-segment query is no entry; (c) the one `JoinAttemptEnd` construction; (d) `admitJoin`'s refusal and key record; (e) the detach's order today; (f) the disconnect's begin is an entry.
+
+Probes: none — rev 0.3 restores the `## Pull requests` heading and records the `SenderTicket` compile result (a build of the code PR's commit, not a plan probe).
 
 Probes: P3 — rev 0.2 (Review's NOT YET on rev 0): source facts for §2.4 and §1.2, git grep at main `7f465b162`. Assumptions left for the code PR: D-mail's today-outcome (measured first) and each §2.4 argument's row where one is named.
 
