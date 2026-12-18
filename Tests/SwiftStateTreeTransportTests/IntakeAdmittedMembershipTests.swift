@@ -798,21 +798,21 @@ struct MembershipSenderTicketTests {
 
     @Test("A re-registration of the same membership takes the new ticket: written before the early return that keeps the stamp")
     func reRegistrationOverwrites() {
-        let membership = MembershipCoordinator()
-        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
-        let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g2)
+        var membership = AdapterSessions()
+        let first = membership.registerPlayer(s, p, ticket: g1)
+        let again = membership.registerPlayer(s, p, ticket: g2)
         #expect(again == first, "control: the early return kept the stamp")
         #expect(membership.admittedTicket(for: s) == g2)
     }
 
     @Test("Every end of the binding removes the ticket", arguments: ["unregister", "remove", "invalidate"])
     func removedWithTheBinding(end: String) {
-        let membership = MembershipCoordinator()
-        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
+        var membership = AdapterSessions()
+        _ = membership.registerPlayer(s, p, ticket: g1)
         switch end {
-        case "unregister": membership.unregisterSession(sessionID: s)
-        case "remove": membership.removeJoinedPlayer(sessionID: s)
-        default: membership.invalidateMembership(sessionID: s, playerID: p)
+        case "unregister": membership.unregisterSession(s)
+        case "remove": membership.removeJoinedPlayer(s)
+        default: membership.invalidateMembership(s, p)
         }
         #expect(membership.admittedTicket(for: s) == nil)
     }

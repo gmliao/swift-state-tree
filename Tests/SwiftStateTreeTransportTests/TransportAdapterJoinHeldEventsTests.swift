@@ -818,25 +818,25 @@ struct TransportAdapterJoinHeldEventsTests {
 struct MembershipKeptStampTests {
     @Test("The same session and player registered again keeps the stamp")
     func reRegistrationKeepsTheStamp() {
-        let membership = MembershipCoordinator()
+        var membership = AdapterSessions()
         let s = SessionID("s"), p = PlayerID("p")
-        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
-        let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
+        let first = membership.registerPlayer(s, p, ticket: .unfenced)
+        let again = membership.registerPlayer(s, p, ticket: .unfenced)
         #expect(again == first)
         #expect(membership.isSessionCurrent(s, expected: first.version))
     }
 
     @Test("After a leave (unregister, remove, invalidate), a rejoin of the same session and player bumps the stamp", arguments: ["unregister", "remove", "invalidate"])
     func rejoinAfterLeaveBumps(end: String) {
-        let membership = MembershipCoordinator()
+        var membership = AdapterSessions()
         let s = SessionID("s"), p = PlayerID("p")
-        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
+        let first = membership.registerPlayer(s, p, ticket: .unfenced)
         switch end {
-        case "unregister": membership.unregisterSession(sessionID: s)
-        case "remove": membership.removeJoinedPlayer(sessionID: s)
-        default: membership.invalidateMembership(sessionID: s, playerID: p)
+        case "unregister": membership.unregisterSession(s)
+        case "remove": membership.removeJoinedPlayer(s)
+        default: membership.invalidateMembership(s, p)
         }
-        let rejoined = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
+        let rejoined = membership.registerPlayer(s, p, ticket: .unfenced)
         #expect(rejoined.version > first.version)
         #expect(!membership.isSessionCurrent(s, expected: first.version), "an event stamped before the leave is rejected")
         #expect(!membership.isPlayerCurrent(p, expected: first.version))

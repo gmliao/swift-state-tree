@@ -590,10 +590,19 @@ struct KeeperOnlyLeaveRetireInStepTests {
     /// `unbind`), so the removal stepped there finds no binding: the disconnect ends the session,
     /// and no retire is counted. Red with the unbind after `endInboundQueue` (M13), with H2's
     /// deferral kept: the actor path isn't in a keeper step.
-    @Test("A removal appended between the disconnect's entry and its detach retires nothing (#1069 Codex D3)")
+    ///
+    /// Superseded by #1698 §2.4's row D-mail (#546 B3-1c PR 1 commit 4c): D3 pinned "the
+    /// disconnect wins" for the interim order (unbind before any take). The detach is now one
+    /// query, its act's first statement, so a removal appended in the gap is stepped at that take
+    /// as if it arrived before the detach: the removal owns the end (4018), and the detach finds
+    /// no member and answers its `.none` plan (no keeper leave of its own). Same outcome as
+    /// `removalPendingAcrossTheDisconnect`, which pins the arrival before the disconnect's entry;
+    /// this row pins the arrival after it. D3's real guard (its mutant M13: a take after the
+    /// site's first write) is the take-probe row "caller act: a disconnect" and its mutant.
+    @Test("D-mail: a removal appended between the disconnect's entry and its detach owns the end; the detach ends nothing")
     func removalPendingInTheDetachGap() async throws {
         let f = try await HostRemovalFixture()
-        _ = try await f.join("p1", session: "s1", client: "c1")
+        let connection = try await f.join("p1", session: "s1", client: "c1")
         let generation = try #require(await f.generation("p1"), "control: no keeper entry")
         let detach = TestGate(), appended = TestGate()
         defer { detach.open(); appended.open() }
@@ -610,8 +619,11 @@ struct KeeperOnlyLeaveRetireInStepTests {
         appended.open()
         #expect(await posting.value, "control: the removal wasn't accepted")
         await f.takeNotices()
-        #expect(await f.adapter.sessionsRemovedByHost == 0, "the removal retired the session the disconnect was ending")
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal stepped at the detach's take didn't own the end")
         #expect(await !f.isJoined("s1"))
+        #expect(await connection.closes == [SessionClose.Code.removedByHost], "not exactly one close, the removal's")
+        let counts = await f.counts()
+        #expect(counts.players == 0 && counts.leaves == 1, "OnLeave ran other than once: \(counts)")
     }
 
     @Test("A removal pending across the session's own disconnect: one end, at most one close")

@@ -132,5 +132,62 @@ struct TakesBeforeUnbindProbeTests {
         #expect(takes == 0, "the final frame took the mailbox \(String(describing: takes)) time(s) after its first read")
         await f.keeper.forceShutdown()
     }
+
+    /// The cloud review on #546 B3-1c PR 1: a retire stepped inside a keeper step is deferred to
+    /// a later adapter job (`runDeferredRetires`, from a Task), so `endServerClosedSession` also
+    /// runs from host code, out of any segment, where its query takes the mailbox.
+    @Test("caller host: the host's removal via a deferred retire (out of the keeper's step)")
+    func hostRemovalDeferred() async throws {
+        let f = try await TakeProbeFixture()
+        guard await f.joining("s1", as: "p1") != nil else {
+            Issue.record("control: no flip timer was armed")
+            await f.keeper.forceShutdown()
+            return
+        }
+        guard let generation = await f.keeper.entryGenerationForRetireTests(PlayerID("p1")) else {
+            Issue.record("control: the joining session's player has no keeper entry")
+            await f.keeper.forceShutdown()
+            return
+        }
+        await f.adapter.retireAsIfInKeeperStep(PlayerID("p1"), generation)
+        await f.adapter.waitForDeferredRetiresRun()
+        let takes = await f.takesBeforeUnbind("serverClosed")
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the deferred retire didn't run")
+        #expect(takes == 0, "the deferred host removal took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        await f.keeper.forceShutdown()
+    }
+
+    /// The supersede from host code, out of any keeper step (a kick's retirement, the K1 rows'
+    /// path): there its query is an entry that takes the mailbox, so a take moved before its
+    /// writes shows here. The in-step supersede (row above) is nested and can't take at all.
+    @Test("caller host: a supersede out of the keeper's step")
+    func supersedeOutOfStep() async throws {
+        let f = try await TakeProbeFixture()
+        guard await f.joining("s1", as: "p1") != nil,
+              let generation = await f.keeper.entryGenerationForRetireTests(PlayerID("p1")) else {
+            Issue.record("control: no joining session with a keeper entry")
+            await f.keeper.forceShutdown()
+            return
+        }
+        await f.adapter.supersedeOutOfStep(PlayerID("p1"), SessionID("s1"), generation)
+        let takes = await f.takesBeforeUnbind("supersede")
+        #expect(await f.adapter.supersededSessionCount == 1, "control: the supersede didn't end the session")
+        #expect(takes == 0, "the supersede took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        await f.keeper.forceShutdown()
+    }
+}
+
+private extension TransportAdapter {
+    /// A retire stepped while the adapter is inside a keeper step: deferred to a later job.
+    /// The retirement a kick's step makes, called directly from host code.
+    func supersedeOutOfStep(_ player: PlayerID, _ session: SessionID, _ generation: Epoch) {
+        retireSessionIsolated(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"), clears: SyncStreamClearSink(recordsSyncStream: false))
+    }
+
+    func retireAsIfInKeeperStep(_ player: PlayerID, _ generation: Epoch) {
+        keeperStepDepth += 1
+        retireSessions(of: player, entry: generation)
+        keeperStepDepth -= 1
+    }
 }
 #endif

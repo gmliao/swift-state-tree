@@ -766,14 +766,14 @@ private extension TransportAdapter {
 #if DEBUG
 private extension TransportAdapter {
     func exerciseSupersede(_ session: SessionID, player: PlayerID, generation: Epoch,
-                           refusal: SupersedeRefusal? = nil, afterPreflight: (@Sendable () -> Void)? = nil) {
+                           refusal: SupersedeRefusal? = nil, mailAtTake: Bool = false, afterPreflight: (@Sendable () -> Void)? = nil) {
         coreSend("parkInbound", .inboundDrainStart(session, frames: [Data([1])], bytes: 1, runs: false))
         _ = lagQuery("trackLag", .lagStart(session, seq: 1))
         let before = core.nextOrdinalForTesting
         AdapterTestPort.withSupersedeProbes(on: self, refusal: refusal, afterPreflight: afterPreflight) { adapter in
             adapter.retire(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"))
         }
-        if refusal == nil {
+        if refusal == nil, !mailAtTake {
             #expect(core.nextOrdinalForTesting == before + 1)
             #expect(inboundDroppedForJoiningSessions == 1)
             let clean = lagRead("afterRetirement") { $0.lag[session] == nil && $0.inboundQueueView(session) == nil }
@@ -783,14 +783,22 @@ private extension TransportAdapter {
 }
 
 extension SupersedeCloseOrderTests {
-    @Test("K1 prefix: removal submitted from another executor observes the completed unbind")
+    /// Was "K1 prefix: … observes the completed unbind" (the interim order, unbind before any
+    /// take). Superseded by #1698 §2.4's row D-mail (#546 B3-1c PR 1 commit 4c): the supersede
+    /// is one query, its first statement, so a removal appended before it is stepped at its take
+    /// as if it arrived before the call. The removal owns the end; the supersede's step finds no
+    /// member and ends nothing. What it guards: exactly one end, one close (the removal's 4018),
+    /// no denial, no second close (the fixture records closes instead of sending them, so the count
+    /// is `queuedClosesForTesting`'s; the removal's ownership is `sessionsRemovedByHost`). The M13-style guard (a take after the site's first write) is
+    /// the take-probe row "caller host: a supersede" and its mutant.
+    @Test("D-mail: a removal appended before the supersede's query owns the end; the supersede ends nothing")
     func concurrentRemovalDuringPrefix() async throws {
         let f = await SupersedeFixture()
         let old = HeldSendConnection()
         try await f.join(a, ca, old)
         let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
         await f.adapter.trackDetachedClosesForTesting()
-        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation) {
+        await f.adapter.exerciseSupersede(a, player: f.player, generation: generation, mailAtTake: true) {
             let submitted = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
                 let posted = f.adapter.post(.entryRemoved(f.player, generation))
@@ -802,8 +810,9 @@ extension SupersedeCloseOrderTests {
         }
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
-        #expect(await f.adapter.sessionsRemovedByHost == 0)
-        #expect(await f.adapter.queuedClosesForTesting().count == 1)
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal stepped at the supersede's take didn't own the end")
+        #expect(await f.adapter.supersededSessionCount == 0, "the supersede ended a session the removal had ended")
+        #expect(await f.adapter.queuedClosesForTesting().count == 1, "not exactly one close")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         await f.keeper.forceShutdown()
     }
@@ -821,7 +830,10 @@ extension SupersedeCloseOrderTests {
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == (afterTake ? 1 : 0))
         #expect(await f.adapter.supersededSessionCount == 0)
         #expect(await f.adapter.queuedClosesForTesting().isEmpty)
-        #expect(await f.adapter.membershipSessionIDs(for: f.player) == (afterTake ? [] : [a]))
+        // Refused at its query (afterTake), the supersede wrote nothing: the unbind is the
+        // refused step's (#546 B3-1c PR 1 commit 4c; was "unbound before the take"), so the session
+        // stays bound and the land fails closed. No denial, no second close.
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
         await f.keeper.forceShutdown()
     }
 }

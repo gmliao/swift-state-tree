@@ -649,7 +649,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     public var unmappedPathPatches: Int { unmappedPathCounter.droppedPatches }
 
     /// Membership coordinator (centralizes all membership management).
-    private let membershipCoordinator: MembershipCoordinator
+    /// The authentication each connect carried (#1159), the host part of the membership (plan
+    /// §1.1): no decision reads it. Removed with the session's end.
+    private var authInfoBySession: [SessionID: AuthenticatedInfo] = [:]
+
+    /// The adapter's sessions, read between steps: a copy of the model's value (its tables are
+    /// copy-on-write, so the copy shares their storage).
+    var members: AdapterSessions { sessionsRead { $0 } }
     
     /// Tests can exclude a player from the sync recipients across cycles.
     private var initialSyncingPlayers: Set<PlayerID> = []
@@ -1373,7 +1379,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             logger: self.logger,
             encodeCounts: eventEncodeCountsForTesting
         )
-        self.membershipCoordinator = MembershipCoordinator()
 
         // Warn about a typo'd SYNC_STRATEGY only when the env lookup actually happened
         // (transportEnvConfig == nil): tests/benchmarks that inject transportEnvConfig
@@ -1495,7 +1500,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///   - playerID: The PlayerID to associate with the slot
     /// - Returns: The allocated Int32 slot
     public func allocatePlayerSlot(accountKey: String, for playerID: PlayerID) -> Int32 {
-        return membershipCoordinator.allocatePlayerSlot(accountKey: accountKey, for: playerID)
+        guard case .slot(let slot)? = sessionsQuery("allocatePlayerSlot", .allocatePlayerSlot(accountKey: accountKey, playerID)) else { return 0 }
+        return slot
     }
     
     /// Get the playerSlot for an existing player.
@@ -1503,7 +1509,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// - Parameter playerID: The PlayerID to look up
     /// - Returns: The player's slot, or nil if not found
     public func getPlayerSlot(for playerID: PlayerID) -> Int32? {
-        return membershipCoordinator.getPlayerSlot(for: playerID)
+        return members.playerSlot(for: playerID)
     }
     
     /// Get the PlayerID for a given slot.
@@ -1511,7 +1517,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// - Parameter slot: The slot to look up
     /// - Returns: The PlayerID, or nil if slot is not occupied
     public func getPlayerID(for slot: Int32) -> PlayerID? {
-        return membershipCoordinator.getPlayerID(for: slot)
+        return members.playerID(forSlot: slot)
     }
 
     func _onConnectImpl(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) async {
@@ -1530,7 +1536,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return
         }
         // A connect replaces the authentication cached for the session ID, nil included (#1159).
-        membershipCoordinator.connectClient(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+        // The connect's one write (#546 B3-1c PR 1 commit 4c); the authentication stays here.
+        sessionsQuery("onConnect", .connectClient(sessionID, clientID))
+        authInfoBySession[sessionID] = authInfo
 
         // Store JWT payload information if provided (e.g., from JWT validation)
         // This will be used during join request to populate PlayerSession
@@ -1569,39 +1577,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `unbind` runs after the parts that need the membership and before the first core query
     /// (#1069 r1): a query takes the core's mailbox first, and a removal notice stepped there
     /// must find the session unbound, or it retires the session in the middle of its end.
-    private func endSessionOwnState(_ sessionID: SessionID, leaving: AttemptMark? = nil, unbind: () -> Void) {
-        // Late frames for this connection (e.g. an action response still in flight) are dropped,
-        // so they cannot reach a later connection that reuses the SessionID.
-        // The disconnect owns the router's answer it ends, with no frame (#546 B3-3d §R6.2): in
-        // `.endOwnState`'s step below.
-        // Its in-turn join's record goes in `.endOwnState`'s step, after the unbind (#1069 r1).
-        // Prepared, not resolved: its flip timer ends in `.endOwnState`'s step and the waiter
-        // resumes after it, so no `.cancelFlipTimeout` send takes the mailbox before the unbind
-        // (#1069 r1; Review SHOULD-1 on #546 B3-1c PR 1).
-        let failed = failingWaiter(sessionID, reason: .disconnected, removeRecord: true, writesModel: false)?.prepare(.failure(.disconnected))
-        unbind()
-        // A drain in progress stops at its next step (its queue's entry goes); what it still
-        // holds is dropped now.
-        // Its connection generation, tombstone, inbound mark and ticket, after `unbind` (#546
-        // B3-1c PR 1 commit 4a): the site's first take, since the join's failure is prepared
-        // above (row TakesBeforeUnbindProbeTests "caller act: a disconnect …").
-        if case .owedKey(let key)? = sessionsQuery("endSessionOwnState", .endOwnState(sessionID, leaving: leaving), endingFlipTimer: failed?.arm) { dropRouterAnswerHost(key) }
-        joiningHosts.removeValue(forKey: sessionID)
-        if let failed {
-            failed.notify()
-            logFailedJoin(sessionID, reason: .disconnected)
-        }
-        endInboundQueue(sessionID)
-        _ = lagQuery("endSyncLag", .lagEnd(sessionID))
-        _ = lagQuery("endActions", .actionsEnd(sessionID))
-    }
 
     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
     /// the per-player tables, the recorded clear, the initial-sync marker and the slot. In
     /// the segment that reads the player's sessions. Returns false when another session of
     /// the player keeps them.
     private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
-        guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return false }
+        guard members.sessionIDs(for: playerID).isEmpty else { return false }
         // Clear syncEngine cache for disconnected player
         // This ensures reconnection behaves like first connection
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
@@ -1617,65 +1599,37 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// make, or a plan with no player when the session wasn't joined or the disconnect is an
     /// older connection's.
     func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+        let none = LeavePlan(sessionID: sessionID, clientID: clientID, playerID: nil, memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
+        // One query, the site's first statement (#546 B3-1c PR 1 commit 4c, plan §2.4, row
+        // D-mail): the older-connection checks (#911; #1097, I1: nil, nothing changes), the
+        // attempt's left mark, the unbind and the session's own state are its step, its join
+        // waiter's flip timer, inbound queue and lag too. Its actions end after it (PR 4 retires
+        // them in an answered entry). The waiter's arm is read here; the step ends it only while live.
         #if DEBUG
         noteTakeProbeForTesting("detach", "start")
         #endif
-        let none = LeavePlan(sessionID: sessionID, clientID: clientID, playerID: nil, memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
-        // A later connection under the ID took over: this disconnect is an older one's, and
-        // changes nothing (#911). In the segment that acts.
-        if let generation, let current = knownConnectionGeneration(of: sessionID), current != generation { return none }
-        // The same for a connection that never registered (nothing in `connectionGenerations`
-        // to compare with) while a later connection's join under the ID is in flight: the
-        // record has that join's generation.
-        // While that record is live, any other generation is not its connection's. Once its
-        // connection left or was closed, a later connection's disconnect is its own and goes
-        // on; an older one's still changes nothing (the transport's generations only grow).
-        if let generation, knownConnectionGeneration(of: sessionID) == nil,
-           let record = joinAttempt(of: sessionID), let attemptGeneration = record.connectionGeneration,
-           record.isLive ? generation != attemptGeneration : generation < attemptGeneration { return none }
+        let arm = joinWaiters[sessionID]?.timeoutArm
+        #if DEBUG
+        noteTakeProbeForTesting("detach", "unbind")
+        #endif
+        // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
+        guard case .sessionEnded(let facts?)? = lagQuery("disconnectDetach", .endSession(sessionID, generation: generation, marksAttemptLeft: true, flipArm: arm)) else { return none }
         profilerCounters?.incrementDisconnects()
-        // A join of the session still in flight (#1097, I1), by the record's state, never by
-        // membership. The record stops being live in either state: from here it doesn't count
-        // for the stale check or keep a slot, though its end item hasn't run. `started`: the
-        // keeper hasn't admitted it and now won't, and the join is cancelled; before its
-        // insert the keeper voids it, and after it the join's end leaves the entry by its
-        // generation. `admitted`: the session is a member under the attempt's entry, and the
-        // member branch below leaves it; the end item finds the admission gone.
-        let attempt = joinAttempt(of: sessionID)
-        let attemptInFlight = attempt != nil
-        if let record = attempt, !record.left, record.plain.matches(generation) {
-            // Marked left in `.endOwnState`'s step below, after the unbind (#1069 r1: no take
-            // before it), which checks the same condition again (#546 B3-1c PR 1 commit 4b-2).
-            if record.state == .started { record.handle?.cancel() }
-        }
-        // The entry the session is a member under, read before the membership goes. With a
-        // join in flight the leave names it by its generation: the public leave carries none,
-        // and would remove an entry the join inserted under the same client and session.
-        let memberEntry: Epoch?
-        if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else { memberEntry = nil }
-        // The player and its dropped events are read, and the membership goes, inside the own
-        // state's end, before its core queries (#1069 r1: no mailbox-taking query while bound).
-        var player: PlayerID?
-        var droppedPlayerEvents = 0
-        endSessionOwnState(sessionID, leaving: AttemptMark(generation: generation)) {
-            player = membershipCoordinator.playerID(for: sessionID)
-            if let playerID = player {
-                // Invalidating the membership bumps the player's version, so its queued `.player`
-                // events are dropped for every session of the player, a remaining one included.
-                droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
-                    membershipCoordinator.isPlayerCurrent(player, expected: version)
-                }
-                membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
+        // The player's queued events its invalidate dropped, counted at the version the step
+        // read before it (K2).
+        let droppedPlayerEvents = facts.player.map { playerID in
+            pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
+                player == playerID ? facts.playerVersion == version : sessionsRead({ $0.isPlayerCurrent(player, expected: version) })
             }
-            membershipCoordinator.unregisterSession(sessionID: sessionID)
-            #if DEBUG
-            noteTakeProbeForTesting("detach", "unbind")
-            #endif
-        }
-        guard let playerID = player else {
+        } ?? 0
+        finishSessionEnd(sessionID, facts, failingJoinWith: .disconnected)
+        _ = lagQuery("endActions", .actionsEnd(sessionID))
+        guard let playerID = facts.player else {
             logger.info("Client disconnected (was not joined): session=\(sessionID.rawValue)")
             return none
         }
+        let memberEntry = facts.memberEntry
+        let attemptInFlight = facts.attemptInFlight
         if logger.logLevel <= .debug {
             logger.debug("Player \(playerID.rawValue) disconnecting: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
         }
@@ -1746,7 +1700,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if clearPlayerStateIfLastSession(playerID) {
             logger.info("Client disconnected: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         } else {
-            let otherSessions = membershipCoordinator.sessionIDs(for: playerID)
+            let otherSessions = members.sessionIDs(for: playerID)
             // Not reached since #531: a newer session of the player supersedes the older one
             // at its registration, so the older one has left the membership and its
             // disconnect runs no leave. Kept for several sessions per player (#539).
@@ -1944,7 +1898,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Joined sessions of this land, for `.broadcast` frames.
     func joinedSessionIDs() -> [SessionID] {
-        membershipCoordinator.allJoinedEntries().map(\.sessionID)
+        members.allJoinedEntries().map(\.sessionID)
     }
 
     /// Whether `sessionID` is admitted and waiting for its initial sync (`joiningSessions`).
@@ -1959,7 +1913,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// This land's sessions of `playerID`, for `.player` frames.
     func membershipSessionIDs(for playerID: PlayerID) -> [SessionID] {
-        membershipCoordinator.sessionIDs(for: playerID)
+        members.sessionIDs(for: playerID)
     }
 
     // MARK: - Admission (#69)
@@ -1981,12 +1935,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         clears: SyncStreamClearSink? = nil
     ) -> JoinAdmission {
         guard applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears) else { return .notAdmitted }
-        _ = membershipCoordinator.registerPlayer(
-            sessionID: sessionID,
-            playerID: playerID,
-            authInfo: authInfo,
-            ticket: ticket
-        )
+        // In the keeper's step: a nested query, no take.
+        sessionsQuery("admitJoining", .registerPlayer(sessionID, playerID, ticket: ticket))
+        if let authInfo { authInfoBySession[sessionID] = authInfo }
         // Allocate playerSlot (uses playerID as accountKey by default)
         let slot = allocatePlayerSlot(accountKey: playerID.rawValue, for: playerID)
         // The new ticket replaces the session's current one: a drain of an earlier join's
@@ -2211,7 +2162,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         }
         guard !hasJoinAttempt(sessionID),
               !isJoiningRecorded(sessionID),
-              membershipCoordinator.playerID(for: sessionID) == nil
+              members.playerID(for: sessionID) == nil
         else { return .leftToHandler }
         // `mapping → timedOut`, ended, under the lock: winning it is the timeout's ownership.
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
@@ -2378,7 +2329,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///   cleared, and the clear recorded, so the new session's firstSync starts from empty like
     ///   a first join. The player slot is kept.
     private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) -> Bool {
-        let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
+        let superseded = members.sessionIDs(for: playerID).filter { $0 != sessionID }
         guard !superseded.isEmpty else { return true }
         for old in superseded {
             guard endSupersededSession(old, of: playerID, newSessionID: sessionID) else { return false }
@@ -2418,38 +2369,28 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         noteTakeProbeForTesting("supersede", "start")
         #endif
 
-        // INTERIM until PR 1. No core entry until mailbox intake can only see the session unbound.
-        let generation = closeGeneration(of: old)
-        // The owed answer is read here and taken in `.endSuperseded`'s step, by its start key: no
-        // take before the unbind (#1069 r1), and the denial goes only if still owed there.
+        // One query (#546 B3-1c PR 1 commit 4c, plan §2.4): `.endSuperseded`'s step unbinds the
+        // session and ends its own state, timer, queue, lag and actions, and owes the close. The
+        // owed answer's denial is prebuilt from a read here and goes only if the step finds the
+        // same attempt still owing it (a mail stepped at the take that changed it drops it).
         let owedKey = sessionsRead({ $0.routerAnswerOwed[old] })
         let denial = owedKey.flatMap { routerAnswerEnds[$0] }?.supersededAnswer
-        let delivery = failingWaiter(old, reason: .superseded, removeRecord: true, writesModel: false)?.prepare(.failure(.superseded))
-        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
-        membershipCoordinator.unregisterSession(sessionID: old)
+        let arm = joinWaiters[old]?.timeoutArm
         #if DEBUG
         noteTakeProbeForTesting("supersede", "unbind")
         #endif
-        // Its ticket, generation, tombstone and member attempt go in `.endSuperseded`'s step
-        // (#546 B3-1c PR 1): 0b's interim prefix folded into the entry, no second query.
-
-        let request = AdapterMachine.Query.endSuperseded(old, generation: generation, denial: denial, owedKey: owedKey, arm: delivery?.arm)
+        let request = AdapterMachine.Query.endSuperseded(old, denial: denial, owedKey: owedKey, arm: arm)
         #if DEBUG
         let result = supersedeRefusalForHarness == .afterTake ? nil : checkedQuery(request, in: domain)
         #else
         let result = checkedQuery(request, in: domain)
         #endif
-        guard case .count(let dropped)? = result else {
-            defer { delivery?.notify() }
-            return refuseSupersede(afterTake: true)
-        }
-        inboundDroppedForJoiningSessions += dropped
-        joiningHosts.removeValue(forKey: old)
-        if let owedKey, sessionsRead({ $0.routerAnswerOwed[old] }) != owedKey { routerAnswerEnds.removeValue(forKey: owedKey) }
-        if let delivery {
-            delivery.notify()
-            logFailedJoin(old, reason: .superseded)
-        }
+        // Refused after its take, its model records stay (Review N5): the land closes here. The
+        // join waiter's arm, read above, fires into a failed land; its round finds no record.
+        guard case .sessionEnded(let ended)? = result else { return refuseSupersede(afterTake: true) }
+        // Ended by another owner at this query's take (row D-mail): nothing more here.
+        guard let facts = ended else { return true }
+        finishSessionEnd(old, facts, failingJoinWith: .superseded)
         supersededSessionCount += 1
         // Written at once, unless a sync commit is in progress (then when it ends). In a kick's
         // retirement no commit is in progress, so the line is written inside the keeper's step.
@@ -2516,8 +2457,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// the snapshot, so only generations covered by its watermark are candidates.
     func reconcileEntries(_ entries: [PlayerID: Epoch], mark: Epoch) {
         var seen: Set<EntryOfPlayer> = []
-        for (session, player) in membershipCoordinator.allJoinedEntries() {
-            guard case .entry(let generation) = membershipCoordinator.admittedTicket(for: session),
+        for (session, player) in members.allJoinedEntries() {
+            guard case .entry(let generation) = members.admittedTicket(for: session),
                 generation <= mark, entries[player] != generation,
                 seen.insert(EntryOfPlayer(player: player, generation: generation)).inserted else { continue }
             retireSessions(of: player, entry: generation)
@@ -2554,8 +2495,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // A retire matches only .entry(g). The kick's in-step retirement ends the old
         // session with 4017 through endSupersededSession, which unbinds before its first
         // mailbox-taking query. The kick's .removed(p, g) then finds no matching binding.
-        let retired = membershipCoordinator.sessionIDs(for: playerID).filter {
-            membershipCoordinator.admittedTicket(for: $0) == .entry(generation)
+        let retired = members.sessionIDs(for: playerID).filter {
+            members.admittedTicket(for: $0) == .entry(generation)
                 && joiningSession(of: $0)?.inTurn.ownLeaveReturned != true
         }
         guard !retired.isEmpty else { return }
@@ -2585,55 +2526,28 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ old: SessionID, of playerID: PlayerID, reason: JoinFlipError, close: SessionClose,
         answer prebuilt: (JoinAttemptEnd) -> Data?
     ) {
+        // One query, the site's first statement (#546 B3-1c PR 1 commit 4c, plan §2.4): the
+        // unbind and the session's own state are its step, its join waiter's flip timer too;
+        // everything after it is host work on what the step returned. Its caller is the flush
+        // of a keeper notice (`retireSessions`), in the segment.
         #if DEBUG
         noteTakeProbeForTesting("serverClosed", "start")
         #endif
-        // The close runs later, behind the frames queued for the session: it closes only
-        // this connection, never a later one that reuses the ID (#531).
-        let generation = closeGeneration(of: old)
-        // A routed in-turn join whose router answer is still owed, its waiter resolved or not,
-        // carries that answer, prebuilt: it goes with the close below (#1443). The close's
-        // owner takes the answer first, so the router's later answer finds it taken and sends
-        // nothing (#1451): exactly once rests on the obligation, not on `endedSessions`.
-        // Read here, taken after the unbind below by its start key (#1069 r1: no take before).
-        // Exactly once holds because the stretch from this read to the query is entry-free: the
-        // join's failure is prepared (no `.cancelFlipTimeout` send), the unbind is a host write,
-        // so no flip commit can be flushed in between and take the answer first.
-        let owedKey = sessionsRead({ $0.routerAnswerOwed[old] })
-        let prebuiltAnswer = owedKey.flatMap { routerAnswerEnds[$0] }.flatMap(prebuilt)
-        // Before the membership goes: its queued targeted events still match it, and are
-        // counted with its held ones.
-        // Prepared, as the disconnect's (#1069 r1): its flip timer ends in the query below.
-        let failed = failingWaiter(old, reason: reason, removeRecord: true, writesModel: false)?.prepare(.failure(reason))
-        // The binding goes before the first core query (#1069 r1, F1): a query takes the core's
-        // mailbox first, and a removal notice stepped there would retire this session again
-        // (a second close) while this end is half done. Unbound, a nested retire finds nothing.
-        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
-        membershipCoordinator.unregisterSession(sessionID: old)
+        let arm = joinWaiters[old]?.timeoutArm
         #if DEBUG
         noteTakeProbeForTesting("serverClosed", "unbind")
         #endif
-        var answer: Data?
-        let serverClosed = sessionsQuery("endServerClosedSession", .endServerClosed(old, owedKey: owedKey), endingFlipTimer: failed?.arm)
-        joiningHosts.removeValue(forKey: old)
-        if let failed {
-            failed.notify()
-            logFailedJoin(old, reason: reason)
-        }
-        if case .took(true)? = serverClosed {
-            dropRouterAnswerHost(owedKey)
-            answer = prebuiltAnswer
-        }
-        endInboundQueue(old)
-        _ = lagQuery("endSyncLag", .lagEnd(old))
-        // A superseded session's bounded outbound marker can be evicted before its answer.
+        // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
+        guard case .sessionEnded(let facts?)? = lagQuery("endServerClosedSession", .endSession(old, generation: nil, marksAttemptLeft: false, flipArm: arm)) else { return }
+        let generation = facts.closeGeneration
+        // A routed in-turn join whose router answer was still owed carries that answer,
+        // prebuilt, with the close (#1443); the step took it, so the router's later answer finds
+        // it taken and sends nothing (#1451).
+        let answer = facts.owedKey.flatMap { routerAnswerEnds[$0] }.flatMap(prebuilt)
+        finishSessionEnd(old, facts, failingJoinWith: reason)
         _ = lagQuery("endActions", .actionsEnd(old))
         // The join's JOIN_DENIED and the close as one writer element, so the close can't
-        // overtake it (#1443); before the session is marked ended, which drops its frames.
-        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
-        // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
-        // Delivery is the writer's: refused (past its ceiling, or finished), the close goes
-        // out detached, without the frame.
+        // overtake it (#1443). Delivery is the writer's: refused, the close goes out detached.
         let answered = answer.map { data in
             #if DEBUG
             noteOutboundInputForTesting([SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)])
@@ -2649,8 +2563,35 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             }
             return true
         } ?? false
-        sessionsQuery("endTakenOverSession", .endTakenOver(old))
         if !answered { closeSessionBehindQueuedFrames(old, generation: generation, with: close) }
+    }
+
+    /// The host parts of a session's end, after its one query (#546 B3-1c PR 1 commit 4c): the
+    /// started attempt's cancel, the held and deferred frames' discards, counted against the
+    /// membership as it was before the unbind (K2), the owed answer's end object, the cached
+    /// authentication, the inbound count, and the join waiter's failure (`reason`), whose log
+    /// runs here, after the query (#1705).
+    private func finishSessionEnd(_ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?) {
+        if let key = facts.startedAttemptKey { joinAttemptHosts[key]?.handle?.cancel() }
+        if let host = joiningHosts.removeValue(forKey: sessionID), let decision = facts.joining, decision.ticket == host.ticket {
+            var count = host.heldEvents.count
+            if useStateUpdateWithEvents {
+                count += pendingTargetedEventBodies(
+                    events: pendingEventManager, for: sessionID, playerID: decision.playerID,
+                    endingBefore: pendingEventManager.targetedEventCount, before: facts
+                ).count
+            }
+            if count > 0 { noteEventsDroppedForJoiningSessions(count) }
+            inboundDroppedForJoiningSessions += host.deferredInbound.count
+        }
+        dropRouterAnswerHost(facts.owedKey)
+        authInfoBySession.removeValue(forKey: sessionID)
+        inboundDroppedForJoiningSessions += facts.inboundDropped
+        if let reason, let waiter = joinWaiters[sessionID], waiter.result == nil, let delivery = waiter.prepare(.failure(reason)) {
+            inTurnJoinFailures[reason, default: 0] += 1
+            delivery.notify()
+            logFailedJoin(sessionID, reason: reason)
+        }
     }
 
     /// A close decided outside the membership queue (a land failure, a lag close, the outbound
@@ -2714,9 +2655,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// by whatever ended the player's last session or last attempt: a member's disconnect, a
     /// failed admission, and a join's end (for the players its record named).
     private func releasePlayerSlotIfUnused(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) {
-        guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
-        if sessionsRead({ $0.joinAttempts.contains(where: { $0.key != ending && $0.value.isLive && $0.value.names(playerID) }) }) { return } // unordered: count-contains
-        membershipCoordinator.releasePlayerSlot(playerID: playerID)
+        sessionsQuery("releasePlayerSlotIfUnused", .releaseSlotIfUnused(playerID, endingAttemptOf: ending))
     }
 
     /// The keeper's retirement of a kicked entry's session (`retireSessionInStep`, #1097 step
@@ -2733,8 +2672,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// under that ID is the joiner's. The admission's `supersedeSessions` then finds the old
     /// session gone.
     func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, clears: SyncStreamClearSink) {
-        guard membershipCoordinator.playerID(for: sessionID) == playerID,
-              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
+        guard members.playerID(for: sessionID) == playerID,
+              members.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
         guard endSupersededSession(sessionID, of: playerID, newSessionID: nil) else { return }
         // The player's slot is kept here, as a supersede keeps it: a takeover that succeeds
         // never sees it released and allocated again (which could move it). One that fails
@@ -2807,9 +2746,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// the start mapped, or the accepted one for a transport that doesn't map), and the in-turn
     /// join's registration, which makes it ready to flip once its OnJoin is consumed.
     private func bindAdmissionInStep(_ record: JoinAttemptRecord, sessionID: SessionID, clientID: ClientID) {
-        membershipCoordinator.registerClient(sessionID: sessionID, clientID: clientID)
         let generation = record.transportAsked ? record.mappedGeneration : record.connectionGeneration
-        guard case let .bound(replaced, clearedEndedMark)? = sessionsQuery("bindAdmissionInStep", .bindInStep(sessionID, generation: generation)) else { return }
+        guard case let .bound(replaced, clearedEndedMark)? = sessionsQuery("bindAdmissionInStep", .bindInStep(sessionID, generation: generation, client: clientID)) else { return }
         // The attempt's marks (replaced generation, bound, cleared tombstone) in the same step.
         _ = (replaced, clearedEndedMark)
     }
@@ -2856,7 +2794,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // resumes after the query.
         let owedKey = joining.attemptEnd?.membershipItemKey
         let failed = joinWaiters.removeValue(forKey: sessionID)?.prepare(.failure(.disconnected))
-        membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
         #if DEBUG
         noteTakeProbeForTesting("abandon", "unbind")
         #endif
@@ -2943,7 +2880,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         authInfo: AuthenticatedInfo?,
         fallsBackToCachedAuthInfo: Bool
     ) -> PlayerSession {
-        let jwtAuthInfo = authInfo ?? (fallsBackToCachedAuthInfo ? membershipCoordinator.authInfo(for: sessionID) : nil)
+        let jwtAuthInfo = authInfo ?? (fallsBackToCachedAuthInfo ? authInfoBySession[sessionID] : nil)
         let guestSession: PlayerSession? = (requestedPlayerID == nil && jwtAuthInfo == nil)
             ? createGuestSession(sessionID, clientID)
             : nil
@@ -3300,7 +3237,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // earlier one's entry stands, and the earlier disconnect would then end the wrong one
         // (#1159). A retry is a new session.
         if let connectionGeneration, let known = knownConnectionGeneration(of: sessionID), known != connectionGeneration,
-           membershipCoordinator.playerID(for: sessionID) != nil {
+           members.playerID(for: sessionID) != nil {
             staleJoinAttemptsRefused += 1
             return nil
         }
@@ -3320,7 +3257,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // admission would rebind it and leave the first player's entry in the keeper with no
         // session. Refused before the keeper's join, as the router (`sessionToBound`) refuses a
         // joined session.
-        if let bound = membershipCoordinator.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
+        if let bound = members.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
             logger.warning("Join refused: the session is already joined as another player", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "joinedAs": .string(bound.rawValue),
@@ -3556,7 +3493,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // finds no `.joining` mark and returns; the waiter that end resolved is still kept,
             // and nothing else would remove it.
             joinWaiters.removeValue(forKey: sessionID)
-        } else if !isJoiningRecorded(sessionID), membershipCoordinator.playerID(for: sessionID) == nil {
+        } else if !isJoiningRecorded(sessionID), members.playerID(for: sessionID) == nil {
             sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
         }
         // The connection is gone and the join was voided by the cancel that followed it: the
@@ -3571,7 +3508,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private func decideUninsertedJoin(_ record: JoinAttemptRecord, sessionID: SessionID, _ outcome: KeeperJoinOutcome) -> Result<JoinResult?, any Error> {
         // The connection left, or was closed, before the keeper admitted the session.
         if record.state == .started, !record.isLive {
-            if !isJoiningRecorded(sessionID), membershipCoordinator.playerID(for: sessionID) == nil {
+            if !isJoiningRecorded(sessionID), members.playerID(for: sessionID) == nil {
                 sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
             }
             return staleJoinAnswer()
@@ -3605,7 +3542,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // deleted `joinEndAdmit`), and the entry is left by its generation.
             plan.leaveGeneration = entryGeneration
             if record.state == .started, !record.isLive {
-                if !isJoiningRecorded(sessionID), membershipCoordinator.playerID(for: sessionID) == nil {
+                if !isJoiningRecorded(sessionID), members.playerID(for: sessionID) == nil {
                     sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
                 }
                 return (staleJoinAnswer(), nil)
@@ -3635,7 +3572,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // under it (a teardown), and the entry is left after the hold's undo, as the bind
             // found it. Otherwise the binding went first, and the entry is left first.
             var ticketEndedUnderTheMember = false
-            if case .admitted(let generation) = record.state, membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket.entry(generation) {
+            if case .admitted(let generation) = record.state, members.admittedTicket(for: sessionID) == SenderTicket.entry(generation) {
                 ticketEndedUnderTheMember = record.flippedSlot != nil || isJoiningRecorded(sessionID)
             }
             sessionsQuery("joinEnd", .forgetMemberAttempt(sessionID))
@@ -3728,7 +3665,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         var admitted = false, ticketCurrent = false
         if case .admitted(let generation)? = record?.state {
             admitted = true
-            let memberUnderEntry = membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket.entry(generation)
+            let memberUnderEntry = members.admittedTicket(for: sessionID) == SenderTicket.entry(generation)
             if record?.flippedSlot != nil {
                 ticketCurrent = memberUnderEntry && sessionTicket(of: sessionID) != nil
             } else if let joining = joiningSession(of: sessionID) {
@@ -3819,9 +3756,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             adapter.ownEntryLeaves.remove(own)
             // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
             // membership (commit 4c); the failed check already is the step's.
-            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation) {
-                adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID))
-            }
+            adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID, entry: generation))
         }
         guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)
@@ -3946,12 +3881,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// disconnect: the public leave and the profiler's disconnect count.
     func joinEndUndoClosed(_ plan: JoinEndPlan) {
         let sessionID = plan.sessionID
-        discardHeldEvents(of: sessionID, includingQueued: true)
-        discardDeferredInbound(of: sessionID)
-        endSessionOwnState(sessionID) {
-            membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: plan.playerID)
-            membershipCoordinator.unregisterSession(sessionID: sessionID)
+        // One query, the act's first statement (#546 B3-1c PR 1 commit 4c, plan §2.4).
+        let arm = joinWaiters[sessionID]?.timeoutArm
+        if case .sessionEnded(let facts?)? = lagQuery("joinEndUndoClosed", .endSession(sessionID, generation: nil, marksAttemptLeft: false, flipArm: arm)) {
+            finishSessionEnd(sessionID, facts, failingJoinWith: .disconnected)
         }
+        _ = lagQuery("endActions", .actionsEnd(sessionID))
         // The waiter was resolved just above. The join's caller gets the refusal and nobody
         // awaits the flip, so nothing else would remove it.
         joinWaiters.removeValue(forKey: sessionID)
@@ -3984,7 +3919,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// keeper asked again at CanJoin's decision, through `refusesStaleJoin`, #234.)
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if isEnded(sessionID) { return true }
-        if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
+        if members.sessionIDs(for: playerID).contains(where: { member in
             member != sessionID && (memberJoinAttempt(of: member) ?? 0) > attempt
         }) { return true }
         // A newer attempt of the player that is still in flight (#1097, I1): not a member yet.
@@ -4131,12 +4066,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // The sender's membership when the frame was taken, read in this segment: the
             // routing table's call leaves the adapter's executor, so a leave and a join under
             // the same session ID can run before the handler reads the session again (#1039).
-            let admitted = membershipCoordinator.currentMembershipStamp(for: sessionID).flatMap { stamp in
-                membershipCoordinator.clientID(for: sessionID).flatMap { clientID -> InboundSender? in
+            let admitted = members.currentMembershipStamp(for: sessionID).flatMap { stamp in
+                members.clientID(for: sessionID).flatMap { clientID -> InboundSender? in
                     // Every bind writes a sender ticket and every removal of the stamp removes it
                     // (#1055): a stamp without one is a bug, and its frame is dropped as an
                     // unbound session's.
-                    guard let ticket = membershipCoordinator.admittedTicket(for: sessionID) else {
+                    guard let ticket = members.admittedTicket(for: sessionID) else {
                         assertionFailure("a bound session has a sender ticket (#1055)")
                         return nil
                     }
@@ -4213,7 +4148,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // whose session left or joined again since, is dropped and logged at debug. The player
         // and client are the ones the frame was taken under, not read again.
         guard let admitted,
-              membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+              members.currentMembershipStamp(for: sessionID) == admitted.stamp else {
             if logger.logLevel <= .debug {
                 logger.debug("Message received from a session that isn't joined, or isn't the membership it came in under: \(sessionID.rawValue)")
             }
@@ -4356,7 +4291,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                         // is sent only while the session is still the membership the event came
                         // in under, checked in the segment that enqueues it.
                         await holds.at(.clientEventErrorReply)
-                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+                        guard members.currentMembershipStamp(for: sessionID) == admitted.stamp else {
                             logger.debug("Client event error reply dropped: its session isn't the membership the event came in under", metadata: [
                                 "eventType": .string(anyClientEvent.type),
                                 "sessionID": .string(sessionID.rawValue)
@@ -4453,7 +4388,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 eventBody: body,
                 target: target,
                 pendingEventManager: &pendingEventManager,
-                membershipCoordinator: membershipCoordinator,
+                membershipCoordinator: members,
                 digest: digest
             )
             return queued ? .queued : .noRecipient
@@ -4574,10 +4509,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return .deferredBackPressure
         }
         profilerCounters?.setSessionCounts(
-            connected: membershipCoordinator.connectedSessions.count,
-            joined: membershipCoordinator.joinedCount()
+            connected: members.connectedSessions.count,
+            joined: members.joinedCount
         )
-        guard !membershipCoordinator.isEmpty else { return .skipped }
+        guard !members.isEmpty else { return .skipped }
         // Read once: `setDirtyTrackingEnabled` may change `enableDirtyTracking` while the phase runs.
         let clearDirtyFlags = enableDirtyTracking
         let joiners = readyInTurnJoins(limit: joinFlipBudgetForTesting ?? JoinFlipConfig.budget).map { entry in
@@ -4646,7 +4581,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             guard let decision = try eventSendingPipeline.prepareImmediateSend(
                 event: event,
                 target: target,
-                membershipCoordinator: membershipCoordinator
+                membershipCoordinator: members
             ) else {
                 return true  // Target is invalid or stale
             }
@@ -4668,8 +4603,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 ])
 
                 for playerID in playerIDs {
-                    guard let stamp = membershipCoordinator.currentMembershipStamp(for: playerID),
-                          membershipCoordinator.isPlayerCurrent(playerID, expected: stamp.version) else {
+                    guard let stamp = members.currentMembershipStamp(for: playerID),
+                          members.isPlayerCurrent(playerID, expected: stamp.version) else {
                         continue
                     }
                     // The filtered expansion: a joining session gets no `.players` event either.
@@ -4734,18 +4669,24 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         events: PendingEventManager,
         for sessionID: SessionID,
         playerID: PlayerID,
-        endingBefore endIndex: Int
+        endingBefore endIndex: Int,
+        before endFacts: SessionEndFacts? = nil
     ) -> [MessagePackValue] {
-        let clientID = membershipCoordinator.clientID(for: sessionID)
+        // `endFacts`: the session's end already unbound it; its membership is read as it was before
+        // (K2), what its step returned; every other session and player as it is now.
+        let members = self.members
+        let clientID = endFacts.map { $0.clientID } ?? members.clientID(for: sessionID)
         return events.pendingTargetedBodies(
             for: sessionID,
             playerID: playerID,
             clientID: clientID,
-            isSessionCurrent: { sessionID, version in
-                membershipCoordinator.isSessionCurrent(sessionID, expected: version)
+            isSessionCurrent: { session, version in
+                if let endFacts, session == sessionID { return endFacts.sessionVersion == version }
+                return members.isSessionCurrent(session, expected: version)
             },
-            isPlayerCurrent: { playerID, version in
-                membershipCoordinator.isPlayerCurrent(playerID, expected: version)
+            isPlayerCurrent: { player, version in
+                if let endFacts, player == endFacts.player { return endFacts.playerVersion == version }
+                return members.isPlayerCurrent(player, expected: version)
             },
             endingBefore: endIndex
         )
@@ -5379,13 +5320,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         var trackable = Set<SessionID>()
         for sessionID in received { // unordered: into-set-or-dict
             guard !isEnded(sessionID), !isJoiningRecorded(sessionID),
-                  let playerID = membershipCoordinator.playerID(for: sessionID),
+                  let playerID = members.playerID(for: sessionID),
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
             trackable.insert(sessionID)
         }
         var resyncEligible = Set<SessionID>()
         for sessionID in planned.resyncs.keys where received.contains(sessionID) { // unordered: into-set-or-dict
-            guard let playerID = membershipCoordinator.playerID(for: sessionID),
+            guard let playerID = members.playerID(for: sessionID),
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
             resyncEligible.insert(sessionID)
         }
@@ -5459,8 +5400,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// destroy calls `onLandDestroyed`.
     func closeSessionsForLandFailure(_ failure: LandFailure) async {
         await holds.at(.landFailureClose)
-        let sessions = membershipCoordinator.connectedSessions
-            .union(membershipCoordinator.joinedSessions)
+        let sessions = (members.connectedSessions + members.joinedSessions)
             .sorted { $0.rawValue < $1.rawValue }
         var closes: [(SessionID, UInt64?)] = []
         for sessionID in sessions {
@@ -5695,7 +5635,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // clear and seed, or in the leave's clear).
             let recipientSet = Set(digest.recipients)
             let departed = syncStreamViewPlayers.filter { // unordered: into-set-or-dict
-                !recipientSet.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
+                !recipientSet.contains($0) && digest.seeds[$0] == nil && members.sessionIDs(for: $0).isEmpty
             }
             let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil } // unordered: into-set-or-dict
             let unverified = digest.recipients.filter { syncStreamUnverifiedPlayers.contains($0) }
@@ -5960,8 +5900,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// This cycle's recipients, in membership order (sorted by player, then session: #1105).
     private func syncPhaseRecipients() -> [SyncPhaseRecipient] {
         var recipients: [SyncPhaseRecipient] = []
-        recipients.reserveCapacity(membershipCoordinator.joinedCount())
-        for (sessionID, playerID) in membershipCoordinator.allJoinedEntries() {
+        recipients.reserveCapacity(members.joinedCount)
+        for (sessionID, playerID) in members.allJoinedEntries() {
             if initialSyncingPlayers.contains(playerID) || isJoiningRecorded(sessionID) {
                 continue
             }
@@ -7423,22 +7363,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Check if a session is connected (but may not have joined)
     func _isConnectedImpl(sessionID: SessionID) -> Bool {
-        membershipCoordinator.hasClient(sessionID: sessionID)
+        members.hasClient(sessionID)
     }
 
     /// Check if a session has joined
     func _isJoinedImpl(sessionID: SessionID) -> Bool {
-        membershipCoordinator.hasPlayer(sessionID: sessionID)
+        members.hasPlayer(sessionID)
     }
 
     /// Get the playerID for a session (if joined)
     func _getPlayerIDImpl(for sessionID: SessionID) -> PlayerID? {
-        membershipCoordinator.playerID(for: sessionID)
+        members.playerID(for: sessionID)
     }
 
     /// Get all sessions for a playerID
     func _getSessionsImpl(for playerID: PlayerID) -> [SessionID] {
-        membershipCoordinator.sessionIDs(for: playerID)
+        members.sessionIDs(for: playerID)
     }
 
 }
@@ -7512,7 +7452,7 @@ extension TransportAdapter {
             freezeToken: record.token,
             tickId: settled.facts.tickId,
             playerID: playerID?.rawValue,
-            membershipChanged: membershipCoordinator.membershipEpoch != settled.facts.membershipEpoch,
+            membershipChanged: members.membershipChangeCount != settled.facts.membershipEpoch,
             state: snapshot.values
         )
     }
@@ -7748,8 +7688,8 @@ extension TransportAdapter {
         guard debugIsCurrent(settle.generation) else { return .refused(.notCurrent) }
         guard !outputGate.isClosed, !outboundWriter.isFinished else { return .refused(.outputClosed) }
         guard !hasPendingStateElement else { return .refused(.writerBusy) }
-        let membershipEpoch = membershipCoordinator.membershipEpoch
-        guard !membershipCoordinator.isEmpty else { return .empty(membershipEpoch: membershipEpoch) }
+        let membershipEpoch = members.membershipChangeCount
+        guard !members.isEmpty else { return .empty(membershipEpoch: membershipEpoch) }
         // Read once, as the ordinary phase does.
         let clearDirtyFlags = enableDirtyTracking
         do {

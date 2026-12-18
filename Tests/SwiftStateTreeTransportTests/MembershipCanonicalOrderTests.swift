@@ -16,20 +16,20 @@ struct MembershipCanonicalOrderTests {
 
     @Test("a player's sessions come back sorted by session ID")
     func playerSessionsAreSorted() {
-        let membership = MembershipCoordinator()
+        var membership = AdapterSessions()
         let player = PlayerID("p")
         for n in registerOrder {
-            _ = membership.registerPlayer(sessionID: SessionID("s\(n)"), playerID: player, authInfo: nil, ticket: .unfenced)
+            _ = membership.registerPlayer(SessionID("s\(n)"), player, ticket: .unfenced)
         }
         #expect(membership.sessionIDs(for: player).map(\.rawValue) == ["s1", "s2", "s3", "s4", "s5"])
     }
 
     @Test("a client with several sessions answers its lowest session ID")
     func clientSessionIsTheLowest() {
-        let membership = MembershipCoordinator()
+        var membership = AdapterSessions()
         let client = ClientID("c")
         for n in registerOrder {
-            membership.registerClient(sessionID: SessionID("s\(n)"), clientID: client)
+            membership.registerClient(SessionID("s\(n)"), client)
         }
         #expect(membership.sessionID(for: client)?.rawValue == "s1")
     }

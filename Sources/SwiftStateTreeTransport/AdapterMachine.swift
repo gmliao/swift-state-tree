@@ -205,7 +205,7 @@ package struct AdapterMachine: FlowHost {
         /// Clean up the old identity and stage the close in the same step.
         /// `owedKey`: the attempt whose owed router answer `denial` answers; the denial goes only
         /// when that attempt still owes it here (#546 B3-1c PR 1).
-        case endSuperseded(SessionID, generation: UInt64?, denial: Data?, owedKey: UInt64?, arm: UInt64?)
+        case endSuperseded(SessionID, denial: Data?, owedKey: UInt64?, arm: UInt64?)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
@@ -593,17 +593,22 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
-        case let .endSuperseded(session, generation, prebuiltDenial, owedKey, arm):
-            let denial = owedKey.map { sessions.takeOwed(session, $0) } == true ? prebuiltDenial : nil
-            _ = sessions.apply(.dropJoining(session))
-            _ = sessions.apply(.endTicketAndGeneration(session))
-            _ = sessions.apply(.endTakenOver(session))
+        case let .endSuperseded(session, prebuiltDenial, owedKey, arm):
+            // The supersede's whole end, one step (#546 B3-1c PR 1 commit 4c): the unbind, the
+            // session's own state and its owed answer (`AdapterSessions.endSession`), its flip
+            // timer, inbound queue, lag and actions, and the close command. The denial goes
+            // only when the attempt `owedKey` still owed the answer here.
+            // Another owner ended it first (a removal stepped at this query's take, row D-mail):
+            // nothing to end, no second denial or close.
+            guard sessions.players[session] != nil,
+                  var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false) else { return .sessionEnded(nil) }
+            let denial = owedKey != nil && facts.owedKey == owedKey ? prebuiltDenial : nil
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
-            let dropped = endInboundQueue(session)
+            facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
             _ = endActions(session, &turn)
-            turn.owe(.supersedeClose(session, generation: generation, denial: denial))
-            return .count(dropped)
+            turn.owe(.supersedeClose(session, generation: facts.closeGeneration, denial: denial))
+            return .sessionEnded(facts)
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):

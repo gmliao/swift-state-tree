@@ -196,7 +196,7 @@ package enum SessionsWrite: Sendable {
     /// The join end registered the session: only while `ticket`'s join is still joining (`.took`).
     case markJoinRegistered(SessionID, ticket: SessionTicket)
     /// The keeper's leave of a failed join's own entry returned.
-    case markOwnLeaveReturned(SessionID)
+    case markOwnLeaveReturned(SessionID, entry: Epoch)
     /// The flip commit found the owed answer taken by another owner: the join fails.
     case failFlip(SessionID)
     /// The flip commit's flip: the join leaves `joining` (`.joining` with what it held).
@@ -215,9 +215,18 @@ package enum SessionsWrite: Sendable {
     case endTicket(SessionTicket)
     /// An admission bound in the keeper's step: the tombstone goes, `generation` (when known)
     /// replaces the session's; answers what it replaced, for `undoBind`.
-    case bindInStep(SessionID, generation: UInt64?)
+    case bindInStep(SessionID, generation: UInt64?, client: ClientID?)
     case undoBind(SessionID, written: UInt64?, replaced: UInt64?, clearedEndedMark: Bool)
     case resetEnded(capacity: Int)
+    // Membership (commit 4c).
+    case connectClient(SessionID, ClientID)
+    /// `.stamp`.
+    case registerPlayer(SessionID, PlayerID, ticket: SenderTicket)
+    /// `.slot`.
+    case allocatePlayerSlot(accountKey: String, PlayerID)
+    /// Releases the player's slot when no session of the player is bound and no live attempt
+    /// other than `ending`'s names the player.
+    case releaseSlotIfUnused(PlayerID, endingAttemptOf: SessionID?)
 }
 
 package enum SessionsAnswer: Sendable {
@@ -230,6 +239,8 @@ package enum SessionsAnswer: Sendable {
     case attempt(JoinAttemptProjection?)
     case joining(JoiningDecision?)
     case finalFrame(FinalFrameFacts?)
+    case stamp(MembershipStamp)
+    case slot(Int32)
 }
 
 extension AdapterSessions {
@@ -307,8 +318,9 @@ extension AdapterSessions {
             guard joining[s]?.ticket == ticket else { return .took(false) }
             joining[s]?.inTurn.transportRegistered = true
             return .took(true)
-        case .markOwnLeaveReturned(let s):
-            if joining[s]?.inTurn.failed == true { joining[s]?.inTurn.ownLeaveReturned = true }
+        case let .markOwnLeaveReturned(s, entry):
+            // Review N4: the entry check is the step's, with the failed one.
+            if admittedTickets[s] == .entry(entry), joining[s]?.inTurn.failed == true { joining[s]?.inTurn.ownLeaveReturned = true }
         case .flip(let s):
             return .joining(joining.removeValue(forKey: s))
         case let .noteFlippedSlot(s, slot):
@@ -317,6 +329,7 @@ extension AdapterSessions {
             let replaced = routerAnswerOwed.updateValue(key, forKey: s)
             return .owedKey(replaced == key ? nil : replaced)
         case let .abandonJoin(s, ticket, owedKey):
+            removeJoinedPlayer(s)
             joining.removeValue(forKey: s)
             let took = owedKey.map { takeOwed(s, $0) } ?? false
             _ = tickets.end(ticket)
@@ -361,7 +374,8 @@ extension AdapterSessions {
             return .ticket(tickets.issue(SessionLifeKey(s)))
         case .endTicket(let ticket):
             _ = tickets.end(ticket)
-        case let .bindInStep(s, generation):
+        case let .bindInStep(s, generation, client):
+            if let client { registerClient(s, client) }
             let cleared = ended.contains(s)
             ended.remove(s)
             let replaced = connectionGenerations[s]
@@ -374,6 +388,16 @@ extension AdapterSessions {
         case let .undoBind(s, written, replaced, cleared):
             if let written, connectionGenerations[s] == written { connectionGenerations[s] = replaced }
             if cleared { ended.insert(s) }
+        case let .connectClient(s, c):
+            connectClient(s, c)
+        case let .registerPlayer(s, p, ticket):
+            return .stamp(registerPlayer(s, p, ticket: ticket))
+        case let .allocatePlayerSlot(key, p):
+            return .slot(allocatePlayerSlot(accountKey: key, for: p))
+        case let .releaseSlotIfUnused(p, ending):
+            guard sessionsByPlayer[p] == nil else { break }
+            if joinAttempts.contains(where: { $0.key != ending && $0.value.isLive && $0.value.names(p) }) { break } // unordered: count-contains
+            releasePlayerSlot(p)
         case .resetEnded(let capacity):
             ended = EndedSessionSet(capacity: capacity)
         }
@@ -503,6 +527,8 @@ extension AdapterSessions {
 @PlainData
 package struct SessionEndFacts: Sendable {
     let player: PlayerID?
+    /// The generation a close of the session carries, read before the end removed it.
+    let closeGeneration: UInt64?
     let clientID: ClientID?
     let sessionVersion: UInt64?
     let playerVersion: UInt64?
@@ -538,7 +564,9 @@ extension AdapterSessions {
         if case .entry(let entry)? = admittedTickets[s] { memberEntry = entry } else { memberEntry = nil }
         let player = players[s]
         let facts = SessionEndFacts(
-            player: player, clientID: clients[s], sessionVersion: versionBySession[s],
+            player: player,
+            closeGeneration: connectionGenerations[s] ?? attempt.flatMap { $0.isLive ? $0.connectionGeneration : nil },
+            clientID: clients[s], sessionVersion: versionBySession[s],
             playerVersion: player.flatMap { versionByPlayer[$0] }, memberEntry: memberEntry,
             attemptInFlight: attempt != nil, startedAttemptKey: startedKey,
             joining: joining.removeValue(forKey: s), owedKey: routerAnswerOwed.removeValue(forKey: s)
