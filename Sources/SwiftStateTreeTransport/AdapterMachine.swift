@@ -337,6 +337,9 @@ package struct AdapterMachine: FlowHost {
     package typealias FlowAccess = AdapterAccess
 
     package var flows: FlowTable<AdapterMachine> = FlowTable()
+    #if DEBUG
+    private(set) var flipCancelsForTesting: Int = 0
+    #endif
     /// Each lag sync's epoch, by instance, from its begin until its worker returned: a named end
     /// (`.endLagSyncs`) drops the record at once, but the worker is out until its result or its
     /// abandonment retires the request (`flows.retiring`).
@@ -477,6 +480,9 @@ package struct AdapterMachine: FlowHost {
             _ = turn.start(.flipTimer(arm))
             turn.timer(at: due, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
         case .cancelFlipTimeout(let arm):
+            #if DEBUG
+            flipCancelsForTesting += 1
+            #endif
             if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
         case let .flipTimeoutDue(arm, session, ticket):
             turn.emit(.flipTimeoutDue(session, ticket: ticket), for: .flipTimer(arm))

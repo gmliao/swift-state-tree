@@ -226,6 +226,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         for command in owed {
             switch command {
             case let .flipTimedOut(session, ticket):
+                #if DEBUG
+                commitSeamsForTesting.removeValue(forKey: .beforeFlipTimeoutDelivery)?(self)
+                flipTimeoutDeliveriesForTesting?[ticket, default: 0] += 1
+                #endif
                 // The commit marked the record failed. Only discard this admission's buffers.
                 if joiningHosts[session]?.ticket == ticket {
                     discardHeldEvents(of: session, includingQueued: false)
@@ -334,7 +338,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// after it read its timeout's due instant and before the arm reaches the adapter's core
     /// (#1625 C3): a row moves its clock there to stand for an arm the core takes later than the
     /// read (a deferred nested entry, #1625 PR B).
-    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue, beforeFlipTimerArm }
+    /// The timeout seam sees the committed record before any host work or waiter notification.
+    package enum CommitSeamPoint: Hashable, Sendable {
+        case afterPlan, beforeEnqueue, beforeFlipTimerArm, beforeFlipTimeoutDelivery
+    }
 
     /// Tests only: each runs once, synchronously, at its point, on the adapter's actor. Nothing
     /// can await there, so what it does happens inside that segment.
@@ -395,6 +402,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// Tests only (#546 B3-3d row r23e, abandon): for each session whose in-turn join was
     /// abandoned with a routed attempt, whether that abandon took the owed answer.
     private(set) var abandonTakesForTesting: [SessionID: Bool] = [:]
+
+    // Count actual deliveries separately from waiter failures. A stale command can miss its waiter.
+    var flipTimeoutDeliveriesForTesting: [SessionTicket: Int]?
+
+    func flipArmForTesting(_ session: SessionID) -> UInt64? { joinWaiters[session]?.timeoutArm }
 
     /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
     func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
@@ -3924,10 +3936,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             inboundDroppedForJoiningSessions += 1
             return
         }
-        if let inTurn = joiningSession(of: sessionID)?.inTurn {
-            deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
-            return
-        }
+        if deferJoiningFrame(message, from: sessionID) { return }
         // Step 4 (#1312 M1, §2.4): the core's queue, read in this segment. An entry exists while
         // its drain runs, also with its last frame popped and not yet dispatched (row m1-end).
         if let queued = lagRead("inboundQueueView", { $0.inboundQueueView(sessionID) }) ?? nil {
@@ -3935,6 +3944,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             return
         }
         await dispatchInbound(message, from: sessionID)
+    }
+
+    /// Decide the joining path synchronously, including while a committed timeout awaits delivery.
+    func deferJoiningFrame(_ message: Data, from sessionID: SessionID) -> Bool {
+        guard let inTurn = joiningSession(of: sessionID)?.inTurn else { return false }
+        deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
+        return true
     }
 
     /// A joining session's frame: deferred to its flip, within the bound. Over it, the join
