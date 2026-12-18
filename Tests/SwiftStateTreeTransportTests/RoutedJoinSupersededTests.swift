@@ -1384,7 +1384,12 @@ struct RoutedJoinWriterDropTests {
             #expect(atEnqueue.tookAndFlipped, "the commit hadn't taken the answer and flipped A before the drop: \(String(describing: atEnqueue.seen.withLock { $0 }))")
         }
         await adapter.setJoinFlipHeldForTesting(false)
-        return await connection.events
+        let events = await connection.events
+        // The drop's close by ID (#1399 M2), and the land didn't fail (#1711 r1, kit #9: the owed
+        // close, lost, would leave no close; a refused owe would fail the land).
+        #expect(events.last == "close:\(SessionClose.normal.code)", "\(events)")
+        #expect(adapter.outputGate.failure == nil, "the drop failed the land")
+        return events
     }
 
     @Test("r23h (writer drop): a frame to the joining session is dropped over the ceiling: the close, and nothing after it")
@@ -2266,7 +2271,11 @@ struct RefusedSupersedeLandFailsTests {
         _ = await direct.value
         // The invariant first, the contract: exactly one end of the session, one close, at
         // most one router answer, nothing on the wire after the close, and the land failed with
-        // `keeperReentry`.
+        // `keeperReentry`. Drained first, so a second end's close would show (#1711 r1).
+        await adapter.waitForOutboundIdleForTesting()
+        await adapter.waitForDetachedClosesForTesting()
+        #expect(await adapter.sessionsRemovedByHost == 1, "not one end by the removal")
+        #expect(await adapter.supersededSessionCount == 0, "the refused supersede ended the session")
         let events = await connection.events
         #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
         #expect(events.filter { $0.hasPrefix("error:") }.count <= 1, "\(events)")

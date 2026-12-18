@@ -75,8 +75,7 @@ package struct AdapterTestPort: Sendable {
         writer.barrierForHarness(hold)
     }
 
-    #if DEBUG
-    /// Scope both injections to one retirement on the adapter's executor.
+    /// Scope both injections to one retirement on the adapter's executor (both configurations).
     static func withSupersedeProbes(
         on adapter: isolated TransportAdapter, refusal: TransportAdapter.SupersedeRefusal?,
         afterPreflight: (@Sendable () -> Void)?, _ body: (isolated TransportAdapter) -> Void
@@ -89,7 +88,6 @@ package struct AdapterTestPort: Sendable {
         }
         body(adapter)
     }
-    #endif
 
     /// Waits until the adapter's core is settled (`AdapterMachine.harnessSettle`), answered in the
     /// segment that leaves it so. `hung`: `bound` ran out first.

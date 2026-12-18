@@ -20,4 +20,19 @@ struct IdentifierOrderTests {
         let players = Self.raws.map { PlayerID($0) }
         #expect(players.sorted().map(\.rawValue) == players.map(\.rawValue).sorted())
     }
+
+    /// The property `SortedMap` relies on (#1711 r1): canonically equivalent raw values (NFC "é"
+    /// and NFD "e" + U+0301) are equal, hash alike, and neither is less, for each type.
+    @Test("An NFC/NFD pair: equal, same hash, neither less")
+    func canonicalEquivalence() {
+        let nfc = "\u{E9}", nfd = "e\u{301}"
+        func check<T: Hashable & Comparable>(_ a: T, _ b: T, _ name: String) {
+            #expect(a == b, "\(name): not equal")
+            #expect(a.hashValue == b.hashValue, "\(name): different hashes")
+            #expect(!(a < b) && !(b < a), "\(name): one is less")
+        }
+        check(SessionID(fixed: nfc), SessionID(fixed: nfd), "SessionID")
+        check(ClientID(nfc), ClientID(nfd), "ClientID")
+        check(PlayerID(nfc), PlayerID(nfd), "PlayerID")
+    }
 }
