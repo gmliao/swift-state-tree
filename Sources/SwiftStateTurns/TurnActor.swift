@@ -63,7 +63,7 @@ extension TurnActor where M.Owed == Never {
 }
 
 extension TurnActor {
-    public func refusedOwed(_ dropped: [M.Owed]) {
+    @inlinable public func refusedOwed(_ dropped: [M.Owed]) {
         preconditionFailure("TurnActor: a nested send owed \(dropped.count) command(s); its host must override refusedOwed (#546 B3-1c 0a H3)")
     }
 }
