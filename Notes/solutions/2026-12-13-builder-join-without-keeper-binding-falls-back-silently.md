@@ -21,6 +21,8 @@ related:
   - "#1447"
 ---
 
+> **Superseded (2026-12-18):** #1648 deleted the not-in-turn join and #1697 removed `completedInTurn`, so this fallback can't happen and the advice below to assert `completedInTurn` no longer applies; the lesson (a path chosen by a missing precondition should refuse loudly) stands.
+
 ## Problem
 
 A test fixture moved to the in-turn join by passing a JoinResponse builder to `TransportAdapter.performJoin(joinResponse:)`, but its keeper was never given the adapter as its transport (`keeper.setTransport(adapter)`). The join didn't fail. It answered with `completedInTurn == false` and the session stayed joining, so a row that looked migrated still ran the not-in-turn path. In a trial move of the shared helper `simulateRouterJoin` onto the builder join (not on main yet), 156 tests across 15 files failed with sessions that never received a frame. One #1447 row (`ConnectReplacesCachedAuthenticationTests`) passed while silently downgraded.

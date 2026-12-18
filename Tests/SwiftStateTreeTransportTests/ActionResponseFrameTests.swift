@@ -214,8 +214,7 @@ struct ActionResponseFrameTests {
         let adapter = land.adapter
 
         let session = SessionID("s1")
-        let joined = try #require(try await land.join("p1", session: session.rawValue, client: "c1"))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await land.join("p1", session: session.rawValue, client: "c1"))
         #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
         let envelope = ActionEnvelope(

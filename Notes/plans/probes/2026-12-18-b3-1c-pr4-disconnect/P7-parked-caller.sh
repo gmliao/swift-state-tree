@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+{
+    echo '# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter.swift'
+    git show c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter.swift | nl -ba | sed -n '1586,1604p;1752,1768p;1779,1784p;1954,1971p'
+    echo '# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift'
+    git show c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift | nl -ba | sed -n '119,140p'
+    echo '# c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine.swift'
+    git show c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine.swift | nl -ba | sed -n '445,452p'
+    echo '# c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift'
+    git show c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift | nl -ba | sed -n '176,181p;197,200p'
+    echo '# c38d982bc:Sources/SwiftStateTree/Runtime/KeeperOwner.swift'
+    git show c38d982bc:Sources/SwiftStateTree/Runtime/KeeperOwner.swift | nl -ba | sed -n '276,301p'
+    echo '# c38d982bc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift'
+    git show c38d982bc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift | nl -ba | sed -n '484,502p;557,593p'
+    echo '# c38d982bc:Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift'
+    git show c38d982bc:Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift | nl -ba | sed -n '600,623p'
+    echo '# c38d982bc:Tests/SwiftStateTurnsTests/MembershipModelTests.swift'
+    git show c38d982bc:Tests/SwiftStateTurnsTests/MembershipModelTests.swift | nl -ba | sed -n '504,527p'
+} | sed -E 's/[[:space:]]+$//; /^[[:space:]]*[0-9]+$/d; s/^[[:space:]]+//'

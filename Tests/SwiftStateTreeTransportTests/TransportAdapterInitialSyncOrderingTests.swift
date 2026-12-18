@@ -69,12 +69,11 @@ func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
     // "During the join": admitted (OnJoin applied), its flip held, so its JoinResponse and
     // firstSync aren't out yet. A sync runs to its end in that window.
     await adapter.setJoinFlipHeldForTesting(true)
-    let admitted = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
+    _ = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
         playerSession: PlayerSession(playerID: "player-1", deviceID: "device-1", metadata: [:]),
         clientID: clientID, sessionID: sessionID, authInfo: nil,
         joinResponse: testJoinResponseBuilder(landID: "ordering-test")
     ))
-    #expect(admitted.completedInTurn)
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
 
@@ -153,12 +152,11 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
     // "During the join": admitted (OnJoin applied), its flip held, so its JoinResponse and
     // firstSync aren't out yet. A sync runs to its end in that window.
     await adapter.setJoinFlipHeldForTesting(true)
-    let admitted = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
+    _ = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
         playerSession: PlayerSession(playerID: "player-1", deviceID: "device-1", metadata: [:]),
         clientID: clientID, sessionID: sessionID, authInfo: nil,
         joinResponse: testJoinResponseBuilder(landID: "skip-test")
     ))
-    #expect(admitted.completedInTurn)
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
     // The sync skipped the joiner: nothing went to it while it was initial syncing.

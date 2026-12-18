@@ -1,0 +1,7 @@
+# commit 1d3ae8ec40483c8603b3bb69839c3df2801d8fe5 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# macOS · swiftc -swift-version 6, outside the package
+["plain:plain"] ["commitSingle:commit"] ["commitMulti:commit"] ["owingSingle:commitOwing"] ["owingMulti:commitOwing"] ["owingImplicit:commitOwing"] ["owingNone:commitOwing"]
+# negative: an owing apply on a link that isn't the commit
+refused.swift rejected:
+error: cannot convert value of type 'FlowOwing<Int, String>' to closure result type 'Int'
+error: cannot convert value of type 'FlowOwing<Int, String>' to closure result type 'Int'

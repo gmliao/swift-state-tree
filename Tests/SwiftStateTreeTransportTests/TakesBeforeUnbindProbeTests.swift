@@ -137,10 +137,11 @@ struct TakesBeforeUnbindProbeTests {
         await f.keeper.forceShutdown()
     }
 
-    /// The cloud review on #546 B3-1c PR 1: a retire stepped inside a keeper step is deferred to
-    /// a later adapter job (`runDeferredRetires`, from a Task), so `endServerClosedSession` also
-    /// runs from host code, out of any segment, where its query takes the mailbox.
-    @Test("caller host: the host's removal via a deferred retire (out of the keeper's step)")
+    /// The cloud review on #546 B3-1c PR 1: `endServerClosedSession` also runs from host code,
+    /// out of any segment, where its query takes the mailbox. The retirement's deferral is gone
+    /// on main (#1625 PR C: `keeperStepDepth`, `deferredRetires`), so the row calls the
+    /// retirement from host code directly.
+    @Test("caller host: the host's removal from host code (out of the keeper's step)")
     func hostRemovalDeferred() async throws {
         let f = try await TakeProbeFixture()
         guard await f.joining("s1", as: "p1") != nil else {
@@ -153,11 +154,10 @@ struct TakesBeforeUnbindProbeTests {
             await f.keeper.forceShutdown()
             return
         }
-        await f.adapter.retireAsIfInKeeperStep(PlayerID("p1"), generation)
-        await f.adapter.waitForDeferredRetiresRun()
+        await f.adapter.retireSessions(of: PlayerID("p1"), entry: generation)
         let takes = await f.takesBeforeUnbind("serverClosed")
-        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the deferred retire didn't run")
-        #expect(takes == 0, "the deferred host removal took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "control: the host retire didn't run")
+        #expect(takes == 0, "the host removal took the mailbox \(String(describing: takes)) time(s) before its unbind")
         await f.keeper.forceShutdown()
     }
 
@@ -182,16 +182,9 @@ struct TakesBeforeUnbindProbeTests {
 }
 
 private extension TransportAdapter {
-    /// A retire stepped while the adapter is inside a keeper step: deferred to a later job.
     /// The retirement a kick's step makes, called directly from host code.
     func supersedeOutOfStep(_ player: PlayerID, _ session: SessionID, _ generation: Epoch) {
         retireSessionIsolated(playerID: player, sessionID: session, entryGeneration: generation, joiningSessionID: SessionID("next"), clears: SyncStreamClearSink(recordsSyncStream: false))
-    }
-
-    func retireAsIfInKeeperStep(_ player: PlayerID, _ generation: Epoch) {
-        keeperStepDepth += 1
-        retireSessions(of: player, entry: generation)
-        keeperStepDepth -= 1
     }
 }
 #endif

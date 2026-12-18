@@ -31,7 +31,8 @@ struct JoinAnswerCensusTests {
             "joinEndFinish", "checkJoinAnswerCell", "joinAnswerCellDisagreement", "needsEntryRead",
             "bindActRan", "proceedToBind", "answerJoinEnd", "refuseJoinEndAsStale",
             "sendingJoinResponse", "joinResponseSent", "sendingInitialSync", "sendJoinResponse",
-            "syncStateForNewPlayerNotInTurn",
+            // #1333: the legacy join's entries.
+            "syncStateForNewPlayer", "completedInTurn",
         ]
         var found: [String] = []
         for (name, text) in try Self.sources() {

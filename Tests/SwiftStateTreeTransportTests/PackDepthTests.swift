@@ -144,8 +144,7 @@ private struct DeepStateLand {
             definition, initialState: PackDepthState(), transport: transport, landID: definition.id,
             transportEnvConfig: AdapterTestHarness<PackDepthState>.bareAdapterEnvConfig(),
             adapterOptions: AdapterTestOptions(encodingConfig: .messagepack))
-        let joined = try #require(try await harness.join("p1", session: "s1", client: "c1"))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join("p1", session: "s1", client: "c1"))
         #expect(await withinHangBound { await harness.adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         return DeepStateLand(harness: harness, transport: transport)
     }

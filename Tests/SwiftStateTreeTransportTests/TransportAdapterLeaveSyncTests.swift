@@ -66,11 +66,9 @@ func testPlayerLeaveTriggersSync() async throws {
     await transportAdapter.onConnect(sessionID: bobSession, clientID: ClientID("bob-client"))
     
     // Simulate routers handling joins
-    let aliceJoined = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
-    #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
     
-    let bobJoined = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
-    #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
     
     // Verify both players are in state
     // Note: playerID is generated from sessionID if not provided
@@ -129,14 +127,11 @@ func testMultiplePlayersLeave() async throws {
     await transportAdapter.onConnect(sessionID: charlieSession, clientID: ClientID("charlie-client"))
     
     // Simulate routers handling joins
-    let aliceJoined = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
-    #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
     
-    let bobJoined = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
-    #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
     
-    let charlieJoined = try #require(try await harness.join(charlieSession.rawValue, session: charlieSession.rawValue, client: "charlie-client", connect: false))
-    #expect(charlieJoined.completedInTurn, "charlie's join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(charlieSession.rawValue, session: charlieSession.rawValue, client: "charlie-client", connect: false))
     
     // Note: playerID is generated from sessionID if not provided
     let alicePlayerID = PlayerID(aliceSession.rawValue)

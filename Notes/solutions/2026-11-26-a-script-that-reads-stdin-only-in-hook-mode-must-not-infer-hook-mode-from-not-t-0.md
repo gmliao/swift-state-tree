@@ -36,5 +36,6 @@ Git writes every ref line before it starts the hook, so the first line is there 
 ## Prevention
 
 - A script that reads stdin only in some mode takes the mode from something it was told (an argument, a variable the hook sets), or bounds its first read. It never infers the mode from `! -t 0`.
+- When testing a background command with a pipe, pass stdin explicitly (`command <&0 &`). With job control off, Bash otherwise gives the command `/dev/null` as stdin, so the test can see EOF even while the pipe stays open.
 - Test the other mode too: a self-test case whose stdin is a pipe that stays open until the run ends (a holder that exits when a file appears, so the case leaves no orphan process).
 - A flag passed by `.git/hooks/pre-push` would work but sits in each clone's untracked hook file; every clone would need an update.
