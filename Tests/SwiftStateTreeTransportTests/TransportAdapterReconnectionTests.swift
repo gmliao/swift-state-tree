@@ -307,8 +307,7 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
     
     // Act 2: Join as the router does
-    let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
     
     // Verify player is in state
     let stateAfterJoin = try await harness.land.state
@@ -327,8 +326,7 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
     await adapter.onConnect(sessionID: rejoinSession, clientID: clientID)
     
     // Act 5: Rejoin as the router does
-    let rejoined = try #require(try await harness.join(playerID.rawValue, session: rejoinSession.rawValue, client: clientID.rawValue, connect: false))
-    #expect(rejoined.completedInTurn, "the rejoin took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(playerID.rawValue, session: rejoinSession.rawValue, client: clientID.rawValue, connect: false))
     
     // Verify player is back in state
     let stateAfterRejoin = try await harness.land.state

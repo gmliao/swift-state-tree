@@ -77,8 +77,7 @@ private struct Harness {
     }
 
     mutating func join(_ n: Int) async throws {
-        let joined = try #require(try await rig.join("p\(n)", session: "s\(n)", client: "c\(n)"))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await rig.join("p\(n)", session: "s\(n)", client: "c\(n)"))
         views[SessionID("s\(n)")] = SnapshotClientView()
     }
 

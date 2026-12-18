@@ -107,8 +107,7 @@ struct CollidingKeysTests {
                 try await harness.join("p1", session: "s1", client: "c1")
             }
         } else {
-            let joined = try #require(try await harness.join("p1", session: "s1", client: "c1"))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            _ = try #require(try await harness.join("p1", session: "s1", client: "c1"))
             // The join's own tick added the first key; one key converts.
             #expect(keeper.failure == nil, "one key converts")
             // The first view left the writer: the next tick's sync isn't deferred behind it.

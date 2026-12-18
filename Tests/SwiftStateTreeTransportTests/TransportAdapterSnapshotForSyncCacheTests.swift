@@ -75,8 +75,7 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
     let session = SessionID("s1")
     let client = ClientID("c1")
     let player = PlayerID("p1")
-    let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
-    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    _ = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
     await adapter.waitForOutboundIdleForTesting()
     // Drop the initial join snapshot (which legitimately includes "tick") so the next decode
     // reflects only what the first *regular* sync below actually sent.

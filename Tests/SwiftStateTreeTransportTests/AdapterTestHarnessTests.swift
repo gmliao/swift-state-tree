@@ -49,8 +49,7 @@ struct AdapterTestHarnessTests {
     @Test("the harness's join through the adapter completes in turn, with a JoinResponse", arguments: [false, true])
     func joinCompletesInTurn(tick: Bool) async throws {
         let harness = try await AdapterTestHarness(adapterHarnessLand(tick: tick), initialState: AdapterHarnessState(), hangBound: testHangBound)
-        let result = try #require(try await harness.join("p1", session: "s1"), "the adapter's join returned no result")
-        #expect(result.completedInTurn, "the harness's join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join("p1", session: "s1"), "the adapter's join returned no result")
         try await harness.land.finish()
     }
 
@@ -65,8 +64,7 @@ struct AdapterTestHarnessTests {
         #expect(await harness.adapter.getMessageEncoding() == TransportEncodingConfig.messagepack.message.rawValue)
         let pinned = AdapterTestHarness<AdapterHarnessState>.pinnedEnvConfig()
         #expect(await harness.adapter.usesSyncTablesForTesting() == pinned.useSyncTables)
-        let joined = try #require(try await harness.join("p1", session: "s1"))
-        #expect(joined.completedInTurn)
+        _ = try #require(try await harness.join("p1", session: "s1"))
         try await harness.land.advance(until: "p1's OnJoin", within: .ticks(2)) { $0.joins == 1 }
         try await harness.land.finish()
     }
@@ -100,7 +98,6 @@ struct AdapterTestHarnessTests {
             return
         }
         #expect(result.playerID == PlayerID("p9"))
-        #expect(result.completedInTurn, "the join took the not-in-turn path")
         #expect(await harness.land.settle() == .settled)
         #expect(try await harness.land.state.joins == 1)
         try await harness.land.finish()

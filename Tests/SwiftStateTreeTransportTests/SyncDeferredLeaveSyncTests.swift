@@ -72,8 +72,8 @@ private extension DirtyIdentityRun {
             clientID: client, sessionID: session, authInfo: nil,
             joinResponse: testJoinResponseBuilder(landID: "dirty-identity")
         )
-        guard let admitted, admitted.completedInTurn else {
-            Issue.record("p4's in-turn admission was refused or took the not-in-turn path")
+        guard let admitted else {
+            Issue.record("p4's in-turn admission was refused")
             return
         }
         pressure.set(false)

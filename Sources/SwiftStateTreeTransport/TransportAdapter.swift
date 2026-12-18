@@ -2871,9 +2871,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         public let sessionID: SessionID
         /// Deterministic slot (Int32) for efficient transport encoding
         public let playerSlot: Int32
-        /// The adapter commits the JoinResponse and firstSync after OnJoin.
-        @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
-        public var completedInTurn: Bool = true
     }
 
     /// - Parameter connectionGeneration: The transport connection generation read when the

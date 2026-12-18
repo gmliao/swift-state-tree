@@ -200,7 +200,6 @@ private struct NewestWinsFixture {
         )
         let joined = try #require(result)
         // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         return joined
     }
 
