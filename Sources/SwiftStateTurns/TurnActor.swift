@@ -290,19 +290,20 @@ extension TurnActor {
     ///
     /// An entry can begin while another of this core is still open, by one path only (#1694 MF1):
     /// a clean step's `leaveStep` runs its domain's queue (`finish()`) before its entry ends,
-    /// and a batch or an `afterDelivery` body there enters this core again. A step that owes is
-    /// never clean (`Turn.owe` marks the segment dirty), so its queue runs inside the segment,
-    /// where such an entry queues instead. The outer entry has nothing owed then; its hand-off,
-    /// `[]`, runs here, before the inner entry opens; the inner entry's end re-opens it, so its
-    /// later steps (a completion entry's segment after its clean step) hand off at its own end.
+    /// and a batch or an `afterDelivery` body there enters this core again. The outer entry may
+    /// owe by then: a step that owes is never clean (`Turn.owe` marks the segment dirty), but an
+    /// earlier step of the same entry may have owed (a mail its take stepped, before a clean
+    /// taken deadline or completion; #1694 H-A). Its list, in commit order, is handed off here,
+    /// before the inner entry opens; the inner entry's end re-opens the outer one, so its later
+    /// steps (a completion entry's segment after its clean step) hand off at its own end.
     @inlinable func noteEntryBegan() {
         let core = self.core
-        precondition(core.owed.isEmpty, "TurnActor: an entry began with \(core.owed.count) owed command(s) not handed off (#546 B3-1c 0a C2)")
         if core.entryOpen {
             core.entryOpen = false
             handOffOwed()
             core.preemptedEntries += 1
         }
+        precondition(core.owed.isEmpty, "TurnActor: an entry began with \(core.owed.count) owed command(s) not handed off (#546 B3-1c 0a C2)")
         core.entryOpen = true
     }
 

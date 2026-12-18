@@ -22,6 +22,11 @@ indirect enum OwedOp: Sendable {
     case hook
 }
 
+/// The hook a clean timer step calls (#1694 H-A). One row sets it; only a "clean" timer reads it.
+enum OwedTimerHook {
+    nonisolated(unsafe) static var hook: (@Sendable () -> Void)?
+}
+
 @PlainData
 @TurnMachine
 struct OwedMachine {
@@ -59,7 +64,10 @@ struct OwedMachine {
         case .done(let label):
             // A clean completion step that calls the step hook (#1694 round 2): it owes nothing.
             if label == "clean" { StepHooks.duringStep?() } else { turn.owe("done \(label)") }
-        case .timerFired(let label): turn.owe("timer \(label)")
+        case .timerFired(let label):
+            // A clean taken deadline that calls `OwedTimerHook.hook` (#1694 H-A): it owes nothing.
+            // The timer's sleeper is a detached task, so a task-local hook doesn't reach it.
+            if label == "clean" { OwedTimerHook.hook?() } else { turn.owe("timer \(label)") }
         }
     }
 

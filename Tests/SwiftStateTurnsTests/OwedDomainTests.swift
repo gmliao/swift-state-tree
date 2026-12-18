@@ -1,3 +1,4 @@
+import Synchronization
 import Testing
 @testable import SwiftStateTurns
 
@@ -180,9 +181,9 @@ extension OwedDomainTests {
     /// A root step that owes and emits nothing, and arranges a domain callback (`afterDelivery`)
     /// that sends to the same core. `Turn.owe` makes the step run a segment, so the callback
     /// runs inside it: its send queues into the segment and its command joins the entry's one
-    /// hand-off. Mutant MF1 (the hand-off left to the entry's `defer`: `owe` doesn't mark the
-    /// step) runs the callback from the clean step's `leaveStep`, and its entry begins with
-    /// "root" still owed: the C2 trap.
+    /// hand-off. Mutant MF1 (`owe` doesn't mark the step) runs the callback from the clean
+    /// step's `leaveStep`: its entry hands "root" off first, then its own, `[["root"],
+    /// ["callback"], []]` (before H-A's fix it was the C2 trap).
     @Test("MF1: a clean root step that owes hands its commands off before its domain callback's entry")
     func cleanRootThatOwesHandsOffBeforeCallback() async {
         let domain = TurnDomain()
@@ -236,6 +237,47 @@ extension OwedDomainTests {
         let commands = await a.handOffs.filter { !$0.isEmpty }
         #expect(commands == [["inner"], ["mail late"], ["next"]], "\(commands)")
     }
+
+    #if DEBUG
+    /// H-A (#1694, Review): an entry's take steps a mail that owes ("mail early"); a later clean
+    /// step of the same entry, outside a segment (the taken deadline), runs its domain's queue in
+    /// `leaveStep`, and a callback there sends to the same core. The inner entry begins while the
+    /// outer one is open and owes: the outer one's list is handed off first, in commit order.
+    /// Before the fix: the C2 trap. An exit test, so the trap reports as this row.
+    @Test("H-A: a timer take's owed mail is handed off before an entry from a later clean step's drain")
+    func timerTakeOwesThenCleanStepDrainEnters() async {
+        // Not observed: the child's stderr (a trap's message) reaches this run's log.
+        await #expect(processExitsWith: .success) {
+            let domain = TurnDomain()
+            let a = OwedMember(domain)
+            OwedTimerHook.hook = { a.enter { $0.afterDelivery { $0.send(.script([.owe("inner")])) } } }
+            await a.send(.script([.timer("clean", seconds: 5)]))
+            await a.postAtNextWake("early")
+            a.clock.advance(to: 5)
+            await a.fixture.wait("owed inner")
+            let handOffs = await a.handOffs
+            precondition(Array(handOffs.prefix(4)) == [[], ["mail early"], ["inner"], []], "H-A timer: \(handOffs)")
+        }
+    }
+
+    /// H-A's completion form (#1694, Codex): the worker posts "early" before it returns, with the
+    /// mailbox's wake held, so the completion's entry takes it; the clean completion step's drain
+    /// then sends to the same core.
+    @Test("H-A: a completion take's owed mail is handed off before an entry from its clean step's drain")
+    func completionTakeOwesThenCleanStepDrainEnters() async {
+        await #expect(processExitsWith: .success) {
+            let domain = TurnDomain()
+            let a = OwedMember(domain)
+            a.postBeforeCompletion.withLock { $0 = "early" }
+            await a.holdMailWakes()
+            await a.cleanCompletion { a.enter { $0.afterDelivery { $0.send(.script([.owe("inner")])) } } }
+            await a.fixture.wait("owed inner")
+            let handOffs = await a.handOffs
+            a.fixture.open("release wakes")
+            precondition(Array(handOffs.prefix(4)) == [[], ["mail early"], ["inner"], []], "H-A completion: \(handOffs)")
+        }
+    }
+    #endif
 
     /// R10 (P3's observers, plan rows 171-176): a resumed `sendAndWait` caller's first read sees
     /// the hook's write, from the domain's executor (a caller on another member) and from
