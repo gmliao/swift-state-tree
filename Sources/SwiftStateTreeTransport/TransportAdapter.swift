@@ -3176,12 +3176,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // refuses it. What isn't a flow value waits here, under a key the actor mints.
         nextJoinStartKey += 1
         let key = nextJoinStartKey
-        joinStartHosts[key] = JoinStartHost(
+        let host = JoinStartHost(
             playerSession: playerSession, authInfo: authInfo, joinResponse: joinResponse,
             joinDeadline: joinDeadline, attemptEnd: attemptEnd
         )
+        flowBehavior.joinStartHosts.withLock { $0[key] = host }
         defer {
-            joinStartHosts.removeValue(forKey: key)
+            _ = flowBehavior.joinStartHosts.withLock { $0.removeValue(forKey: key) }
             sessionsQuery("admitJoin", .dropJoinStart(key))
         }
         var item = MembershipItem(session: sessionID, joinStart: true)
@@ -3213,7 +3214,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             joinStartDeadlineRefusals += 1
             return nil
         } catch {}
-        let started = joinStartHosts[key]
+        let started = flowBehavior.joinStartHosts.withLock { $0[key] }
         guard let completion = started?.completion else {
             // Refused: by the start's own checks (counted there), or ended before its act ran
             // (the teardown's stamp or sweep, its act refused by the moved epoch, the core's
@@ -3242,7 +3243,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         var refusal: (any Error)?
     }
 
-    private var joinStartHosts: [UInt64: JoinStartHost] = [:]
     /// The last join start key minted (`joinStartHosts`, `AdapterSessions.joinStarts`); actor-local, a rendezvous only, and
     /// unique among starts, which the budget's expiry finds by it.
     private var nextJoinStartKey: UInt64 = 0
@@ -3252,7 +3252,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// epoch, so a teardown before it refuses it. Nil: refused here, as a stale attempt. Otherwise
     /// the keeper join's handle; the worker awaits nothing more (#546 B3-3d D1).
     func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
-        guard let key = item.key, let request = joinStartHosts[key],
+        guard let key = item.key, let request = flowBehavior.joinStartHosts.withLock({ $0[key] }),
               let start = sessionsRead({ $0.joinStarts[key] }) else { return nil }
         let sessionID = item.session
         let playerSession = request.playerSession, clientID = start.clientID, authInfo = request.authInfo
@@ -3300,7 +3300,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // no model state.
         guard let credit = reserveMail() else {
             sessionsQuery("joinStartAct", .refuseJoinStartByCheck(key))
-            joinStartHosts[key]?.refusal = TurnError.queueFull
+            flowBehavior.joinStartHosts.withLock { $0[key]?.refusal = TurnError.queueFull }
             return nil
         }
         var record = JoinAttemptProjection(
@@ -3346,7 +3346,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "joinedAs": .string(bound.rawValue),
                 "requested": .string(playerSession.playerID),
             ])
-            joinStartHosts[key]?.refusal = JoinError.alreadyJoined
+            flowBehavior.joinStartHosts.withLock { $0[key]?.refusal = JoinError.alreadyJoined }
             return nil
         }
         // In the segment of the checks above: the keeper's outcome answers the attempt from
@@ -3425,7 +3425,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 self.awaitJoinAnswer(answer, thrown: thrown, credit: credit, continuation: continuation)
             }
         }
-        joinStartHosts[key]?.completion = completion
+        flowBehavior.joinStartHosts.withLock { $0[key]?.completion = completion }
         return handle
     }
 
@@ -5202,7 +5202,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Join starts awaiting an answer and live timeout chains, including those parked on lanes.
     package func pendingChainRendezvousCountForTesting() -> Int {
-        joinStartHosts.count + core.read { model in
+        flowBehavior.joinStartHosts.withLock { $0.count } + core.read { model in
             model.flows.records.values.count { $0.definition == AdapterFlowBehavior.flipTimeoutIndex }
         }
     }

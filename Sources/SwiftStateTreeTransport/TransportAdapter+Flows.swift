@@ -116,6 +116,14 @@ package final class AdapterHoldBox: @unchecked Sendable {
     #endif
 }
 
+/// The worker resolves both external reads together so replay sees the same inputs.
+@PlainData
+struct StartReads: FlowValue {
+    let item: MembershipItem
+    let connection: LiveConnection
+    let attemptEnded: Bool
+}
+
 /// The adapter machine's behavior: its flows and what their workers read.
 package final class AdapterFlowBehavior: Sendable {
     package let definitions: [FlowDefinition<AdapterMachine>]
@@ -124,6 +132,8 @@ package final class AdapterFlowBehavior: Sendable {
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let flipTimeoutStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
+    // Only the adapter writes. The ledger worker borrows the end marker by key without an actor hop.
+    let joinStartHosts = Mutex<[UInt64: TransportAdapter.JoinStartHost]>([:])
     /// The debug freeze's settled copy and land-end read (#1312 M4, `AdapterMachine+Freeze.swift`).
     let freezeSlots = FreezeBehaviorSlots()
     /// Row c's entry notice sink (#546; Review on #1269): here so the core can recover it when it
@@ -286,11 +296,28 @@ extension AdapterFlowBehavior {
     /// of two attempts there rests on the attempt fence (D1, r6, r6b), not on a held lane.
     static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         sessionLaneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
-            // The commit, before the worker, as the flip timeout's `run` is: a start at its
-            // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
-            // `isEnded` refuses it.
-            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
+            .prepare("ledger", resolving: StartReads.self, yields: StartReads.self) { _, gated in
                 gated.value
+            } run: { item, worker in
+                let connection: LiveConnection
+                if let generation = item.generation {
+                    switch transport.isLiveConnection(item.session, generation: generation) {
+                    case true?: connection = .live(generation)
+                    case false?: connection = .none
+                    case nil: connection = .unknown
+                    }
+                } else {
+                    connection = transport.liveConnection(of: item.session)
+                }
+                let end = item.key.flatMap { key in
+                    worker.behavior.joinStartHosts.withLock { $0[key]?.attemptEnd }
+                }
+                return StartReads(item: item, connection: connection, attemptEnded: end?.isEnded == true)
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in
+                .accept(())
+            } apply: { _, reads, _ in
+                FlowOwing(reads.item, owes: [])
             }
             .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
                 await holds.at(.joinStartEntry)

@@ -52,6 +52,7 @@ Client ↔ WebSocketTransport ↔ TransportAdapter ↔ LandKeeper
 
 ### 連線
 
+- 直接加入時，`Transport.liveConnection(of:)` 回傳 `LiveConnection.live(generation)`。若該 session 沒有有效連線，則回傳 `.none`。預設值 `.unknown` 表示 transport 未維護連線紀錄，既有的實作可沿用此預設值。
 - **每個連線一個 `SessionID`。** transport、router 與 adapter 的每個 per-session map 都以它為 key，因此 `WebSocketTransport.handleConnection` 的呼叫端必須為每個連線傳入新的 ID（NIO server 為每個連線產生 UUID）。ID 不會跨連線重用，即使舊的 session 已完全結束也一樣：這是契約（#652），適用於每個把 `SessionID` 交給 router 或 adapter 的 host 與自訂 transport（`onConnect`、`performJoin`、`admitJoin`）。
 - `handleConnection` 會拒絕 ID 仍被占用的連線：仍在連線中、正在斷線（直到 delegate 的清理返回），或已被 server 關閉但尚未確認。它回傳 `.rejected(.sessionIDInUse)`、關閉該連線、不呼叫 `onConnect`，並計入 `connectionsRejectedSessionIDInUse`。被拒絕之後，呼叫端不得再為該連線呼叫 `handleIncomingMessage` 或 `handleDisconnection`：兩者都會作用在占用該 ID 的 session 上。已停止（`stop()`）的 transport 會拒絕之後的每個連線，回傳 `.rejected(.transportStopped)`，以 1001（Going Away）關閉，且不計入 `connectionsRejectedSessionIDInUse`（#1215）。
 - **每個 session 依序遞送。** 一個 session 的 frame 會逐一送到 `TransportDelegate.onMessage`，每次都在前一次呼叫返回之後（NIO server 的 inbound chain 即如此）。join 的 frame 延後機制依賴這一點。

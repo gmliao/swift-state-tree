@@ -775,6 +775,10 @@ public actor WebSocketTransport: Transport {
         liveConnections.withLock { $0[sessionID] == generation }
     }
 
+    public nonisolated func liveConnection(of sessionID: SessionID) -> LiveConnection {
+        liveConnections.withLock { $0[sessionID].map(LiveConnection.live) ?? .none }
+    }
+
     /// Test hook: the sessions mapped to `playerID`.
     func playerSessionsForTesting(_ playerID: PlayerID) -> Set<SessionID> {
         playerSessions[playerID] ?? []
