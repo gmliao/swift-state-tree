@@ -56,17 +56,29 @@ private final class StageCalls: SyntaxVisitor {
     }
 }
 
-private func typedEntryStageCalls(in source: String) -> [String] {
-    let reader = StageCalls(viewMode: .sourceAccurate)
-    for statement in Parser.parse(source: source).statements {
-        if let decl = statement.item.as(StructDeclSyntax.self), decl.name.text == "TypedEntry" {
-            reader.walk(decl.memberBlock)
-        } else if let decl = statement.item.as(ExtensionDeclSyntax.self),
-                  decl.extendedType.trimmedDescription == "TypedEntry" {
-            reader.walk(decl.memberBlock)
-        }
+/// Walk the whole file so every conditional compilation clause contributes its declarations.
+private final class TypedEntryDeclarations: SyntaxVisitor {
+    let stages = StageCalls(viewMode: .sourceAccurate)
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard node.name.text == "TypedEntry" else { return .visitChildren }
+        stages.walk(node.memberBlock)
+        return .skipChildren
     }
-    return reader.calls
+
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        let type = node.extendedType
+        let name = type.as(IdentifierTypeSyntax.self)?.name.text ?? type.as(MemberTypeSyntax.self)?.name.text
+        guard name == "TypedEntry" else { return .visitChildren }
+        stages.walk(node.memberBlock)
+        return .skipChildren
+    }
+}
+
+private func typedEntryStageCalls(in source: String) -> [String] {
+    let reader = TypedEntryDeclarations(viewMode: .sourceAccurate)
+    reader.walk(Parser.parse(source: source))
+    return reader.stages.calls
 }
 
 @Suite("StagedEntryGuard: TypedEntry's private stages and their callers (#1097 §4.2)")
@@ -90,9 +102,16 @@ struct StagedEntryGuardTests {
         extension TypedEntry where S == Int {
             func bypass() { apply() }
         }
+        #if DEBUG
+        extension TypedEntry { func debugOnly() { validate() } }
+        #endif
+        extension SwiftStateTree.TypedEntry { func qualified() { apply() } }
         struct Other { func check() { validate() } }
         """)
-        #expect(calls == ["validateApply.validate", "validateApply.apply", "extra.validate", "bypass.apply"])
+        #expect(calls == [
+            "validateApply.validate", "validateApply.apply", "extra.validate", "bypass.apply",
+            "debugOnly.validate", "qualified.apply",
+        ])
     }
 
     @Test("Every stored stage of TypedEntry is private")
