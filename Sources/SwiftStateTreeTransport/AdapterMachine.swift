@@ -353,6 +353,8 @@ package struct AdapterMachine: FlowHost {
     package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
 
     /// Flipped sessions' deferred inbound frames (#1312 M1, `AdapterMachine+Inbound.swift`).
+    /// The adapter's sessions: membership as the one copy (#546 B3-1c PR 1).
+    package var sessions: AdapterSessions = AdapterSessions()
     package var inboundQueues: [SessionID: InboundQueue] = [:]
     /// The last inbound drain ID the machine assigned.
     package var nextInboundDrain: UInt64 = 0
