@@ -276,8 +276,8 @@ struct LandRouterJoinAttemptTests {
         #expect(await connection.messages.count == frames.count)
     }
 
-    /// R3 / F3 (#1710), pending M3d. Hold the land failure close so it cannot
-    /// hide a router fallback by removing the session before the frame arrives.
+    /// R3, #1714. The builder marks this attempt before reporting failure.
+    /// Hold the close so it cannot hide a second answer by removing the session.
     @Test("A failed join emits no router frame while the 4016 close is held")
     func failedJoinBeforeFailureClose() async throws {
         enum EncodeError: Error { case failed }

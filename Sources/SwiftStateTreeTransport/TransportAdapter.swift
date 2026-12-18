@@ -2142,6 +2142,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         do {
             response = try inTurn.joinResponse(playerID, slot)
         } catch {
+            // R3, #1714. This session is already in the failure close set. Reserve
+            // its answer before posting failure mail so the router leaves it to 4016.
+            inTurn.attemptEnd?.markAnsweredByClose()
             // The keeper takes failure mail immediately after admission, before OnJoin.
             closeAndNoteOutsideTurn(LandFailure(
                 kind: .responseEncode, detail: "JoinResponse did not encode",

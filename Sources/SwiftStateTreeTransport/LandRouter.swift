@@ -1292,11 +1292,11 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
-            // R3 / F3 (#1710), pending M3d. The admission can return before the failure
-            // close reaches the transport. Keep 4016 as the sole answer in that window.
-            if adapter.outputGate.isClosed {
+            // R3, #1714. A failure can precede admission. Only a close that
+            // answers this attempt can suppress its router error.
+            if admissionEnd?.isAnsweredByClose == true {
                 endAttempt(sessionID)
-                logger.info("Join ended by land failure: session=\(sessionID.rawValue)")
+                logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
                 return
             }
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
