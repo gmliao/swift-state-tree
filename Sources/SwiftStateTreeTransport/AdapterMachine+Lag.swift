@@ -113,7 +113,7 @@ extension AdapterMachine {
             for session in lag.keys where sessions.ended.contains(session) { endedNow.insert(session) } // unordered: into-set-or-dict
             return .tick(lagTick(at: turn.now, ended: endedNow))
         case .endSuperseded, .waiterCountForTesting, .lagTimerAfterPass,
-             .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
+             .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .joinAnswered, .takeJoinAnswer,
              .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd, .sessions, .endSession, .closeEnds, .teardownEnds, .closeInboundQueue, .finalClose, .writersDropped, .lagCloseEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }

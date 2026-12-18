@@ -198,7 +198,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// The last join attempt number issued (`JoinAttempt.number`).
-    private var lastJoinAttempt: UInt64 = 0
+    private(set) var lastJoinAttempt: UInt64 = 0
 
     /// Forced-interleaving hold points (tests only; a no-op unless installed).
     private var holds = HoldPoints<LandRouterHoldPoint>()
@@ -1292,6 +1292,14 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
+            // R3, #1714. A failure can precede admission. Only a close that
+            // answers this attempt can suppress its router error.
+            if admissionEnd?.isAnsweredByClose == true {
+                endAttempt(sessionID)
+                refusedSessions.insert(sessionID)
+                logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
+                return
+            }
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinDenied, "\(error)")
             // As for no join: the budget's timeout, waiting for the adapter, answers it.

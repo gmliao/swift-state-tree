@@ -4,6 +4,7 @@ import Testing
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 import SwiftStateTurnsTesting
+import SwiftStateTurns
 
 @StateNodeBuilder
 struct JoinEndFailureState: StateNodeProtocol {
@@ -77,10 +78,18 @@ struct JoinEndFailureTests {
         let h = try await Self.harness()
         let gate = TestGate()
         defer { gate.open() }
+        let inTransit = TestGate()
+        defer { inTransit.open() }
+        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await inTransit.arrive() })
         let join = try await Self.heldJoin(h, gate: gate)
+        #expect(await h.adapter.hostWork.busy == 1)
         await h.land.keeper.failLandForTesting(LandFailure(kind: .responseEncode, detail: "probe", position: LandFailurePosition(stage: .actionResponse)))
         gate.open()
+        try #require(await inTransit.waitForArrivals(1))
+        #expect(await h.adapter.hostWork.busy == 1)
+        inTransit.open()
         let answer = CallerAnswer(await join.result)
+        #expect(await h.adapter.hostWork.outstanding == 0)
         print("P16.4-c landFailed:", answer)
         #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
         // C-M2 (Codex on 2c): a failure answers no leave by generation; the failed land's

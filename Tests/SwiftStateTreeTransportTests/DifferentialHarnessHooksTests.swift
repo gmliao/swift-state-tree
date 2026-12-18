@@ -379,15 +379,13 @@ struct DifferentialHarnessHooksTests {
         _ = await h.connect(session)
         let join = Task { try await h.join(session, player: "p1") }
         #expect(await gate.waitForArrivals(1), "the join reached keeperJoinReturned")
-        // Admitted, and registered by the admission's step (#546 B3-3d 1c-2b); the transport's
-        // player table doesn't route to it until the end commits the start's hold.
+        // Admission has not bound the session yet. Only a bound decision queues its mapping.
         #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")).isEmpty)
         gate.open()
         try await join.value
         await h.router.waitForNoPendingFlipForTesting()
-        // The hold's commit is an owed call of the join's answer: wait for it before reading the
-        // transport's player table (the implicit-order sweep's owed-call delay, #1596).
-        try #require(await withinHangBound { await h.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        // The writer publishes the mapping after the answer.
+        await h.adapter.waitForOutboundIdleForTesting()
         #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")) == [session])
         #expect(await !h.adapter.admittedNotRegisteredForTesting(session))
         #if DEBUG

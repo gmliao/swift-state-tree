@@ -976,6 +976,21 @@ extension SupersedeCloseOrderTests {
 }
 
 extension OwedMappingTests {
+    @Test("A direct start on a non-WebSocket transport queues a nil-generation mapping")
+    func directLedgerlessStart() async throws {
+        let definition = Land("direct-ledgerless", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let h = try await AdapterTestHarness(definition, initialState: RegisterSessionTestState(), transport: transport)
+        let result = try #require(try await h.join("p", session: "s"))
+        await h.adapter.waitForOutboundIdleForTesting()
+        let mappings = await transport.mappings
+        try #require(mappings.count == 1)
+        #expect(mappings[0].0 == result.sessionID)
+        #expect(mappings[0].1 == result.playerID)
+        #expect(mappings[0].2 == nil)
+        try await h.land.finish()
+    }
+
     @Test("A ledgerless transport observes the nil-generation mapping only at FIFO consumption")
     func ledgerlessMapping() async throws {
         let definition = Land("ledgerless", using: RegisterSessionTestState.self) { Rules {} }

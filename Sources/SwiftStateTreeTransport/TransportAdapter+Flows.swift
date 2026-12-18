@@ -17,7 +17,7 @@ package enum AdapterFlows {
     /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
     /// the last link.
     package static let joinEnd = "joinEnd"
-    /// A join's start (#546 B3-2b): its lanes, then `run`, the commit, and `start`, the last link.
+    /// A join's start (#546 B3-2b): its session lane, the ledger read and the committing `run`.
     package static let joinStart = "joinStart"
     /// A join's flip timeout (#546 B3-2c): its lanes, then `run`, the commit, and `timeout`, the
     /// last link.
@@ -52,13 +52,6 @@ package struct AdapterAccess {
     package func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
         adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
-
-    /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b),
-    /// after the transport's answer to its map (1c-2a).
-    package func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
-        adapter.assumeIsolated { $0.joinStartAct(item, mapped: mapped) }
-    }
-
 }
 
 @available(*, unavailable) extension AdapterAccess: Sendable {}
@@ -66,8 +59,6 @@ package struct AdapterAccess {
 /// What a join end's bind leaves its worker to do after the act (#546 B3-2a): the calls its
 /// answer needs, made after the commit's act, outside the adapter.
 package struct JoinEndFollowUp: Sendable, Equatable {
-    /// Undo the mapping this chain inserted: the bind refused, or didn't run.
-    package var undoMapping = false
     /// Leave the keeper's entry of this generation: the admission ended (Review 6291879680 S).
     package var leaveGeneration: Epoch? = nil
     /// Undo the closed admission (`joinEndUndoClosed`, the entry's leave, `clearPlayerAfterJoinLeave`, the leave's completion input).
@@ -75,8 +66,7 @@ package struct JoinEndFollowUp: Sendable, Equatable {
     /// Request the in-turn join's sync (`requestJoinSyncTurn`).
     package var requestSync = false
 
-    package init(undoMapping: Bool = false, leaveGeneration: Epoch? = nil, undoClosed: Bool = false, requestSync: Bool = false) {
-        self.undoMapping = undoMapping
+    package init(leaveGeneration: Epoch? = nil, undoClosed: Bool = false, requestSync: Bool = false) {
         self.leaveGeneration = leaveGeneration
         self.undoClosed = undoClosed
         self.requestSync = requestSync
@@ -116,6 +106,22 @@ package final class AdapterHoldBox: @unchecked Sendable {
     #endif
 }
 
+enum JoinStartRefusal: Error {
+    case stale
+    case unmapped
+    case alreadyJoined(bound: PlayerID)
+    case queueFull
+}
+
+/// The worker resolves both external reads together so replay sees the same inputs.
+@PlainData
+struct StartReads: FlowValue {
+    let item: MembershipItem
+    let connectionLive: Bool?
+    let attemptEnded: Bool
+    var mappingGeneration: UInt64? = nil
+}
+
 /// The adapter machine's behavior: its flows and what their workers read.
 package final class AdapterFlowBehavior: Sendable {
     package let definitions: [FlowDefinition<AdapterMachine>]
@@ -124,6 +130,8 @@ package final class AdapterFlowBehavior: Sendable {
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let flipTimeoutStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
+    // Only the adapter writes. The ledger worker borrows the end marker by key without an actor hop.
+    let joinStartHosts = Mutex<[UInt64: TransportAdapter.JoinStartHost]>([:])
     /// The debug freeze's settled copy and land-end read (#1312 M4, `AdapterMachine+Freeze.swift`).
     let freezeSlots = FreezeBehaviorSlots()
     /// Row c's entry notice sink (#546; Review on #1269): here so the core can recover it when it
@@ -274,53 +282,32 @@ extension AdapterFlowBehavior {
             .end()
     }
 
-    /// A join's start (#546 B3-2b, plan §2.1): its session's lane only (#546 B3-3d D1, 1c-2d:
-    /// joins left `.membership`, so a join held in the keeper holds no other session's item),
-    /// stamped with the membership epoch (#1266: a start of an ended epoch is refused at its
-    /// begin, and the teardown's sweep ends a start before its commit), then `run`, the commit,
-    /// and `start`, the last link: its worker holds at `.joinStartEntry`, maps the session, then
-    /// runs one fenced act with the start's checks, the attempt's record, the keeper's join and
-    /// the attempt's owed command (`joinStartAct`). The act is fenced by the epoch past the
-    /// commit too (G1): a teardown before it refuses it, and nothing was started. The start
-    /// awaits nothing after its act: the keeper join's intake is the keeper's, and the order
-    /// of two attempts there rests on the attempt fence (D1, r6, r6b), not on a held lane.
+    /// The session lane orders the start. Teardown can end it through the ledger read.
+    /// The commit records the attempt and owes its launch before the caller resumes.
     static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         sessionLaneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
-            // The commit, before the worker, as the flip timeout's `run` is: a start at its
-            // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
-            // `isEnded` refuses it.
-            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
+            .prepare("ledger", resolving: StartReads.self, yields: StartReads.self,
+                     beforeRun: { await holds.at(.joinStartEntry) }) { _, gated in
                 gated.value
+            } run: { item, worker in
+                let connectionLive = item.generation.flatMap {
+                    transport.isLiveConnection(item.session, generation: $0)
+                }
+                let end = item.key.flatMap { key in
+                    worker.behavior.joinStartHosts.withLock { $0[key]?.attemptEnd }
+                }
+                // Preserve the old mapSession generation answer for admission and bind.
+                // An absent socket does not refuse a direct start.
+                let generation = item.generation ?? (transport as? WebSocketTransport)?.joinGenerationSnapshot(item.session)
+                return StartReads(item: item, connectionLive: connectionLive, attemptEnded: end?.isEnded == true,
+                                  mappingGeneration: generation)
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, reads in
+                model.sessions.validateStart(reads)
+            } apply: { model, reads, start in
+                let command = model.sessions.startJoin(reads, start: start)
+                return FlowOwing(reads.item, owes: [.startJoin(command)])
             }
-            .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
-                await holds.at(.joinStartEntry)
-                // The mapping before the keeper's join (#546 B3-3d D2d, 1c-2a): a start the
-                // transport maps nothing for, whose accepted connection its ledger says ended,
-                // starts no keeper join; the admission's ledger read names the generation mapped
-                // here. Before the act, so the act's checks read the state after the map's await
-                // (1c-2d): only this session's lane is held across it.
-                // The item carries the requested player and the accepted generation (`admitJoin`).
-                var mapped = JoinStartMapping.notAsked
-                let playerID = item.playerID
-                if let playerID, let webSocketTransport = transport as? WebSocketTransport {
-                    await holds.at(.joinMapRequested)
-                    if let mapping = await webSocketTransport.mapSession(item.session, for: playerID, connectionGeneration: item.generation) {
-                        mapped = .held(generation: mapping.generation, owner: mapping.owner)
-                    } else {
-                        mapped = .unmapped
-                    }
-                    await holds.at(.joinMapAnswered)
-                }
-                let act = mapped
-                guard let started = await worker.interimAct({ access in access.joinStartAct(item, mapped: act) }), started != nil else {
-                    // No keeper join started: its hold is undone here (r18).
-                    if case .held(_, let owner) = mapped, let playerID, let webSocketTransport = transport as? WebSocketTransport {
-                        await webSocketTransport.unregisterSession(item.session, for: playerID, owner: owner)
-                    }
-                    return false
-                }
-                return true
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`admitJoin`).

@@ -3924,11 +3924,24 @@ extension KeeperModel {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
         let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
-        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: Self.joinInsertedCallback(call), replied: call.harnessMarks?.replied, resolverInputs: nil),
+        let work = call.intake?.answerWork
+        let mark = call.harnessMarks?.replied
+        let publish: (@Sendable () -> Void)?
+        if let work {
+            publish = {
+                work.replied()
+                mark?()
+            }
+        } else {
+            publish = mark
+        }
+        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: Self.joinInsertedCallback(call), replied: publish, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
         // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
         // ended it, in this step.
+        // A synchronous refusal never transfers ownership to a waiting keeper.
+        if membership.joinAttempts[flowCall.attempt] != nil { work?.accepted() }
         call.intake?.fire()
         call.harnessMarks?.taken()
         joinFlowDriveTakeovers(behavior, store, &turn)

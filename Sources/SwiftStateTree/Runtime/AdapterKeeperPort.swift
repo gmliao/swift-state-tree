@@ -43,7 +43,8 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
         inserted: (@Sendable () -> Void)?,
         /// The router's attempt number, nil for an unnumbered join: the keeper's intake refuses
         /// an attempt older than the player's entry's or an in-flight attempt's (#548).
-        routerAttempt: UInt64?
+        routerAttempt: UInt64?,
+        answerWork: HostWork?
     ) -> KeeperJoinHandle
     /// A join's `attemptEnded` was set with no cancel of its task (the budget's expiry, #546
     /// B3-3d 1c): wakes the keeper, so a parked join re-reads its void flag.

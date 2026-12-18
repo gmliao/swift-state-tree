@@ -57,16 +57,14 @@ package struct MembershipItem: FlowValue, Equatable {
     }
 }
 
-/// The transport's answer to a join start's map, carried to the act that starts the keeper's
-/// join (#546 B3-3d D2d, 1c-2a).
-package enum JoinStartMapping: Sendable, Equatable {
-    /// The transport doesn't map sessions: the bind reads the registration, as before.
-    case notAsked
-    /// Nothing mapped: no keeper join runs when the ledger says the accepted connection ended;
-    /// with nothing known, the join goes on unmapped.
-    case unmapped
-    /// Mapped at `generation`, under the hold `owner`, which the join's end settles.
-    case held(generation: UInt64, owner: UInt64)
+/// A validated join handed to the host. Mapping waits for a bound decision.
+@PlainData
+package struct StartJoin: Sendable {
+    let key: UInt64
+    let session: SessionID
+    let player: PlayerID
+    let client: ClientID
+    let attempt: UInt64?
 }
 
 /// What a join answer's decision owes after its segment (#546 B3-3d 1c-2e): the entry to leave,
@@ -82,9 +80,8 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var leaveGeneration: Epoch? = nil
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
-    /// The owner token of the transport's hold on this end's mapping (#1274, #546 B3-4 D2):
-    /// committed after a bind that bound, undone otherwise.
-    package var mappingOwner: UInt64? = nil
+    /// Only the successful bind requests a mapping. A direct join can have no generation.
+    package var mappingRequested: UInt64?? = nil
 
     package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID
@@ -304,14 +301,15 @@ extension AdapterMachine {
 }
 
 
-/// A join attempt's identity: its session and attempt number (plan §R5.4, §R16.4.1). Nil
-/// attempt: a direct join, which has no attempt number.
+/// The start key distinguishes even consecutive direct joins with no attempt number.
 @PlainData
 package struct JoinAttemptIdentity: Hashable, Sendable {
     package let sessionID: SessionID
     package let attempt: UInt64?
+    package let key: UInt64
 
-    package init(sessionID: SessionID, attempt: UInt64?) {
+    package init(sessionID: SessionID, attempt: UInt64?, key: UInt64) {
+        self.key = key
         self.sessionID = sessionID
         self.attempt = attempt
     }
@@ -322,6 +320,7 @@ package struct JoinAttemptIdentity: Hashable, Sendable {
 /// answer (`TransportAdapter.joinAnswerErrors`); the decision reads only these facts.
 @PlainData
 package enum JoinAnswerEnd: Equatable, Sendable {
+    case staleRefused
     /// The keeper answered: allowed (with the inserted entry's generation) or not.
     case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
     /// The keeper's join threw.
@@ -405,7 +404,7 @@ package struct JoinEndUnexpectedError: Error, Sendable, CustomStringConvertible 
 }
 
 /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1, D2e): what its owed command learned,
-/// posted on the credit its intake reserved, by the command's one exit.
+/// delivered by the command's answered query.
 @PlainData
 package struct JoinAnswer: Equatable, Sendable {
     package let identity: JoinAttemptIdentity

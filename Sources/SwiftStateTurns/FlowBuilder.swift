@@ -1329,14 +1329,26 @@ extension Flow where M.Frame == FlowNoFrame {
     package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        beforeRun: (@Sendable () async -> Void)? = nil,
         _ prepare: @escaping @Sendable (M, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> Then<Next> {
-        self.prepare(
+        // The join ledger can hold its worker after the lane grant in either build.
+        // Other links use their original run closure without an extra async call.
+        let execute: @Sendable (Ask, FlowWorker<M>) async throws -> Resolved
+        if let beforeRun {
+            execute = { ask, worker in
+                await beforeRun()
+                return try await run(ask, worker)
+            }
+        } else {
+            execute = run
+        }
+        return self.prepare(
             label, resolving: resolving, yields: yields, deadline: deadline, runsIn: runsIn,
-            { host, _, carried in prepare(host, carried) }, run: run,
+            { host, _, carried in prepare(host, carried) }, run: execute,
             validate: { host, _, resolved in validate(host, resolved) },
             apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
         )

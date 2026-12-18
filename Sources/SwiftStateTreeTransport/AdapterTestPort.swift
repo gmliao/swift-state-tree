@@ -103,15 +103,12 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle(AdapterMachine.harnessSettle)
     }
 
-    /// The join answers' work outside both cores, not parked: the owed calls (2e: they run after
-    /// the answer) and the outcomes not yet posted as `.joinAnswered`.
-    package var joinAnswerWorkBusy: Int {
-        get async { await adapter.joinAnswerWorkBusy }
+    package var joinWork: HostWorkSnapshot {
+        get async { await adapter.hostWork }
     }
 
-    /// Returns once that work is done or parked.
     package func waitForJoinAnswerWorkAtRest() async {
-        await adapter.waitForJoinAnswerWorkAtRest()
+        _ = await adapter.waitForSettle { $0.hostWork.isAtRest ? true : nil }
     }
 
     /// Runs a test hold's `body` parked: while `isHeld` is true, the work stopped at the hold is
@@ -122,9 +119,12 @@ package struct AdapterTestPort: Sendable {
     /// segment that releases the hold (a gate's `open()`), so a settle after the release waits
     /// for the work the hold let go, not only for the body's return (Review-2 on #1654).
     package func parked(while isHeld: @escaping @Sendable () -> Bool, _ body: @Sendable () async -> Void) async {
-        let id = await adapter.parkTestHold(while: isHeld)
+        guard let work = JoinWorkContext.current,
+              let park = await adapter.parkHostWork(work, owner: 0, while: isHeld) else {
+            preconditionFailure("a parked join hold must identify its outstanding work")
+        }
         await body()
-        await adapter.unparkTestHold(id)
+        await adapter.releaseHostWorkPark(park)
     }
 
     /// Detached closes (`closeSessionDetached`) not yet returned from the transport.
@@ -144,4 +144,13 @@ package struct AdapterTestPort: Sendable {
     package func waitForOutboundIdle() async {
         await adapter.waitForOutboundIdleForTesting()
     }
+}
+
+extension HostWorkCategory {
+    static let joinAnswer = HostWorkCategory()
+    static let joinFollowUp = HostWorkCategory()
+}
+
+enum JoinWorkContext {
+    @TaskLocal static var current: HostWork?
 }

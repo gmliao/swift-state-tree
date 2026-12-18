@@ -219,12 +219,6 @@ extension LinkWorkerAwaitLint {
         Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
         Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
         Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.mapSession"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
-        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.unregisterSession"), issue: "#546", removedBy: "B3-1c PR 3 (joinStart)"),
         Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 2 and PR 4 (the lane links flipTimeout and disconnect share; the later one removes it)"),
     ]
 
@@ -283,6 +277,8 @@ struct LinkWorkerAwaitLintTests {
         // A labeled additional trailing closure, one line and several.
         ("f.prepare(\"p\", resolving: Int.self, yields: Int.self) { _, v in v } run: { v, w in await svc.load(v) } validate: { _, _ in .accept(()) } apply: { _, v, _ in v }", "[p] svc.load"),
         ("f.prepare(\"p\", resolving: Int.self, yields: Int.self) { _, v in v }\n  run: { v, w in\n    let x = await svc\n      .load(v)\n    return x\n  } validate: { _, _ in .accept(()) } apply: { _, v, _ in v }", "[p] svc.load"),
+        // J17. The engine may hold before the ledger read. Its run remains synchronous.
+        ("f.prepare(\"ledger\", beforeRun: { await holds.at(.joinStartEntry) }) { _, v in v } run: { v, w in await Task.yield(); return v }", "[ledger] Task.yield"),
         // A gate's worker, a plain-name factory.
         (".gate(\"g\", maxRuns: 1, resolves: nil, run: { v, w in await svc.load(v) }) { _, _, v, _ in .open(v) }", "[g] svc.load"),
         ("prepare(\"p\", run: { v, w in await svc.load(v) })", "[p] svc.load"),
@@ -362,7 +358,7 @@ struct LinkWorkerAwaitLintTests {
 
     @Test("The repository: every link worker's await is sanctioned or a frozen interim site")
     func repository() throws {
-        #expect(LinkWorkerAwaitLint.interim.count == 14)
+        #expect(LinkWorkerAwaitLint.interim.count == 8)
         let files = try swiftFiles(under: linkWorkerLintRepositoryRoot, in: ["Sources"]).map { path in
             (path, try String(contentsOf: linkWorkerLintRepositoryRoot.appendingPathComponent(path), encoding: .utf8))
         }
@@ -670,6 +666,9 @@ extension LinkWorkerAwaitLint {
     /// can't throw.
     static let adapterPath = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
     static let sanctionedCommands: [CommandKey: CommandTasks] = [
+        CommandKey(path: adapterPath, command: "startJoin"):
+            CommandTasks(tasks: [["handle.outcome", "self.joinAnswered"]],
+                         why: "#1703 waits for one keeper outcome and submits the keyed answer even on a lost advance"),
         CommandKey(path: adapterPath, command: "flipTimedOut"):
             CommandTasks(tasks: [[]], why: "One actor job logs both the event loss and timeout after handoff so user handlers cannot re-enter under C5"),
         CommandKey(path: adapterPath, command: "registerMapping"):
@@ -686,6 +685,12 @@ extension LinkWorkerAwaitLint {
     static let interimCommands: [CommandKey: CommandTasks] = [:]
     /// Task-launching functions a command arm may call, by (path, command, callee), each with why.
     static let commandLaunchers: [Launcher: String] = [
+        Launcher(path: adapterPath, command: "startJoin", callee: "beginHostWork"):
+            "#1692 registers the answer and signals settle waiters synchronously before launch",
+        Launcher(path: adapterPath, command: "startJoin", callee: "end?.advance"):
+            "The name scan includes other advance methods. JoinAttemptEnd.advance only changes the locked phase",
+        Launcher(path: adapterPath, command: "startJoin", callee: "keeper.makeJoin"):
+            "#1703 launches the keeper synchronously before returning the join start completion",
         Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
             "Reaches attemptEnd.endFlip → the router's own Task (LandRouter:1255). "
             + "The explicit listing covers the callback that a one-hop scan can miss.",

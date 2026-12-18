@@ -99,7 +99,7 @@ struct AdapterLateRegistrationTests {
             )
         }
         #expect(await gate.waitForArrivals(1))
-        #expect(await f.transport.mappingRecordForTesting(s1, for: player).map { $0.holds == 1 && !$0.active } == true, "the transport didn't hold the join's mapping")
+        #expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
         #expect(await f.transport.playerSessionsForTesting(player).isEmpty, "a pending mapping is routable")
         // s1's connection ends after the transport's answer, and the newer session's mapping
         // appears.
@@ -132,8 +132,10 @@ struct AdapterLateRegistrationTests {
         delegate.forward.open()
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.transport.mappingAttempts == 1)
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed more than the join's own mapping")
-        #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "the refused join's hold leaked")
+        #expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
     }
 }
 

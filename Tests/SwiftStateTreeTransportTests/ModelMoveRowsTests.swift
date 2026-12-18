@@ -124,12 +124,25 @@ struct ModelMoveRowsTests {
     func endVisibleToTheNextStep() {
         var sessions = AdapterSessions()
         _ = sessions.registerPlayer(s, p, ticket: .unfenced)
-        let facts = JoinStartFacts(session: s, player: q, connectionGeneration: nil, joinAttempt: nil,
-                                   unmapped: false, notMapped: false, transportEnded: false)
-        #expect(sessions.checkJoinStart(facts) == .alreadyJoined(p), "control: bound as p")
+        // Model a live accepted generation, as the old mapped-start control did.
+        var item = MembershipItem(session: s, joinStart: true)
+        item.key = 1
+        item.playerID = q
+        item.generation = 1
+        sessions.joinStarts[1] = JoinStartProjection(sessionID: s, clientID: ClientID("c"),
+                                                     connectionGeneration: 1, joinAttempt: nil)
+        let reads = StartReads(item: item, connectionLive: true, attemptEnded: false, mappingGeneration: 1)
+        guard case .refuse(JoinStartRefusal.alreadyJoined(let bound)) = sessions.validateStart(reads) else {
+            Issue.record("control: the session was not bound")
+            return
+        }
+        #expect(bound == p)
         let ended = sessions.endSession(s, generation: nil, marksAttemptLeft: false)
         #expect(ended != nil)
-        #expect(sessions.checkJoinStart(facts) == .admitted(prior: nil), "the next step didn't see the end")
+        guard case .accept = sessions.validateStart(reads) else {
+            Issue.record("the next step didn't see the end")
+            return
+        }
     }
 
     /// K2: a session's end reads the player's version before its invalidate, so the host counts

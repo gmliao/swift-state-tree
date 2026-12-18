@@ -138,7 +138,7 @@ private final class SeamRecord: Sendable {
     var tookAndFlipped: Bool { seen.withLock { $0.map { !$0.owed && !$0.joining } ?? false } }
 }
 
-/// A router with a refused-frame budget of 0, so a counted refusal closes with 1008 at once
+/// By default the router has a refused-frame budget of 0, so a counted refusal closes with 1008 at once
 /// (the router closes on count > budget), its transport, its manager and the land ("one").
 private struct RoutedSupersedeHarness {
     /// Run by OnJoin for the joining session it is keyed by (session IDs are unique across the
@@ -170,7 +170,9 @@ private struct RoutedSupersedeHarness {
         }
     }
 
-    static func make(joinBudget: Duration? = nil, joinEvents: Int = 0, logger: Logger? = nil) async throws -> RoutedSupersedeHarness {
+    static func make(
+        joinBudget: Duration? = nil, joinEvents: Int = 0, logger: Logger? = nil, refusedBudget: Int = 0
+    ) async throws -> RoutedSupersedeHarness {
         let definition = definition(joinEvents: joinEvents)
         let transport = WebSocketTransport()
         let registry = try LandTypeRegistry(
@@ -189,7 +191,7 @@ private struct RoutedSupersedeHarness {
             transport: transport,
             allowAutoCreateOnJoin: true,
             transportEncoding: .json,
-            maxRefusedHandshakeFrames: 0
+            maxRefusedHandshakeFrames: refusedBudget
         )
         await transport.setDelegate(router)
         if let joinBudget { await router.setJoinTimeoutForTesting(joinBudget) }
@@ -1602,7 +1604,20 @@ struct RoutedJoinStaleFinalFrameTests {
 struct RoutedJoinRefusedAfterAdmissionTests {
     @Test("r23e (abandon): refused after admission, answered by the handler or by the budget's timer", arguments: [false, true])
     func refusedAfterAdmissionSettlesItsObligation(expiry: Bool) async throws {
-        let h = try await RoutedSupersedeHarness.make(joinBudget: expiry ? .milliseconds(20) : .zero)
+        try await checkRefusal(expiry: expiry, disconnectFirst: true)
+    }
+
+    @Test("r23e: the denial precedes the failure close when the connection stays open")
+    func refusedBeforeFailureClose() async throws {
+        try await checkRefusal(expiry: false, disconnectFirst: false)
+    }
+
+    private func checkRefusal(expiry: Bool, disconnectFirst: Bool) async throws {
+        // Allow one refusal in the close-order row. Otherwise the harness's
+        // zero budget closes the connection with 1008 before teardown runs.
+        let h = try await RoutedSupersedeHarness.make(
+            joinBudget: expiry ? .milliseconds(20) : .zero, refusedBudget: disconnectFirst ? 0 : 1
+        )
         let keeper = h.container.keeper, adapter = h.container.transportAdapter
 
         let teardown = TestGate(), outcome = TestGate(), timer = TestGate(), answered = TestGate()
@@ -1658,6 +1673,14 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         #expect(counts[0] != nil && counts[0] == counts[1], "the abandon took the mailbox before its unbind: \(probe)")
         #expect(await adapter.owedRouterAnswer(of: session) == nil, "the owed answer outlived the refused attempt")
         #expect(events.filter { $0.hasPrefix("error:") } == ["error:\(ErrorCode.joinDenied.rawValue):landClosed"], "the keeper's refusal, mapped: \(events)")
+        if !disconnectFirst {
+            teardown.open()
+            await keeper.waitForDrainTaskForTesting()
+            try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
+            let closed = await connection.events
+            #expect(closed == ["error:\(ErrorCode.joinDenied.rawValue):landClosed", "close:\(SessionClose.Code.landFailed)"], "\(closed)")
+            return
+        }
         await h.transport.handleDisconnection(sessionID: session)
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await adapter.owedRouterAnswer(of: session) == nil)
@@ -1839,8 +1862,7 @@ extension RoutedJoinSupersededAtFlipTests {
         let fixture = FixtureSettle(FixtureCores(keeper: h.container.keeper, adapter: adapter, webSocket: h.transport))
         let settled = await fixture.settle()
         try #require(settled.isSettled, "the fixture never settled: \(settled)")
-        #expect(await h.transport.mappingHoldsTaken == 1)
-        #expect(await h.transport.mappingHoldsSettled + h.transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
+        #expect(await h.transport.mappingAttempts == 0)
     }
 }
 
