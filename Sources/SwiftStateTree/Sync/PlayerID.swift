@@ -29,6 +29,13 @@ public struct PlayerID: Hashable, Codable, Sendable, CustomStringConvertible {
     }
 }
 
+/// Ordered by `rawValue` (#546 B3-1c PR 1): the order every deterministic loop over these IDs
+/// already used (`.sorted { $0.rawValue < $1.rawValue }`), so a sorted map keyed by the ID
+/// (`SortedMap`) iterates in it.
+extension PlayerID: Comparable {
+    public static func < (lhs: PlayerID, rhs: PlayerID) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
 extension PlayerID: CodingKeyRepresentable {
     /// A `[PlayerID: X]` encodes as an object keyed by the string, not as a key/value array (#154).
     public var codingKey: any CodingKey { IdentifierCodingKey(rawValue) }
