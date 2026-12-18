@@ -340,6 +340,14 @@ enum StepHooks {
     @TaskLocal static var duringStep: (@Sendable () -> Void)? = nil
 }
 
+/// The hook `OwedMachine`'s clean timer step calls (#1694 H-A): the timer's sleeper is a
+/// detached task, so `StepHooks`' task-local doesn't reach it. One row sets it (in an exit test's
+/// own process); only a "clean" timer reads it. Here, not in the machine's file, which may hold
+/// no `nonisolated(unsafe)` (the turn rules' machine-file rule).
+enum OwedTimerHook {
+    nonisolated(unsafe) static var hook: (@Sendable () -> Void)?
+}
+
 /// A call's outcome as text: "success n", "cancelled", or the error ("closed", "withdrawn",
 /// "queueFull", "refused", "abandoned").
 func outcome(_ result: Result<Int, any Error>) -> String {

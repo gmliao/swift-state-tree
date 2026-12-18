@@ -1,3 +1,4 @@
+import Synchronization
 import Testing
 @testable import SwiftStateTurns
 
@@ -10,6 +11,7 @@ actor OwedMember: TurnActor, DomainMember {
     nonisolated let domain: TurnDomain
     nonisolated let mailbox: TurnMailbox<String>?
     nonisolated let fixture: Fixture
+    nonisolated let clock: TestClock
     private(set) var trace: [String] = []
     private(set) var handOffs: [[String]] = []
     private(set) var refused: [[String]] = []
@@ -20,13 +22,23 @@ actor OwedMember: TurnActor, DomainMember {
     init(_ domain: TurnDomain, fixture: Fixture = Fixture()) {
         self.domain = domain
         self.fixture = fixture
-        let core = TurnCore(OwedMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture), mailboxCapacity: 8)
+        let clock = TestClock(fixture: fixture)
+        self.clock = clock
+        let core = TurnCore(OwedMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: clock, mailboxCapacity: 8)
         core.bind(to: domain)
         self.core = core
         self.mailbox = core.mailbox
     }
 
-    @concurrent nonisolated func perform(_ effect: OwedMachine.Effect) async -> OwedMachine.Input? { nil }
+    @concurrent nonisolated func perform(_ effect: OwedMachine.Effect) async -> OwedMachine.Input? {
+        switch effect {
+        case .work(let label):
+            // #1694 H-A: mail posted before the completion arrives, so the completion's entry
+            // takes it (its wake is held by `holdMailWakes`).
+            if label == "clean", let mail = postBeforeCompletion.withLock({ $0 }) { _ = post(mail) }
+            return .done(label)
+        }
+    }
 
     func flush(_ outputs: consuming [String]) {
         let batch: [String] = outputs
@@ -79,6 +91,34 @@ actor OwedMember: TurnActor, DomainMember {
     /// A step on this member that calls `body` while it runs.
     func outer(owing: String? = nil, _ body: @escaping @Sendable () -> Void) {
         StepHooks.$duringStep.withValue(body) { send(.script((owing.map { [.owe($0)] } ?? []) + [.hook])) }
+    }
+
+    /// One entry with two steps outside a segment (#1694 round 2): `send` runs `.work("clean")`,
+    /// whose completion entry steps `.done("clean")`, a clean step that calls `body`; the entry
+    /// then runs its segment, which takes the mailbox. The worker is a `Task` made inside this
+    /// scope, so it inherits the task-local hook, and so does its `complete` on this actor.
+    func cleanCompletion(_ body: @escaping @Sendable () -> Void) {
+        StepHooks.$duringStep.withValue(body) { send(.script([.run("clean")])) }
+    }
+
+    /// #1694 H-A: what `perform(.work("clean"))` posts before it returns.
+    nonisolated let postBeforeCompletion = Mutex<String?>(nil)
+
+    /// #1694 H-A: mailbox wakes wait for "release wakes", so a completion's entry takes the
+    /// mail its worker posted.
+    func holdMailWakes() {
+        let fixture = self.fixture
+        core.hooks.onEdgeWakeHoldForTesting = { { await fixture.wait("release wakes") } }
+    }
+
+    /// #1694 H-A: the next live timer wake posts `mail` before its take, so the take steps it.
+    func postAtNextWake(_ mail: String) {
+        var posted = false
+        core.hooks.onTimerWakeForTesting = { [weak self] stale in
+            guard !stale, !posted else { return }
+            posted = true
+            _ = self?.post(mail)
+        }
     }
 
     /// R10's observer on the domain's executor: a caller on this member waits for `other`'s

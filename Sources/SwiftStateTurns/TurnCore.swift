@@ -190,11 +190,11 @@ public final class TurnCore<M: TurnMachine> {
     /// where `isStepping` is the read that says so. A collaborator the segment calls reads it,
     /// with `isStepping` and `isReading`, to refuse a call into this core before it queues or
     /// nests (#546 B1, plan `2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.2).
-    package var isInSegment: Bool { inSegment }
+    @inlinable package var isInSegment: Bool { inSegment }
     /// Whether a `read` borrow is open now (the borrow state is above 0): a `query` or a step
     /// from inside it stops the process. False between steps and in every step. In `flush` it is
     /// false too, except inside a `read` that the flush itself opens (#546 B1).
-    package var isReading: Bool { borrows > 0 }
+    @inlinable package var isReading: Bool { borrows > 0 }
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -217,6 +217,13 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var entryOpen = false
+    /// Entries preempted by an entry that began inside them (`noteEntryBegan`): each inner
+    /// entry's end re-opens the one it preempted, so a later step of that outer entry still
+    /// hands off at its end (#1694 round 2).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var preemptedEntries = 0
     /// This core's step path reported itself unspecialized (`TurnDiagnostics`): once per core.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)

@@ -2,6 +2,12 @@
 
 Rev 0.1, plan only. Base: main at 5132e7f72.
 
+**Rev 0.5, 0c (2026-12-17; base main a63677697):**
+- **Rule 6's refusal now covers every flow (C4, this PR):** a step after a `.cancelContract` commit link is a build refusal (`end()` traps; `buildRefusal` names it for a hand-built definition), not only for a flow that replies through its host. §3.5's line now holds as written.
+- **M2 and M4 stay machine chains too (§4.2's and §4.3's status):** a flow adds no lane, caller, commit or seam either needs. M4's resume requests are commands into the keeper's turn, which rule 7 doesn't allow as a link's request. The engine items they needed stay unbuilt until a consumer asks (§6).
+- **M1 stays the machine chain (§4.1's status):** its dispatch is a turn-core effect the step already decided, with the outcome back as an input, so a flow would add nothing and would cost an engine addition and a background-work filter.
+- **A step's own commit mark is held (§3.6):** the maintainer asks whether a committed instance may wait at all (rule 6: after the commit point nothing waits). §3.6 keeps the proposal agreed by Main and Review, `.committing()`, as the text the decision is made on; none of it is in the code until it is decided.
+
 **Rev 0.4, PR 1b's spec (signals), agreed by Main, Review and the Codex track on 2026-12-17 before this text; base main 138d325c4:**
 - **The maintainer's two decisions (on #1637):** Q-1b-1 (c), a separate entry `signalFlow(_:call:signal:)` whose signal type is fixed at the start; `flow(...)` is unchanged. Q-1b-2 (a), a step in a signal flow has a second body, `onSignal`, whose return type has no `.wait`, with `FlowError.waitOnSignal` as the erased path's backstop. §3.2.1 is the typed spelling: one generic builder with a sixth policy parameter, `Signals`, so the links and the exits aren't duplicated (P8).
 - **Beyond Q-1b-2: no step wait in a signal flow** (§3.2.2). Both bodies of a signal flow's step return a type with no `.wait`, so no signal ever meets a parked caller. This narrows (a); the maintainer decided it on 2026-12-17 (S2', recorded on #1637), and the alternative stays named there as the way to relax it later.
@@ -262,8 +268,13 @@ struct FlowOpaquePayload: ~Copyable { /* no accessor, no presence test */ }
 ### 3.5 What stays
 
 - **Rule 2:** a step body is validate and apply in one closure, under the deciding tripwire. `.validate` keeps its separate decision for one-shot links.
-- **Rule 6:** a step can't follow a `.cancelContract` commit link (`buildRefusal`). Owed effects run only when the step didn't settle (`side.failure == nil`, #1413). Setting `answer` is the caller's commit: after it, the caller's cancel isn't read.
+- **Rule 6:** a step can't follow a `.cancelContract` commit link, in any flow (rev 0.5: `end()` traps, and `buildRefusal` names it for a hand-built definition; before 0c only a flow that replied through its host was refused). A step's own commit is §3.6's question (held). Owed effects run only when the step didn't settle (`side.failure == nil`, #1413). Setting `answer` answers the caller and clears it, so its cancel has nothing left to read; it isn't a commit.
 - **The framework's seam checks (#954):** every wake, signals included.
+- **Seams are read at entries** (rev 0.5, #1683): begin, resume, result, timer, signal and input turn. Links opened in one segment share the entry's seams; only the generation is read per link (#1266).
+  - A link that must not run after its own flow's earlier link set the drain checks the drain itself.
+  - A host-wide end that must stop links within a segment uses the generation fence (the join start's `.generation`, which the teardown moves).
+  - A per-link drain or cancel read wouldn't close the race with a cancel flag set from another thread, which can flip right after the check. It would move MF-1's commit point and the join's commit step.
+  - P1683 is the probe. `FlowSameSegmentTests` pins every link kind, with controls, and `FlowSignalTests.openWithEmptyTailRunsTheNextLink` (1c55c9bdd) pins the signal case.
 - **#612's replay (P4):** typed inputs only.
   - A signal, run now or postponed, is replayed by replaying its sender's input. The postponed queue is plain record state, rebuilt by the same inputs.
   - A begin payload and a result payload are opaque to every decision (§3.4, G2). A replay that passes none gets the same decisions. Only the worker, which replay doesn't run, sees them.
@@ -271,9 +282,31 @@ struct FlowOpaquePayload: ~Copyable { /* no accessor, no presence test */ }
 - **The gate:** it stays, read-only, for every wait that writes nothing (the lane links, the join's takeover). Review asks of every step link whether its body writes. A step that never writes is a gate.
 - **Handlers stay one-shot** (the maintainer's direction). A step is for flows.
 
+### 3.6 A step's own commit (rev 0.5, 0c): held
+
+**Status: held.** The maintainer asks whether a committed instance may wait at all (handler-principles rule 6: "after the commit point nothing waits"). A mark that the expiry and the generation compare skip makes a post-commit wait legal, so nothing below is in the code until that is decided; what B3-1c's `joinStart` waits for after its commit decides its shape. Only C4 (§3.5) ships with rev 0.5. The proposal, as Main and Review agreed it before the question:
+
+A step link has no commit link of its own: §3.5 refuses a step after a `.cancelContract` link, so a step flow that decides at a round (B3-1c's `joinStart`: its `.first` commits, owes `.mapSession`, and idles for the session's later inputs) had no way to say so. Before 0c, the engine ended such an instance at the next expiry or epoch move, whether its caller was answered or not (P0c-1..4).
+
+- **The spelling:** `.committing()`, a modifier on the round's result (`FlowStepNext` and the typed `FlowStepTo`): `.idle(timer: …, owes: [.mapSession]).committing()`. It needs no allocation and no new state on `FlowStep`, and it stages with the round. The rejected alternative, `step.commit()` on the body's `FlowStep`, needs a reference cell per round that the engine reads after the body and a refused round discards.
+- **Where it is legal:** `.idle`, `.keep`, `.request` and `.open`. A `.wait` that carries it is refused before anything is staged, in debug and release (`FlowError.stepWaitCommitting`), as `waitInSignalFlow` is: a committed caller can't park. An exit is the instance's end, so the mark means nothing there; a debug assertion, and in release the mark is ignored.
+- **Why `.wait` and `.exit` aren't excluded by the type:** the modifier would have to return a wrapper that only the four statics accept, which needs a phantom parameter on every `FlowStepTo` spelling (every step link, every host's body type). That isn't cheap for two cases the engine refuses at their first run.
+- **What it sets:** `FlowRecord.committed`, plain data (in `_plainDataCheck`), set by a round that isn't refused, in the staged record, so a step that settles drops it with the round's owed effects. Never cleared: a later round without the mark, a timer or a signal round, leaves it set.
+- **Who reads it:** `isPastCommit`, the one test that the caller's cancel (`callerCancelled`), the generation compare (`staleGeneration`, `flowEndStale`) and the expiry's `flowEnd(where:skippingCommitted:)` read. A marked instance is past its commit for each of them.
+- **Explicit only:** no answer implies a commit. A round that answers clears the caller (§3.5), so the caller's cancel has nothing to read; a generation move still ends an unmarked instance that answered mid-flow (C-R5).
+- **Rows (proposed; C-R7 is `FlowStepAfterCommitTests`, in this PR):** C-R1, a marked `.first` of each legal shape survives `flowEnd(skippingCommitted: true)`, which returns its ID; C-R2, the mark survives a signal round and a later timer round (joinStart's shape); C-R3, an epoch move and `flowEndStale` past the mark: kept; C-R4, the caller's cancel after a mark whose round didn't answer isn't read; C-R5, an unmarked mid-flow answer isn't a commit; C-R6, a refused marked round and a marked round whose step settles leave no mark and no owed effect; C-R7, the general refusal (the predicate, the begin's `refusedDefinition`, and `end()`'s trap, an exit test); C-R8, `.wait` with the mark refused in both builds, `.exit` with it an assertion (exit test, debug) and ignored (release row); C-R9, monotone: a plain round after the mark keeps it. Each marked row has its unmarked control, which ends as P0c-1..4 did.
+- **Mutants (`FlowMutations`, run in the cloud; K4 `stepAfterCommitHostOnly` is in this PR):** K1 `commitMarkIgnored` (C-R1..C-R4, C-R9); K3 `signalRoundClearsMark` (C-R2); K4 `stepAfterCommitHostOnly` (C-R7's begin row); K5 `markWrittenUnstaged`, the mark kept and the owed effects dropped on a settled step (C-R6); K6 `markFromEachRound`, a round without the mark clears it (C-R2, C-R9). K2, "a refused round still marks", has no mutant: a refused round always ends its instance, so a mark it set can't be observed.
+
 ## 4. M1, M2 and M4 on the new shapes (acceptance on paper)
 
 ### 4.1 M1, the post-join drain
+
+**Status (rev 0.5): M1 stays the machine chain; this section is the record of the move it doesn't make.** The drain's request is the dispatch, `Effect.inboundDispatch`. `perform` routes the popped frame into the land (`keeper.handleClientEvent`, in the land's own turn) or into the adapter's own intake (`sendAndWait(.actionReceived)`). It returns `.inboundDispatched`, a completion that no decision reads. So it is a turn-core effect the pop's step already decided, and its outcome comes back as an input (Cmd/Msg; Review, 2026-12-17). It is not a flow request, which comes before the decision. The chain already has the shape the phase split asks for:
+- the pop is in the step;
+- one dispatch is filed under the drain's own key;
+- each result's step re-reads the queue.
+
+As a flow, it would gain no lane, caller, commit or seam. It would cost an engine addition, because no builder spelling files a request that the host performs instead of a worker (`step(_:resolves:…)` requires `run:`, and `flowRun` traps on a link without one). It would also need a filter in `AdapterMachine.hasBackgroundWork`, which counts every non-membership flow instance and would make the lag sync's idle barriers wait on inbound drains.
 
 ```swift
 AdapterMachine.flow("inboundDrain", trigger: SessionID.self)                // the begin's value (plain): the session
@@ -302,6 +335,18 @@ AdapterMachine.flow("inboundDrain", trigger: SessionID.self)                // t
 - **Unchanged:** rows m1–m5 and B3-3's inbound rows, and the mutants: the end by session instead of by instance (m3), the pop before the previous result (m1), the membership lane instead of `InboundHolds.drain`.
 
 ### 4.2 M2, an action (the hardest: the disconnect's marking)
+
+**Status (rev 0.5): M2 stays the machine chain (#1632, as merged).** The shape below is the record of a move it doesn't make. As a flow it would gain nothing the chain lacks:
+- it takes no lane and has no commit;
+- it would be `.unsuperseded().uncancellable()` on a host whose `flowIsDraining` is `false`, so no seam fires that the chain lacks;
+- the chain already answers the intake caller mid-chain, keys each action by its id, re-reads the model on each result, and handles the marking, the abandoned await and the late completion.
+
+The move would cost several additions for the same behavior:
+- the engine's `FlowLateResult` (§3.3 g, unbuilt);
+- the begin payload for the envelope;
+- a signal group per session for the marking;
+- new sanctioned keeper calls in the link-worker await lint (#1686);
+- a filter in `AdapterMachine.hasBackgroundWork`.
 
 ```swift
 // The model (Q4): `actions[FlowInstanceID]: ActionInstance{phase, connectionEnded}`, keyed by the
@@ -372,6 +417,8 @@ The lifetime table of the #1312 plan (§5.3), cell by cell:
 - **Unchanged from #1632 (as merged), not from main** (P5c): rows m2-1 … m2-9, q1, q2 and d1, and the three mutants of the #1312 plan's §5.3. Main differs from #1632 in places M2's move keeps as #1632 has them: profiling moves to `flush` (#1632 F3), and the stale intake answer is dropped unencoded (m2-7, accepted on #1632).
 
 ### 4.3 M4, the debug freeze
+
+**Status (rev 0.5): M4 stays the machine chain.** The shape below is the record of a move it doesn't make, and it no longer fits the rules. Its resume step `.request`s `keeperResume`, `resumeSync` and `joinSync`. Rule 7 allows a request whose answering machine changes its own state in its own commit, so the keeper's own turn isn't what excludes them. They are commands because they carry out the freeze's decision, which is already made, instead of settling one that is pending. `joinSync` and `keeperResume` return only a completion, and `resumeSync` returns `continues`. Under `handler-principles.md` rule 7's limit, a link's request only reads or asks, so each would become an owed command whose completion returns as a signal. That needs a trigger-started `signalFlow` (deferred since rev 0.4), `reads:` and G2's non-plain result payload. The chain already has the shape: one effect per step under `Key.freeze` and `.freezeResume(g)`, the auto-resume timer, and each result as an input whose step re-reads the record. The host-state reads its effects still make are #1687's.
 
 One definition per span. Its first step link is the span, its second is the resume chain, so a refreeze's new instance never touches an older chain (as `Key.freezeResume(g)` is apart from `Key.freeze`).
 
@@ -483,7 +530,17 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 ## 6. Pull requests
 
 1. The engine: the step link, signals, owed effects, the late result's definition and `FlowCall.name`, with §5's engine rows. `SwiftStateTurns` only. Split in two: 1a, the step link (merged, #1650); 1b, signals and §3.2.1's typed spelling (rev 0.4), which also touches the 11 `Flow<…>` spellings (`SwiftStateTreeTransport` and the turns' tests). 1b also rewrites `runStepRound`'s `let stepWake: FlowStepWake<…> = switch woke {…}` as a switch statement with a one-line comment citing #1660: a 6.4.3 +Asserts compiler crashes in its MoveOnlyChecker on that switch expression over a `~Copyable` enum (release toolchains compile it). 1b's new code over `~Copyable` wakes uses statements, not `if`/`switch` expressions, for the same reason.
-2. M1 onto a flow. 3. M2 onto a flow (after #1632 merges as it is). 4. M4 onto a flow. Each is a behavior-preserving move, with its rows unchanged.
+1c. 0c: rule 6's step-after-commit refusal for every flow (C4, rev 0.5), `SwiftStateTurns` only; a step's own commit mark (§3.6) follows once the maintainer decides whether a committed instance may wait.
+2. ~~M1 onto a flow~~: M1 stays the machine chain (§4.1's status, rev 0.5). 3. ~~M2 onto a flow~~: M2 stays the machine chain (§4.2's status). 4. ~~M4 onto a flow~~: M4 stays the machine chain (§4.3's status).
+
+**Unbuilt until a consumer asks (rev 0.5):**
+- `FlowLateResult` (§3.3 g);
+- a trigger-started `signalFlow(_:trigger:signal:)`;
+- `reads:`, the body's behavior view;
+- a step request that the host performs instead of a worker (§4.1's status);
+- 0c's step commit mark (§3.6).
+
+None of M1, M2 and M4 moves, so the step link (1a) and signals (1b) have no production consumer yet. They are kept (maintainer, 2026-12-17, #1637 comment), to be re-checked at the pre-release cleanup; the deferred extensions stay unbuilt until a consumer asks.
 
 ## 7. The checklist's rows
 
@@ -627,3 +684,45 @@ P10 run 3: midway ["sig 1 after 0"] consumed 1 queued 2; after D queued 3; log [
 ```
 
 Probes: none — rev 0.4.2 (#1663, the Codex track's must): the bound and layout refusal stays in `end()` (a trap, as the other build checks), and `buildRefusal` names it for a hand-built definition; wording only, the predicate is #1663's tests.
+
+Probes: P0c — rev 0.5: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P0c-step-commit.sh` (with `P0c-step-commit.swift`), output `P0c-step-commit.out`.
+- **P0c:** a throwaway test file copied into `SwiftStateTurnsTests`, built and run once at main 6b3061fbd (macOS debug, Swift 6.4.2), then removed. Four step flows whose `.first` decides: P0c-1 idles unanswered and P0c-2 answers and idles, each then swept by `flowEnd(where:skippingCommitted: true)`; P0c-3 waits on a barrier key and is swept the same way; P0c-4 answers and idles under an epoch fence, then the epoch moves and `flowEndStale` runs. In all four the instance ended (`live=false`, nothing kept): drain for the sweeps, `generationEnded` for the epoch move. So a step flow has no commit that the expiry or the generation compare can see: the question §3.6 holds. Output, verbatim:
+
+```
+# commit 6b3061fbdc069496cbd3ac5def55564f219e2fe7 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS debug
+test rc=0
+P0c-2 answer=success 1 kept=[] live=false exits=["f1 drain"]
+P0c-4 answer=success 1 live=false exits=["f1 framework(generationEnded(began: 0, current: Optional(1)))"]
+P0c-1 kept=[] live=false answer=landShuttingDown
+P0c-3 kept=[] live=false answer=landShuttingDown waiters=0
+✔ Test "P0c-2: .first answers the caller and idles; flowEnd(skippingCommitted: true)" passed after 0.003 seconds.
+✔ Test "P0c-4: .first answers and idles, fenced by epoch; epoch moves, flowEndStale" passed after 0.003 seconds.
+✔ Test "P0c-1: .first idles with no answer; flowEnd(skippingCommitted: true)" passed after 0.004 seconds.
+✔ Test "P0c-3: .first waits on a key (no answer: .wait refuses one); flowEnd(skippingCommitted: true)" passed after 0.004 seconds.
+✔ Test run with 4 tests in 1 suite passed after 0.004 seconds.
+```
+
+Probes: none — rev 0.5's M1 status (§4.1, §6): a read of `TransportAdapter+TurnActor.swift:69` (`inboundDispatchWork`), `TransportAdapter.swift:3918–3928` and `:4135` (the routing), `FlowStepBuilder.swift:72` (`run:` required), `Flow.swift:3904` (`flowRun`'s trap) and `AdapterMachine.swift:503` (`hasBackgroundWork`) at main a63677697; no behavior is claimed beyond what those lines say.
+
+Probes: none — rev 0.5's M2 and M4 status (§4.2, §4.3, §6): a read at main a63677697 of each effect's work in `TransportAdapter.swift` (`submitActionWork` :6949, `awaitActionWork` :6963, `freezeSettleWork` :7395, `freezeKeeperResumeWork` :7442, `freezeResumeSyncWork` :7450, `freezeJoinSyncWork` :7472), of `AdapterMachine.swift:503` (`hasBackgroundWork`), and a `git grep` of `Sources/` and `Examples/` outside `SwiftStateTurns` that finds no `.step("`, `signalFlow(` or `flowSignal(`.
+
+Probes: P1683 — rev 0.5 (#1683, §3.5's "Seams are read at entries"): `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P1683-same-segment.sh` (with `P1683-same-segment.swift`), output `P1683-same-segment.out`.
+- **P1683:** a throwaway test file copied into `SwiftStateTurnsTests`, built and run once at main 1a9e8634e (macOS debug, Swift 6.4.2), then removed. A plain flow's link 0 (`.apply`) sets the model's drain or the board's cancel; link 1 is an apply, a validate, a gate `.open` or a step `.first`. In all eight cells link 1 runs and the flow completes (`success 2`, `f1 done`). In the two controls the state is set before a park, and the release's resume seam reads it (`landShuttingDown` / `f1 drain`, `cancelled` / `f1 cancelled`); the next link doesn't run. Output, verbatim:
+
+```
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS debug
+test rc=0
+P1683 same-segment next=apply set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=apply set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=gate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 same-segment next=validate set=drain: answer=success 2 log=["set drain", "next ran"] exits=["f1 done"]
+P1683 same-segment next=step set=cancel: answer=success 2 log=["set cancel", "next ran"] exits=["f1 done"]
+P1683 control set=cancel: answer=cancelled log=["set cancel"] exits=["f1 cancelled"]
+P1683 control set=drain: answer=landShuttingDown log=["set drain"] exits=["f1 drain"]
+✔ Test run with 2 tests in 1 suite passed after 0.004 seconds.
+```
+
+Probes: none — rev 0.5 records the maintainer's keep decision for the step link and signals (#1637 comment); no claim needs a probe.
