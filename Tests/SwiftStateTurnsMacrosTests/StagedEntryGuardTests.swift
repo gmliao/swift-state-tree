@@ -32,9 +32,68 @@ func typedEntryStageAccess(in source: String) -> [String: Bool] {
     return result
 }
 
-@Suite("StagedEntryGuard: TypedEntry's stored stages stay private (#1097 §4.2)")
+/// Count direct calls by spelling, including calls nested in closures. SwiftSyntax cannot
+/// resolve aliases or distinguish a shadowing local from the stored stage.
+private final class StageCalls: SyntaxVisitor {
+    var calls: [String] = []
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        let callee = node.calledExpression
+        let name = callee.as(DeclReferenceExprSyntax.self)?.baseName.text
+            ?? callee.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+        guard let name, name == "validate" || name == "apply" else { return .visitChildren }
+
+        var parent = node.parent
+        while let current = parent {
+            if let function = current.as(FunctionDeclSyntax.self) {
+                calls.append("\(function.name.text).\(name)")
+                return .visitChildren
+            }
+            parent = current.parent
+        }
+        calls.append("<outside function>.\(name)")
+        return .visitChildren
+    }
+}
+
+private func typedEntryStageCalls(in source: String) -> [String] {
+    let reader = StageCalls(viewMode: .sourceAccurate)
+    for statement in Parser.parse(source: source).statements {
+        if let decl = statement.item.as(StructDeclSyntax.self), decl.name.text == "TypedEntry" {
+            reader.walk(decl.memberBlock)
+        } else if let decl = statement.item.as(ExtensionDeclSyntax.self),
+                  decl.extendedType.trimmedDescription == "TypedEntry" {
+            reader.walk(decl.memberBlock)
+        }
+    }
+    return reader.calls
+}
+
+@Suite("StagedEntryGuard: TypedEntry's private stages and their callers (#1097 §4.2)")
 struct StagedEntryGuardTests {
     static let stages = ["prepareStage", "outputs", "validate", "apply", "respond"]
+
+    @Test("Only validateApply calls the stored validate and apply stages, once each")
+    func onlyValidateApplyCallsStages() throws {
+        let path = stagedEntryRoot.appendingPathComponent("Sources/SwiftStateTree/Land/StagedEntry.swift")
+        let calls = typedEntryStageCalls(in: try String(contentsOf: path, encoding: .utf8))
+        #expect(calls == ["validateApply.validate", "validateApply.apply"])
+    }
+
+    @Test("The census finds bare and qualified calls in TypedEntry and its extensions")
+    func stageCallFixture() {
+        let calls = typedEntryStageCalls(in: """
+        struct TypedEntry<S> {
+            func validateApply() { run { validate(); respond(self.apply()) } }
+            func extra() { self.validate() }
+        }
+        extension TypedEntry where S == Int {
+            func bypass() { apply() }
+        }
+        struct Other { func check() { validate() } }
+        """)
+        #expect(calls == ["validateApply.validate", "validateApply.apply", "extra.validate", "bypass.apply"])
+    }
 
     @Test("Every stored stage of TypedEntry is private")
     func stagesArePrivate() throws {

@@ -9,6 +9,7 @@ import Logging
 import Synchronization
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTesting
 import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
@@ -205,6 +206,33 @@ private func recordPath() -> String {
 
 @Suite("The land's generator is keeper state (#700 K1b-3, #765)")
 struct LandRandomStepTests {
+    @Test("A refused action leaves the next random draw unchanged")
+    func refusedActionPreservesNextDraw() async throws {
+        enum Refusal: Error { case invalid }
+        let definition = Land("land-random-refusal", using: LandRandomState.self) {
+            Rules {
+                HandleAction(LandRandomAction.self).validate { _, action, _ -> Verdict<Void> in
+                    action.n > 0 ? .accept : .refuse(Refusal.invalid)
+                } apply: { state, _, ctx in
+                    state.draws.append(draw(ctx))
+                    return LandRandomAck(ok: true)
+                }
+            }
+        }
+        let seed: UInt64 = 42
+        var services = LandServices()
+        services.register(DeterministicRngService(seed: seed), as: DeterministicRngService.self)
+        let harness = try await KeeperTestHarness(definition, initialState: LandRandomState(), services: services)
+        _ = try await harness.join("p1", client: "c1")
+        await #expect(throws: Refusal.invalid) {
+            _ = try await harness.send(LandRandomAction(n: 0), from: "p1", client: "c1")
+        }
+        _ = try await harness.send(LandRandomAction(n: 1), from: "p1", client: "c1")
+        let draws = try await harness.state.draws
+        #expect(draws == expectedDraws(seed: seed, count: 1))
+        try await harness.finish()
+    }
+
     @Test("Every handler replay repeats continues one sequence, and replay repeats it through the inline tick")
     func sequenceContinuesAndReplays() async throws {
         let (keeper, recorder, seed) = try await makeRecordingKeeper(makeSequenceLand(), landID: "land-random:sequence")
