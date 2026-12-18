@@ -97,7 +97,7 @@ extension TransportAdapter {
 }
 
 extension TransportAdapter {
-    /// Whether `session`'s end marker is still kept (`endedSessions`).
+    /// Whether `session`'s end marker is still kept (`AdapterSessions.ended`).
     func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { sessionsRead { $0.ended.contains(session) } }
 }
 

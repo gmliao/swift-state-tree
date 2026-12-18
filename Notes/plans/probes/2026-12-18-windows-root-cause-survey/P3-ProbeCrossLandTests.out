@@ -1,0 +1,4 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · debug build on the Mac (slot), swift test --filter ProbeCrossLandTests with P3-ProbeCrossLandTests.swift added to Tests/SwiftStateTreeTransportTests
+P3 RESULT [different players] land A session (player p): player-p=true broadcast=true; land B session (player q): player-p=false broadcast=true
+P3 RESULT [same player in both lands] land A session (player p): player-p=true broadcast=true; land B session (player p): player-p=true broadcast=true
+✔ Test run with 1 test in 1 suite passed after 0.025 seconds.

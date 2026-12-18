@@ -1,0 +1,81 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:174:            .observe(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:176:            .reach(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:223:            .observe(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:225:            .reach(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:432:            .observe(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:438:                let queued = run.holds.gate(.adapter(.membershipQueued))?.arrivalCount ?? -1
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:442:            .reach(.adapter(.membershipQueued)),
+70a667ed0:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:444:            .reach(.adapter(.membershipQueued), count: 2),
+70a667ed0:Tests/SwiftStateTreeTransportTests/DifferentialHarnessHooksTests.swift:257:        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) {
+70a667ed0:Tests/SwiftStateTreeTransportTests/FlipTimeoutCommitTests.swift:234:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued) { await gate.arrive() }.hook)
+70a667ed0:Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:78:    /// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
+70a667ed0:Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:104:        holds.on(.membershipQueued, arrival: 2) { await opQueued.arrive() }
+70a667ed0:Tests/SwiftStateTreeTransportTests/InitializeResolversLandFailureHostedTests.swift:66:        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+70a667ed0:Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:495:            .on(.membershipQueued) { await queued.arrive() }
+70a667ed0:Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:621:            .on(.membershipQueued) { await queued.arrive() }
+70a667ed0:Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift:609:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectBeforeDetach, arrival: 1) { await detach.arrive() }.hook)
+70a667ed0:Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift:520:            .on(.membershipQueued) { await queued.arrive() }
+70a667ed0:Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:683:        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterDisconnectOwnershipTests.swift:124:    await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:145:    /// Installs adapter holds whose `.membershipQueued` arrivals pass an open gate, and returns
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:147:    func queuedSignal(on holds: HoldRegistry<TransportAdapterHoldPoint> = HoldRegistry()) async -> TestGate {
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:150:        holds.on(.membershipQueued) { await queued.arrive() }
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:282:        let queued = await f.queuedSignal(on: adapterHolds)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:310:        let queued = await f.queuedSignal(on: holds)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:352:    /// A join start held before its gate (at `.membershipQueued`, the lane links' `queued` link
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:359:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:418:        let queued = await f.queuedSignal(on: holds)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:435:        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 0)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:441:        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 2)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:453:        let queued = await f.queuedSignal(on: adapterHolds)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:475:        #expect(adapterHolds.arrivalCount(at: .disconnectBeforeDetach) == 1)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:524:        let queued = await f.queuedSignal()
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:550:        let queued = await f.queuedSignal()
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:588:        let queued = await f.queuedSignal()
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:647:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:739:        let queued = await f.queuedSignal(on: holds)
+70a667ed0:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:919:        #expect(sc.holds.arrivalCount(at: .membershipQueued) == 1, "the ended attempt's start was queued")
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:194:                let ticket = await worker.interimAct { access in access.syncTurnTicket() } ?? nil
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:197:                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:267:                return await worker.interimAct { access in
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:274:                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:290:                     beforeRun: { await holds.at(.joinStartEntry) }) { _, gated in
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:376:            .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift:305:                outboundWriter.enqueueMapping(session, for: player, generation: generation)
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3427:            caller.resume(with: queued == .droppedAfterFinish ? .failure(JoinFlipError.landClosed) : answerResult)
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3592:        plan.mappingRequested = record.mappingRequested
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3644:        let mapping = plan.mappingRequested.map { generation in
+70a667ed0:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3645:            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/ActFreezeLintTests.swift:16:        "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift": 4,
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:210:    static let adapterFlows = "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift"
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:215:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:216:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:217:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:218:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:219:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:220:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:221:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:222:        Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 2 and PR 4 (the lane links flipTimeout and disconnect share; the later one removes it)"),
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:366:        try #require(files.contains { $0.0 == LinkWorkerAwaitLint.adapterFlows })
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:651:        CommandKey(path: adapterPath, command: "startJoin"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:654:        CommandKey(path: adapterPath, command: "flipTimedOut"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:656:        CommandKey(path: adapterPath, command: "registerMapping"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:658:        CommandKey(path: adapterPath, command: "supersedeClose"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:666:        Launcher(path: adapterPath, command: "startJoin", callee: "keeper.makeJoin"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:668:        Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:671:        Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:673:        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueue"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:675:        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueueClose"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:780:        Lint.CommandKey(path: path, command: "registerMapping"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:782:        Lint.CommandKey(path: path, command: "supersedeClose"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:784:        Lint.CommandKey(path: path, command: "startJoin"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:787:        Lint.CommandKey(path: path, command: "keeperLeave"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:793:        Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:795:        Lint.Launcher(path: path, command: "startJoin", callee: "keeper.makeJoin"):
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:816:        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "registerMapping")] == [])
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:817:        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "keeperLeave")] == [["core.disconnectEnds", "leaveWithoutThrowing", "core.leaveCompleted"]])
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:952:        let key = Lint.CommandKey(path: Self.path, command: "keeperLeave")
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:964:        let key = Lint.CommandKey(path: Self.path, command: "registerMapping")
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:968:        let launcher = Lint.Launcher(path: Self.path, command: "startJoin", callee: "keeper.makeJoin")
+70a667ed0:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:978:        try #require(files.contains { $0.0 == LinkWorkerAwaitLint.adapterFlows })

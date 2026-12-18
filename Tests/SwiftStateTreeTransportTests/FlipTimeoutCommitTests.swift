@@ -130,7 +130,16 @@ struct FlipTimeoutCommitTests {
         #expect(await adapter.joiningSession(of: session)?.deferredInbound.count == 1)
         try #require(await f.clock.waitForSleep(until: due))
         f.clock.advance(to: due)
-        await #expect(throws: JoinFlipError.timeout) { try await adapter.awaitJoined(sessionID: session) }
+        // The timer's commit marks the record failed and owes `.flipTimedOut`, which runs in that
+        // entry's runOwed: once the mark is seen, the command's effects are in. Read them before
+        // any wait on the join (a commit that owes nothing never fails the waiter, mutant T1).
+        // `inTurn.failed` is the apply's own write, so it can't tell the two apart.
+        try #require(await withinHangBound { await waitForJoinFailed(adapter, session) })
+        try #require(await adapter.eventsDroppedForJoiningSessions == 1, "the timeout's command didn't run in the commit's entry")
+        try #require(await adapter.joiningSession(of: session)?.heldEvents.isEmpty == true)
+        try #require(await withinHangBound {
+            await #expect(throws: JoinFlipError.timeout) { try await adapter.awaitJoined(sessionID: session) }
+        })
         #expect(await adapter.joiningSession(of: session)?.inTurn.failed == true)
         #expect(await adapter.joiningSession(of: session)?.heldEvents.isEmpty == true)
         #expect(await adapter.joiningSession(of: session)?.deferredInbound.isEmpty == true)
@@ -284,3 +293,9 @@ private extension TransportAdapter {
     }
 }
 #endif
+
+/// Tests: returns once `session`'s joining record is marked failed, read at each re-check of the
+/// adapter core's settle waiters (a segment's end), so the entry that marked it has ended.
+private func waitForJoinFailed(_ adapter: isolated TransportAdapter, _ session: SessionID) async {
+    _ = await adapter.waitForSettle { $0.machine.sessions.joining[session]?.inTurn.failed == true ? true : nil }
+}

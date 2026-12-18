@@ -629,9 +629,9 @@ package struct SessionEndFacts: Sendable {
     let startedAttemptKey: UInt64?
     let joining: JoiningDecision?
     let owedKey: UInt64?
-    /// P12 observes the count returned by the supersede's own step.
-    var actionsEnded: Int = 0
     var inboundDropped: Int = 0
+    /// The session's actions the step ended (`endActions`), for #1625 PR C's trace after it.
+    var actionsEnded: Int = 0
 }
 
 extension AdapterSessions {

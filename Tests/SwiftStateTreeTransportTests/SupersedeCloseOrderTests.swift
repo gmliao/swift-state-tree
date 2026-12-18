@@ -802,7 +802,7 @@ extension SupersedeCloseOrderTests {
         await f.adapter.trackDetachedClosesForTesting()
         // The removal is appended during the supersede's preflight, before its query's take
         // (D-mail). `post` is synchronous and nonisolated: no other executor and no blocking
-        // wait (a semaphore in an async test parked a pool thread under load, #1711).
+        // wait (a semaphore in an async test parked a pool thread under load, #1711, #1721).
         let posted = PostedFlag()
         await f.adapter.exerciseSupersede(a, player: f.player, generation: generation, mailAtTake: true) {
             posted.value.withLock { $0 = f.adapter.post(.entryRemoved(f.player, generation)) }

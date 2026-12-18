@@ -1816,6 +1816,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
         guard case .sessionEnded(let facts?)? = modelQuery("disconnectDetach", .endSession(sessionID, generation: generation, marksAttemptLeft: true, flipArm: arm, entry: nil, clearsInboundClosed: true)) else { return none }
         #if DEBUG
+        traceActionsEnded(sessionID, cause: "ownState", .count(facts.actionsEnded))
+        #endif
+        #if DEBUG
         noteTakeProbeForTesting("detach", "after")
         #endif
         profilerCounters?.incrementDisconnects()
@@ -1828,7 +1831,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         } ?? 0
         finishSessionEnd(sessionID, facts, failingJoinWith: .disconnected)
         #if DEBUG
-        traceActionsEnded(sessionID, cause: "ownState", .count(facts.actionsEnded))
         noteTakeProbeForTesting("detach", "end")
         #endif
         guard let playerID = facts.player else {
@@ -2578,6 +2580,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         guard let facts = ended else { return true }
         #if DEBUG
         traceActionsEnded(old, cause: "serverClosed", .count(facts.actionsEnded))
+        #endif
+        #if DEBUG
         noteTakeProbeForTesting("supersede", "after")
         #endif
         finishSessionEnd(old, facts, failingJoinWith: .superseded)
@@ -2719,6 +2723,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         guard case .sessionEnded(let facts?)? = modelQuery("endServerClosedSession", .endSession(old, generation: nil, marksAttemptLeft: false, flipArm: arm,
                                                  entry: EntryGuard(player: playerID, generation: entry), clearsInboundClosed: false)) else { return false }
         let generation = facts.closeGeneration
+        #if DEBUG
+        traceActionsEnded(old, cause: "serverClosed", .count(facts.actionsEnded))
+        #endif
         #if DEBUG
         noteTakeProbeForTesting("serverClosed", "after")
         #endif
@@ -3869,6 +3876,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         noteTakeProbeForTesting("undo", "step")
         #endif
         if case .sessionEnded(let facts?)? = modelQuery("joinEndUndoClosed", .endSession(sessionID, generation: nil, marksAttemptLeft: false, flipArm: arm, entry: nil, clearsInboundClosed: true)) {
+            #if DEBUG
+            traceActionsEnded(sessionID, cause: "ownState", .count(facts.actionsEnded))
+            #endif
             #if DEBUG
             noteTakeProbeForTesting("undo", "after")
             #endif

@@ -137,10 +137,11 @@ struct TakesBeforeUnbindProbeTests {
         await f.keeper.forceShutdown()
     }
 
-    /// #1625 PR C removed the deferred job. Exercise its host entry directly, outside
-    /// any segment, where a query before the unbind would still take the mailbox.
-    /// NestedEntryRetirementTests covers delivery after the keeper's borrow.
-    @Test("caller host: a retire outside the keeper's step and the adapter's segment")
+    /// The cloud review on #546 B3-1c PR 1: `endServerClosedSession` also runs from host code,
+    /// out of any segment, where its query takes the mailbox. The retirement's deferral is gone
+    /// on main (#1625 PR C: `keeperStepDepth`, `deferredRetires`), so the row calls the
+    /// retirement from host code directly.
+    @Test("caller host: the host's removal from host code (out of the keeper's step)")
     func hostRemovalDeferred() async throws {
         let f = try await TakeProbeFixture()
         guard await f.joining("s1", as: "p1") != nil else {
