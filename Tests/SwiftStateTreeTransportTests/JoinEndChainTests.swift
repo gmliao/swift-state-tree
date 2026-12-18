@@ -1298,6 +1298,54 @@ extension JoinOwedCommandEndsTests {
         }
     }
 
+    /// J13 (#1715): the harness's join-answer rest predicate (`AdapterTestPort
+    /// .waitForJoinAnswerWorkAtRest`, used by `FixtureSettle`) must read the answer's host work,
+    /// not the start record. A disconnect frees the start (J10) while the expired answer's work is
+    /// still busy at a hold that isn't parked. The order is pinned, not a timer: the waiter's
+    /// first event is its registration (it found the work busy), and it reaches rest only after
+    /// the hold is released. A predicate that treats "no start record" as rest answers at once.
+    @Test("J13: answer work busy with its start record gone is not at rest until released")
+    func answerWorkBusyWithoutStartIsNotAtRest() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        // Not parked: the held answer's work counts busy for a settle.
+        await f.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
+        let end = JoinAttemptEnd()
+        await f.adapter.setCommitSeamForTesting(.beforeJoinAdvance) { _ in
+            #expect(end.expire() == .timedOut)
+        }
+        let join = f.admit(attemptEnd: end, number: 2)
+        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        await f.transport.handleDisconnection(sessionID: f.session)
+        try #require(await f.adapter.sessionsRead { $0.joinStarts.isEmpty }, "the disconnect kept the start")
+        try #require(await f.adapter.hostWork[.joinAnswer].busy == 1)
+
+        let log = OrderLog()
+        let (events, signal) = AsyncStream.makeStream(of: Void.self)
+        await setSettleRegistrationHook(f.adapter) { signal.yield() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        let waiter = Task {
+            await port.waitForJoinAnswerWorkAtRest()
+            await log.append("atRest")
+            signal.yield()
+        }
+        // The deterministic point: the waiter registered (its check found the work busy), or it
+        // answered without waiting. Whichever comes first; neither needs a timer.
+        var first = events.makeAsyncIterator()
+        _ = await first.next()
+        await setSettleRegistrationHook(f.adapter, nil)
+        #expect(await log.events == [], "the rest predicate answered while the answer's work was busy")
+        await log.append("released")
+        gate.open()
+        await waiter.value
+        signal.finish()
+        #expect(await log.events == ["released", "atRest"])
+        try #require(await withinHangBound { _ = await join.result })
+        #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
+    }
+
     @Test("J5/J16: the handle and completion exist in the launch segment")
     func launchPublishedBeforeReturn() async throws {
         let f = await JoinEndChainFixture()
@@ -1409,4 +1457,15 @@ extension JoinOwedCommandEndsTests {
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
         #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
     }
+}
+
+/// Tests: the events of one row in the order they happened.
+private actor OrderLog {
+    private(set) var events: [String] = []
+    func append(_ event: String) { events.append(event) }
+}
+
+/// Tests: installs (or clears) the adapter core's settle-registration hook, on its actor.
+private func setSettleRegistrationHook(_ adapter: isolated TransportAdapter, _ hook: (@Sendable () -> Void)?) {
+    adapter.core.hooks.onQuiescenceRegistrationForTesting = hook
 }
