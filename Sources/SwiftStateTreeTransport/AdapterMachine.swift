@@ -338,6 +338,7 @@ package struct AdapterMachine: FlowHost {
 
     package var flows: FlowTable<AdapterMachine> = FlowTable()
     #if DEBUG
+    // Input witness only. Neither replay nor the R1 oracle encodes or compares AdapterMachine's stored fields.
     private(set) var flipCancelsForTesting: Int = 0
     #endif
     /// Each lag sync's epoch, by instance, from its begin until its worker returned: a named end
