@@ -779,24 +779,29 @@ private extension TransportAdapter {
     }
 }
 
+/// Whether a post from a synchronous closure was accepted.
+private final class PostedFlag: Sendable {
+    let value = Mutex(false)
+}
+
 extension SupersedeCloseOrderTests {
-    @Test("K1 prefix: removal submitted from another executor observes the completed unbind")
+    @Test("K1 prefix: a removal posted during the prefix observes the completed unbind")
     func concurrentRemovalDuringPrefix() async throws {
         let f = await SupersedeFixture()
         let old = HeldSendConnection()
         try await f.join(a, ca, old)
         let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
         await f.adapter.trackDetachedClosesForTesting()
+        // The removal is appended to the mailbox during the prefix; its delivery needs the
+        // executor the prefix holds. `post` is nonisolated and non-blocking, the same insertion
+        // on any thread, so it is called here inline: no other executor and no blocking wait (a
+        // semaphore in an async test parks a cooperative-pool thread; it timed out on CI, #1711,
+        // #1721).
+        let posted = PostedFlag()
         await f.adapter.exerciseSupersede(a, player: f.player, generation: generation) {
-            let submitted = DispatchSemaphore(value: 0)
-            DispatchQueue.global().async {
-                let posted = f.adapter.post(.entryRemoved(f.player, generation))
-                submitted.signal()
-                #expect(posted)
-            }
-            // Wait only for mailbox insertion. Delivery needs the executor held by this prefix.
-            #expect(submitted.wait(timeout: .now() + 10) == .success)
+            posted.value.withLock { $0 = f.adapter.post(.entryRemoved(f.player, generation)) }
         }
+        #expect(posted.value.withLock { $0 }, "control: the removal wasn't appended")
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
         #expect(await f.adapter.sessionsRemovedByHost == 0)
