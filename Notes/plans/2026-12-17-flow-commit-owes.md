@@ -1,6 +1,6 @@
 # A flow's commit link owes commands from its apply (#546 B3-1c, spec v6.1 §0 shape (b))
 
-Status: open · rev 0.1 (Review's plan GO on rev 0, with S1, S2 and the A7 nit folded in; see Rev 0.1) · design baseline `1d3ae8ec4` (main), on 0a's API as planned at `c5c814b5d` (`plan/0a-owed-commands`). This plan changes documentation only; the code waits for 0a to merge.
+Status: open · rev 0.2 (Review's E1–E5 on the PR folded in; see Rev 0.2) · design baseline `1d3ae8ec4` (main), on 0a's API as planned at `c5c814b5d` (`plan/0a-owed-commands`). This plan changes documentation only; the code waits for 0a to merge.
 
 Basis:
 - **The maintainer's (C) decision on #546** (issuecomment-7802691241): a commit owes one-shot commands, which the host runs after the entry, and their outcomes return as independent inputs.
@@ -78,7 +78,7 @@ package struct FlowOwing<Next: FlowValue, Owed: PlainData & Sendable>: Sendable 
   - an apply that returns `FlowOwing(…)`, or `.init(…, owes:)`, picks the owing one, as a single-statement or a multi-statement closure, `owes: []` included;
   - the same `FlowOwing` return on a link that isn't the commit doesn't type-check (`cannot convert value of type 'FlowOwing<Int, String>' to closure result type 'Int'`), because `FlowOwing` isn't a `FlowValue`.
   
-  So "only the commit owes" needs no runtime check.
+  The typed builder therefore can't place an owe on any link but the commit. That isn't enough on its own (rev 0.2, Review E1): the package's own definitions are built with `FlowDefinition(…)` and the erased `FlowLink` cases (`KeeperJoinFlow.swift:349`, and the leave, drain and initialization definitions), and an erased apply can return `FlowApplied(_:owes:)` on any link. So the engine checks it too: where `.apply` (in `advance`) and `decide` (for `.validate` and `.prepare`, in the begin's and the result's entries) stage owes, a non-empty list on a link that isn't `definition.commitLink` ends the instance with the framework's answer `FlowError.owesOutsideCommit(link:)`. Its owes are never staged, and its model writes stay, as for any framework end. A link that owes nothing pays only the emptiness test.
 - Every existing call site keeps its overload: no closure in Sources or Tests returns a `FlowOwing` today.
 
 ### D3. The erased result
@@ -120,6 +120,7 @@ All in `Tests/SwiftStateTurnsTests/FlowCommitOwesTests.swift`, on `FlowProbeMach
 | A5 `commitOrder` | Two instances parked at a gate before their commit links, released by one `flowRelease` within `maxReleasesPerBatch`. The release entry hands off the first caller's owes, then the second's (0a R3's order) |
 | A6 `stepAndCommitShareTheList` | One step runs a step round that owes `["s"]` (a step-link flow) and another instance's commit apply that owes `["c"]`. One hand-off carries both, in staging order |
 | A7 `plainCommitOwesNothing` | On `FlowProbeMachine` (`Owed = String`, not `Never`), a commit link written with the plain overload hands off `[]` in its entry, parameterized over the four spellings. A `Never` host's keeper join/leave rows are 0a R14's "the hook is never called" and don't cover this |
+| A9 `owesOutsideCommitFail` (rev 0.2) | A hand-built definition (the four spellings, built and then rebuilt with `FlowDefinition(…)` and no commit link) whose owing link isn't the commit. The caller gets `owesOutsideCommit`, the apply ran, and no owes reach `runOwed` |
 | A8 `onlyTheCommitOwes` (must-not-compile, CI) | A non-commit `.apply`, `.validate` or `.prepare` whose apply returns `FlowOwing` doesn't type-check. P1's negative, as a must-not-compile case in the suite's CI job (not on the Mac) |
 
 ## Mutants (source mutants, listed in the PR body with their red rows; cloud kit)
@@ -130,6 +131,7 @@ All in `Tests/SwiftStateTurnsTests/FlowCommitOwesTests.swift`, on `FlowProbeMach
 | O2 `decide` drops `applied.owes` | A1 (`.validate`, `.prepare`, carrying) |
 | O3 the `.apply` case drops them | A1 (`.apply`) |
 | O4 the release's resumes stage in reverse | A5 |
+| O5 `owesOutsideCommitStaged` (rev 0.2): the engine's check passes a non-commit link's owes, which are staged | A9 |
 
 A2 has no mutant of its own: with owes returned by apply, a refusal has nothing to stage, and the row pins that the apply didn't run.
 
@@ -149,7 +151,7 @@ A2 has no mutant of its own: with owes returned by apply, a refusal has nothing 
   - the full suite;
   - A8's must-not-compile case;
   - release: the allocation test is unchanged (D3's empty `[]`).
-- **Cloud:** O1–O4.
+- **Cloud:** O1–O5.
 
 ## Probes
 
@@ -205,3 +207,12 @@ owing run 3: long-expression warnings=0; bodies: framed 14.43ms; frameless 2.46m
 - **S1:** P3 (six-link chains with the commit mid-chain, in the mirror) and an exit criterion on the real flow files: long-expression warnings and body times before and after, with `owing: M.Owed.self` as the fallback spelling.
 - **S2:** each B3-1c consumer's deciding round is its flow's commit link: flipTimeout's and joinStart's `run` already are; disconnect's PR 4 moves the commit to `detach` and deletes `keeperLeave`.
 - **Nit:** A7 runs on `FlowProbeMachine` (`Owed = String`), where a plain commit hands off `[]`.
+
+## Rev 0.2 (Review's E1–E5 on the PR)
+
+Probes: none — rev 0.2 adds the engine check that D2 now describes; A9 and its mutant O5 are its evidence.
+
+- **E1:** the engine refuses owes on a link that isn't the commit (D2), at both places that stage them.
+- **E2:** A9, over the four spellings: `.apply` meets the check in `advance`, and `.validate` and both `.prepare` forms meet it in `decide`.
+- **E3:** O5 turns A9 red.
+- **E4:** D2 no longer says the check is unneeded.
