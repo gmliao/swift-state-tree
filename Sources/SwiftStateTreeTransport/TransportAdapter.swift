@@ -1616,6 +1616,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// make, or a plan with no player when the session wasn't joined or the disconnect is an
     /// older connection's.
     func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+        #if DEBUG
+        noteTakeProbeForTesting("detach", "start")
+        #endif
         let none = LeavePlan(sessionID: sessionID, clientID: clientID, playerID: nil, memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
         // A later connection under the ID took over: this disconnect is an older one's, and
         // changes nothing (#911). In the segment that acts.
@@ -1664,6 +1667,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
             }
             membershipCoordinator.unregisterSession(sessionID: sessionID)
+            #if DEBUG
+            noteTakeProbeForTesting("detach", "unbind")
+            #endif
         }
         guard let playerID = player else {
             logger.info("Client disconnected (was not joined): session=\(sessionID.rawValue)")
@@ -2408,6 +2414,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if supersedeRefusalForHarness == .preflight { return refuseSupersede(afterTake: false) }
         afterSupersedePreflightForHarness?()
         #endif
+        #if DEBUG
+        noteTakeProbeForTesting("supersede", "start")
+        #endif
 
         // INTERIM until PR 1. No core entry until mailbox intake can only see the session unbound.
         let generation = closeGeneration(of: old)
@@ -2418,6 +2427,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let delivery = failingWaiter(old, reason: .superseded, removeRecord: true, writesModel: false)?.prepare(.failure(.superseded))
         membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: old)
+        #if DEBUG
+        noteTakeProbeForTesting("supersede", "unbind")
+        #endif
         // Its ticket, generation, tombstone and member attempt go in `.endSuperseded`'s step
         // (#546 B3-1c PR 1): 0b's interim prefix folded into the entry, no second query.
 
@@ -2573,6 +2585,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ old: SessionID, of playerID: PlayerID, reason: JoinFlipError, close: SessionClose,
         answer prebuilt: (JoinAttemptEnd) -> Data?
     ) {
+        #if DEBUG
+        noteTakeProbeForTesting("serverClosed", "start")
+        #endif
         // The close runs later, behind the frames queued for the session: it closes only
         // this connection, never a later one that reuses the ID (#531).
         let generation = closeGeneration(of: old)
@@ -2595,6 +2610,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // (a second close) while this end is half done. Unbound, a nested retire finds nothing.
         membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: old)
+        #if DEBUG
+        noteTakeProbeForTesting("serverClosed", "unbind")
+        #endif
         var answer: Data?
         let serverClosed = sessionsQuery("endServerClosedSession", .endServerClosed(old, owedKey: owedKey), endingFlipTimer: failed?.arm)
         joiningHosts.removeValue(forKey: old)
@@ -2827,6 +2845,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
         guard let joining = joiningSession(of: sessionID) else { return }
+        #if DEBUG
+        noteTakeProbeForTesting("abandon", "start")
+        #endif
         // The router answers this refusal through its ordinary error path; the abandon settles
         // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
         // §R6.2). One query after the unbind (Review SHOULD-2, #1069 r1): the record, the owed
@@ -2836,6 +2857,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let owedKey = joining.attemptEnd?.membershipItemKey
         let failed = joinWaiters.removeValue(forKey: sessionID)?.prepare(.failure(.disconnected))
         membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
+        #if DEBUG
+        noteTakeProbeForTesting("abandon", "unbind")
+        #endif
         let took: Bool
         if case .took(let taken)? = sessionsQuery("abandonJoining", .abandonJoin(sessionID, ticket: joining.ticket, owedKey: owedKey), endingFlipTimer: failed?.arm) {
             took = taken
@@ -4853,6 +4877,15 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     func sessionTicket(of sessionID: SessionID) -> SessionTicket? { sessionsRead { $0.tickets.ticket(for: SessionLifeKey(sessionID)) } }
     func isTicketCurrent(_ ticket: SessionTicket) -> Bool { sessionsRead { $0.tickets.isCurrent(ticket) } }
     func resolveTicket(_ ticket: SessionTicket) -> SessionTicket? { sessionsRead { $0.tickets.resolve(ticket) } }
+
+    #if DEBUG
+    /// Tests only (#546 B3-1c PR 1, a test seam): `site point takes` lines, the core's entry
+    /// takes so far at a site's start and at its unbind, so a row counts the takes before it.
+    package var takeProbeForTesting: [String] = []
+    func noteTakeProbeForTesting(_ site: String, _ point: String) {
+        takeProbeForTesting.append("\(site) \(point) \(core.entryTakesForTesting)")
+    }
+    #endif
 
     /// A read of the adapter's sessions, between steps (#546 B3-1c PR 1, plan §2.2).
     func sessionsRead<R>(_ body: (borrowing AdapterSessions) -> R) -> R {

@@ -1,0 +1,100 @@
+// The mailbox takes a session-ending site makes before its unbind (#546 B3-1c PR 1; #1069 r1):
+// none. A take there steps the keeper's notices while the session is still bound, half ended,
+// and a removal notice stepped there retires it a second time. Each row ends a joining session
+// whose flip timer is armed (the waiter's `.cancelFlipTimeout` send was such a take) and reads
+// the core's entry-take count at the site's start and at its unbind (`takeProbeForTesting`).
+
+#if DEBUG
+import Foundation
+import Testing
+import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
+@testable import SwiftStateTree
+@_spi(Diagnostics) @testable import SwiftStateTreeTransport
+
+@StateNodeBuilder
+struct TakeProbeState: StateNodeProtocol {
+    @Sync(.broadcast) var joins: Int = 0
+    init() {}
+}
+
+private struct TakeProbeFixture {
+    let harness: AdapterTestHarness<TakeProbeState>
+    let clock: HeldTurnClock
+    var keeper: LandKeeper<TakeProbeState> { harness.land.keeper }
+    var adapter: TransportAdapter { harness.adapter }
+    static let flipTimeout: Duration = .seconds(3600)
+
+    init() async throws {
+        let definition = Land("take-probe", using: TakeProbeState.self) {
+            AccessControl { UnverifiedTakeover() }
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let clock = HeldTurnClock()
+        self.clock = clock
+        harness = try await AdapterTestHarness(
+            definition, initialState: TakeProbeState(), transport: UntypedPayloadTransport(),
+            adapterOptions: AdapterTestOptions(clock: clock)
+        ) { adapter in
+            await adapter.setJoinFlipHeldForTesting(true)
+            await adapter.setJoinFlipLimitsForTesting(timeout: Self.flipTimeout, budget: nil)
+        }
+    }
+
+    /// A joining session of `player`, its flip held and its flip timer armed.
+    func joining(_ session: String, as player: String) async -> HarnessCall<TransportAdapter.JoinResult?>? {
+        let start = clock.now
+        let call = harness.begin(join: player, session: session)
+        guard await clock.waitForSleep(until: start + Self.flipTimeout) else { return nil }
+        return call
+    }
+
+    /// The takes between `site`'s start and its unbind, from the probe's lines; nil when the
+    /// site didn't reach both points.
+    func takesBeforeUnbind(_ site: String) async -> UInt64? {
+        let lines = await adapter.takeProbeForTesting.filter { $0.hasPrefix(site + " ") }
+        func value(_ point: String) -> UInt64? {
+            lines.last { $0.hasPrefix("\(site) \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") }
+        }
+        guard let start = value("start"), let unbind = value("unbind") else { return nil }
+        print("TAKE-PROBE \(site): \(unbind - start) take(s) before the unbind; lines \(lines)")
+        return unbind - start
+    }
+}
+
+@Suite("No mailbox take between a session end's start and its unbind (#546 B3-1c PR 1, #1069 r1)")
+struct TakesBeforeUnbindProbeTests {
+    @Test("a disconnect of a joining session with an armed flip timer (the detach's act)")
+    func detach() async throws {
+        let f = try await TakeProbeFixture()
+        guard await f.joining("s1", as: "p1") != nil else {
+            Issue.record("control: no flip timer was armed")
+            await f.keeper.forceShutdown()
+            return
+        }
+        await f.adapter.onDisconnect(sessionID: SessionID("s1"), clientID: ClientID("s1"))
+        let takes = await f.takesBeforeUnbind("detach")
+        #expect(takes == 0, "the detach took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("a supersede of a joining session with an armed flip timer")
+    func supersede() async throws {
+        let f = try await TakeProbeFixture()
+        guard let first = await f.joining("s1", as: "p1") else {
+            Issue.record("control: no flip timer was armed")
+            await f.keeper.forceShutdown()
+            return
+        }
+        _ = f.harness.begin(join: "p1", session: "s2")
+        guard await withinHangBound({ _ = try? await first.reply }) else {
+            Issue.record("control: the superseded join never ended")
+            await f.keeper.forceShutdown()
+            return
+        }
+        let takes = await f.takesBeforeUnbind("supersede")
+        #expect(takes == 0, "the supersede took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        await f.keeper.forceShutdown()
+    }
+}
+#endif

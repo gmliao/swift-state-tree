@@ -245,6 +245,7 @@ extension TurnActor {
         }
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
             #if DEBUG
+            core.entryTakesForTesting &+= 1
             // No span is open between entries, so none owes the mailbox's close (#1093).
             if core.tookMailThisSpan || mailbox.checkingForTesting {
                 assertionFailure("TurnActor: an entry began with the mailbox's close owed by an earlier span (#1093)")
