@@ -1,0 +1,50 @@
+# commit 7d3cf8020adb740cc4d2a066e8330b75758eb2b9 · source census (git grep), no toolchain
+$ git show $R:Sources/SwiftStateTurns/TurnActor.swift | grep -n -E "beginEntry\(|runSegment\(|binding.delivery.append|skipReceive: true"
+123:        if !core.inSegment { beginEntry() }
+125:        if !core.inSegment, core.rt.dirty { runSegment() }
+170:        beginEntry(explicit: true)
+172:        if core.rt.dirty { runSegment() }
+180:            binding.delivery.append { body(self) }
+189:    /// epilogue (`if core.rt.dirty { runSegment() }`), its stale returns included.
+190:    @inlinable func beginEntry(explicit: Bool = false) {
+309:        beginEntry()
+310:        if core.rt.dirty { runSegment() }
+340:            runSegment()
+403:        beginEntry()
+404:        if core.rt.dirty { runSegment() }
+428:            beginEntry()
+432:                if core.rt.dirty { runSegment() }
+443:            if !TurnCore<M>.usesMailbox { beginEntry() }
+446:            runSegment()
+467:        beginEntry()
+476:        if core.rt.dirty { runSegment() }
+527:                binding.delivery.append {
+565:            beginEntry()
+568:                if core.rt.dirty { runSegment() }
+573:            beginEntry()
+615:        runSegment()
+688:                    beginEntry()
+736:    /// - with a mailbox, `beginEntry()` takes the pending mail, which can end everything or
+756:            beginEntry()
+761:                    if core.rt.dirty { runSegment() }
+767:                    if core.rt.dirty { runSegment() }
+801:        runSegment()
+884:            beginEntry()
+892:            beginEntry()
+898:        runSegment()
+907:            binding.delivery.append { self.launchContinuation() }
+965:        beginEntry()
+969:                if core.rt.dirty { runSegment() }
+986:        runSegment()
+1067:    @inlinable func runSegment(skipReceive: Bool = false) {
+1098:                        binding.delivery.append { worker.cancel() }
+1163:                binding.delivery.append { self.finishWaiters() }
+1195:                binding.delivery.append { self.launchRemainder() }
+1353:            binding.delivery.append(at: rootPosition) { [batch] in
+1358:                if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }
+$ git grep -n "flowTakeOwed()" $R -- Sources   (every mention outside Tests)
+Sources/SwiftStateTurns/Flow.swift:1635:    package mutating func flowTakeOwed() -> [FlowOwed] {
+Sources/SwiftStateTurns/Flow.swift:3725:    /// framed one does; the owed effects come from `flowTakeOwed()`).
+$ git grep -l -E "flowTakeOwed|flows\.owed" $R -- Tests
+Tests/SwiftStateTurnsTests/FlowStepLinkTests.swift
+Tests/SwiftStateTurnsTests/Support/FlowProbeMachine.swift

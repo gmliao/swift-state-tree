@@ -197,6 +197,102 @@ struct FlowStepLinkTests {
         #expect(await actor.read { $0.flows.settlements } == 1)
     }
 
+    /// 0a R4 (#546 B3-1c, Review on #1694): the round OWES, and then the step's final check fails
+    /// (the land failed during the step), so the step settles. Its owes must not reach `runOwed`:
+    /// the engine stages them only after the final check. Mutant M1 (stage before the check)
+    /// turns it red.
+    @Test("R4: a round that owes, in a step whose final check then fails: nothing reaches runOwed")
+    func owesDroppedWhenFinalCheckFailsAfterRound() async {
+        let fixture = Fixture()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("SettleOwes", call: Int.self)
+            .step("answer", yields: Int.self) { model, _, _, _, answer in
+                model.committed.append(1)
+                guard let token = consume answer else { return .exit(.done(0), owes: ["exit owe"]) }
+                return .idle(answer: token.reply(9), owes: ["settled owe"])
+            })], fixture: fixture, board: board)
+        board.fail("checked")
+        let result = await answer(call(actor, 1))
+        #expect(result.contains("landFailed"), "\(result)")
+        #expect(await actor.read { $0.flows.settlements } == 1)
+        #expect(await actor.committed == [1])
+        #expect(await actor.owedRun == [], "a settled step's owed commands reached runOwed")
+    }
+
+    /// C6's exception (F5-core): on a failed land the host's teardown step commits, so its
+    /// commit link's owes reach `runOwed`; nothing else on that land does. The builder declares
+    /// `.teardown()` on validate-link flows only, whose links owe nothing; a package-level
+    /// definition can put a step link there, and this row pins what its owes do.
+    @Test("C6: a teardown that commits on a failed land hands its commit link's commands to runOwed")
+    func teardownOnFailedLandHandsOffItsOwes() async {
+        let fixture = Fixture()
+        let board = ProbeBoard()
+        let base = ended(FlowProbeMachine.flow("TeardownOwes", call: Int.self)
+            .step("end", yields: Int.self) { model, _, _, _, answer in
+                model.committed.append(1)
+                if let token = consume answer { return .idle(answer: token.reply(0), owes: ["caller owe"]) }
+                return .exit(.done(0), owes: ["teardown owe"])
+            })
+        let teardown = FlowDefinition(name: base.name, links: base.links, call: base.call, hasCaller: false,
+                                      refusesDuringDrain: false, passesDrainSeams: true, isTeardown: true, commitLink: 0,
+                                      onDrain: base.onDrain, onSuperseded: base.onSuperseded,
+                                      onCancelled: base.onCancelled, onFailure: base.onFailure)
+        let actor = FlowProbeActor([teardown], fixture: fixture, board: board)
+        board.fail("land failed")
+        await actor.send(.check)
+        await actor.send(.hostStep { m, turn in _ = m.flowBeginTeardown(0, value: 7, &turn) })
+        #expect(await actor.owedRun == ["teardown owe"])
+    }
+
+    /// 0a R4's control: the same round with no failure hands its owes to `runOwed`, once.
+    @Test("R4 control: the same owing round, with no failure, hands its owes off once")
+    func owesHandedOffWhenRoundCommits() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("CommitOwes", call: Int.self)
+            .step("answer", yields: Int.self) { _, _, _, _, answer in
+                guard let token = consume answer else { return .exit(.done(0)) }
+                return .idle(answer: token.reply(9), owes: ["committed owe"])
+            })], fixture: fixture)
+        #expect(await answer(call(actor, 1)) == "success 9")
+        #expect(await actor.owedRun == ["committed owe"])
+    }
+
+    /// 0a R3 (#546 B3-1c): one release frees N parked instances. Each resume is its own step,
+    /// in caller order. Within the release budget they all run in the release entry's segment,
+    /// so that entry's ONE hand-off carries all N owes, in commit order. With budget 1 the rest
+    /// run in continuation jobs, and each job is its own entry with its own hand-off (mutant M9
+    /// merges them into the release entry's).
+    @Test("R3: one release resumes N parked instances; their owes reach runOwed in commit order", arguments: [16, 1])
+    func oneReleaseResumesInOrder(budget: Int) async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("WaitOwes", call: Int.self)
+            .step("wait", yields: Int.self) { model, _, step, wake, _ in
+                let start = step.call as! Int
+                let kind = wake.kind
+                _ = consume wake
+                if kind == .first { return .wait("k") }
+                model.committed.append(start)
+                return .exit(.done(start), owes: ["owe \(start)"])
+            })], fixture: fixture, maxReleasesPerBatch: budget)
+        var calls: [Task<Int, any Error>] = []
+        for (n, value) in [3, 1, 2].enumerated() {
+            calls.append(call(actor, value))
+            guard await fixture.reach("barrier wait #\(n + 1)") else { Issue.record("no wait \(n + 1)"); return }
+        }
+        let before = await actor.owedHandOffs.count
+        await actor.send(.release("k"))
+        for task in calls { _ = await answer(task) }
+        let committed = await actor.read { $0.committed }
+        #expect(committed == [3, 1, 2], "resumes out of caller order: \(committed)")
+        #expect(await actor.owedRun == committed.map { "owe \($0)" }, "owes out of commit order")
+        let handOffs = Array(await actor.owedHandOffs.dropFirst(before)).filter { !$0.isEmpty }
+        if budget >= 3 {
+            #expect(handOffs == [["owe 3", "owe 1", "owe 2"]], "the release entry didn't hand all N off at once: \(handOffs)")
+        } else {
+            #expect(handOffs.count == 3 && handOffs.allSatisfy { $0.count == 1 }, "a continuation's owes merged into another entry: \(handOffs)")
+        }
+    }
+
     @Test("`.keep` on the request's own result is refused (`.idle` is the spelling)")
     func keepAfterResultRefused() async {
         let fixture = Fixture()
@@ -236,7 +332,7 @@ struct FlowStepLinkTests {
         fixture.open("k")
         #expect(await answer(task) == "\(FlowError.stepKeepAfterResult(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [9])
     }
 
@@ -324,7 +420,7 @@ struct FlowStepLinkTests {
         // No rollback: the refused round's model writes stay.
         #expect(await actor.read { $0.committed } == [3])
         #expect(await actor.read { $0.log } == ["round first", "round timer", "round timer"])
-        #expect(await actor.read { $0.flows.owed } == ["round 2 owe"], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == ["round 2 owe"], "the refused round's owed effect landed")
     }
 
     @Test("`failures: true`: a deadline still takes `onFailure`; the body isn't woken")
@@ -371,7 +467,7 @@ struct FlowStepLinkTests {
         actor.clock.advance(to: 1)
         #expect(await actor.waitForQuiescence(.timers))
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [7])
         #if DEBUG
         let exits = await actor.read { $0.flows.exitLog }
@@ -401,7 +497,7 @@ struct FlowStepLinkTests {
         let actor = FlowProbeActor([definition], fixture: fixture)
         #expect(await answer(call(actor, 1)) == "\(FlowError.stepWaitWithAnswer(link: 0))")
         #expect(await actor.read { $0.flows.records.isEmpty })
-        #expect(await actor.read { $0.flows.owed } == [], "the refused round's owed effect landed")
+        #expect(await actor.owedRun == [], "the refused round's owed effect landed")
         #expect(await actor.read { $0.committed } == [8])
     }
 
@@ -465,7 +561,7 @@ struct FlowStepLinkTests {
             var run = Run()
             run.log = await actor.read { $0.log }
             run.committed = await actor.read { $0.committed }
-            run.owed = await actor.read { $0.flows.owed }
+            run.owed = await actor.owedRun
             run.asks = actor.calls.all.compactMap { ($0.1.ask as? ProbeRequest)?.value }
             #if DEBUG
             run.exits = await actor.read { $0.flows.exitLog }

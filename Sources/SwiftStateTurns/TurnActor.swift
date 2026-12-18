@@ -40,10 +40,32 @@ public protocol TurnActor: Actor {
     /// The core's mailbox, for `post`: a stored `nonisolated let` assigned from `core.mailbox` (a lint
     /// checks it). A machine without mail gets nil by default.
     nonisolated var mailbox: TurnMailbox<M.Mail>? { get }
+    /// The commands the entry's committed steps owe, in commit order (#546 B3-1c 0a H1/H2):
+    /// called once at the end of every entry, `[]` included, before the entry returns. It runs
+    /// host code only (0a C5): it decides nothing, never awaits, may enqueue writer elements,
+    /// may `post` to its own core or to another member's mailbox, and may launch a task that
+    /// submits later; it never enters a core of its domain (`send`, `query`, a member's turn).
+    /// A machine that owes nothing (`Owed == Never`) gets a default that is never called.
+    func runOwed(_ owed: [M.Owed])
+    /// Commands a nested send owed (0a H3): a send into a core whose binding is nested defers
+    /// its products to the domain's queue, so its commands can't run in a pinned order. They
+    /// are dropped, counted, and given here. The default stops the process, in release builds
+    /// too: a host that owes and doesn't override this loses a decision silently otherwise.
+    func refusedOwed(_ dropped: [M.Owed])
 }
 
 extension TurnActor where M.Mail == Never {
     @inlinable public nonisolated var mailbox: TurnMailbox<Never>? { nil }
+}
+
+extension TurnActor where M.Owed == Never {
+    @inlinable public func runOwed(_ owed: [Never]) {}
+}
+
+extension TurnActor {
+    @inlinable public func refusedOwed(_ dropped: [M.Owed]) {
+        preconditionFailure("TurnActor: a nested send owed \(dropped.count) command(s); its host must override refusedOwed (#546 B3-1c 0a H3)")
+    }
 }
 
 /// Only the synchronous continuation of acceptsEntry may use a checked entry.
@@ -131,7 +153,12 @@ extension TurnActor {
 
     @inlinable func query(_ query: M.Query, entry: TurnEntry) -> M.Answer {
         let core = self.core
-        if !core.inSegment { beginEntry(entry) }
+        assertNoOwedHandOff()
+        // In a segment (a collaborator's query from `flush`) it is no entry: its commands stay
+        // in the list for the enclosing entry's hand-off.
+        let began = !core.inSegment
+        defer { if began { endEntryIfOpen() } }
+        if began { beginEntry(entry) }
         let answer = core.stepAnswer(query)
         if !core.inSegment, core.rt.dirty { runSegment() }
         return answer
@@ -174,6 +201,7 @@ extension TurnActor {
 
     /// The mailbox fence is explicit. Its effects still observe domain delivery order.
     @inlinable package func receiveAndQuery(_ request: M.Query, in domain: TurnDomain) -> M.Answer? {
+        assertNoOwedHandOff()
         guard acceptsEntry(in: domain), !core.isStepping else { return nil }
         // A same-core callback between steps shares the existing receive span.
         // A sibling cannot open a second span on this already active segment.
@@ -184,6 +212,7 @@ extension TurnActor {
             }
             return query(request)
         }
+        defer { endEntryIfOpen() }
         beginEntry(.explicitReceive)
         let answer = core.stepAnswer(request)
         if core.rt.dirty { runSegment() }
@@ -207,6 +236,7 @@ extension TurnActor {
     @inline(__always)
     @inlinable func beginEntry(_ entry: TurnEntry = .ordinary) {
         let core = self.core
+        if TurnCore<M>.owes { noteEntryBegan() }
         core.cachedNow = nil
         if let binding = core.binding {
             // Checked crossings already validated identity and isolation in acceptsEntry.
@@ -237,6 +267,86 @@ extension TurnActor {
         guard TurnCore<M>.usesMailbox else { return }
         core.noteDispatch()
         core.hooks.onEntryBoundaryForTesting?()
+    }
+
+    // MARK: Owed commands (#546 B3-1c 0a)
+
+    /// C5 (#1694 MF2): no entry into a core while a command of its domain runs. Debug builds
+    /// check it at the top of every entry API, before any fast path (a queued send, an in-segment
+    /// query), for every bound core whatever its `Owed`: the flag is the domain's. An unbound
+    /// core checks its own.
+    @inline(__always)
+    @inlinable func assertNoOwedHandOff() {
+        #if DEBUG
+        if let binding = core.binding {
+            assert(!binding.delivery.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+        } else if TurnCore<M>.owes {
+            assert(!core.runningOwed, "TurnActor: a command entered a core of its domain (#546 B3-1c 0a C5)")
+        }
+        #endif
+    }
+
+    /// An owing core's entry begins: its owed list is empty (C2).
+    ///
+    /// An entry can begin while another of this core is still open, by one path only (#1694 MF1):
+    /// a clean step's `leaveStep` runs its domain's queue (`finish()`) before its entry ends,
+    /// and a batch or an `afterDelivery` body there enters this core again. The outer entry may
+    /// owe by then: a step that owes is never clean (`Turn.owe` marks the segment dirty), but an
+    /// earlier step of the same entry may have owed (a mail its take stepped, before a clean
+    /// taken deadline or completion; #1694 H-A). Its list, in commit order, is handed off here,
+    /// before the inner entry opens; the inner entry's end re-opens the outer one, so its later
+    /// steps (a completion entry's segment after its clean step) hand off at its own end.
+    @inlinable func noteEntryBegan() {
+        let core = self.core
+        if core.entryOpen {
+            core.entryOpen = false
+            handOffOwed()
+            core.preemptedEntries += 1
+        }
+        precondition(core.owed.isEmpty, "TurnActor: an entry began with \(core.owed.count) owed command(s) not handed off (#546 B3-1c 0a C2)")
+        core.entryOpen = true
+    }
+
+    /// The end of an entry, run by every entry function's `defer` (H1/H2): when an entry is
+    /// open, the owed list goes to `runOwed` once, `[]` included. `refusing`: a nested send's
+    /// commands are dropped and given to `refusedOwed` (H3).
+    @inline(__always)
+    @inlinable func endEntryIfOpen(refusing: Bool = false) {
+        guard TurnCore<M>.owes else { return }
+        let core = self.core
+        guard core.entryOpen else { return }
+        core.entryOpen = false
+        handOffOwed(refusing: refusing)
+        // An inner entry that preempted an open one re-opens it: the outer entry's later steps
+        // (a completion entry's segment after its clean step) still hand off at its end.
+        if core.preemptedEntries > 0 {
+            core.preemptedEntries -= 1
+            core.entryOpen = true
+        }
+    }
+
+    /// Swaps the owed list out and runs it: `runOwed` with the domain's (or the core's)
+    /// `runningOwed` set, so a command that enters a core stops in its `beginEntry` (C5).
+    @inlinable func handOffOwed(refusing: Bool = false) {
+        let core = self.core
+        var taken: [M.Owed] = []
+        swap(&taken, &core.owed)
+        let refused = refusing && !taken.isEmpty
+        if refused {
+            assertionFailure("TurnActor: a nested send owed \(taken.count) command(s) (#546 B3-1c 0a H3)")
+            core.counters.owedRefused += taken.count
+        }
+        // `refusedOwed` is host code under C5 too: it enters no core of the domain. The flag is
+        // saved and restored, not cleared: a forbidden nested hand-off in a release build must
+        // not clear an outer one's (#1694 MF2). No row shows it: in a debug build the first
+        // forbidden entry traps, and no release-build code reads the flag (C5 is a debug check).
+        // The restore keeps the flag right for any later reader.
+        let binding = core.binding
+        let saved = binding?.delivery.runningOwed ?? core.runningOwed
+        if let binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
+        if refused { refusedOwed(taken) } else if !refusing || taken.isEmpty { runOwed(taken) }
+        if let binding { binding.delivery.runningOwed = saved } else { core.runningOwed = saved }
+        precondition(core.owed.isEmpty, "TurnActor: a command staged an owed command (#546 B3-1c 0a C5)")
     }
 
     // MARK: The mailbox
@@ -318,6 +428,7 @@ extension TurnActor {
     /// while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core
+        defer { endEntryIfOpen() }
         core.hooks.onMailboxWakeForTesting?()
         if remainder { core.mailboxWakeScheduled = false }
         if let mailbox = core.mailbox, mailbox.isEmpty { core.counters.emptyMailboxWakes += 1 }
@@ -415,6 +526,7 @@ extension TurnActor {
     /// read or a `flush`). The core stays in replay mode afterwards (`replayMail`).
     package func finishReplay() {
         let core = self.core
+        defer { endEntryIfOpen() }
         guard TurnCore<M>.usesMailbox, core.mailReplay != nil else { return }
         if core.inSegment || core.borrows != 0 {
             fatalError("TurnActor: finishReplay inside a segment, a step or a read")
@@ -437,6 +549,8 @@ extension TurnActor {
         let core = self.core
         // The hop owns the flag its `onCancel` set: removed on every exit, the stale ones too.
         defer { if TurnCore<M>.tracksCancelFlags { core.cancelledCallers?.remove(id) } }
+        // Declared after the flag's, so the hand-off runs first, as the epilogue does today.
+        defer { endEntryIfOpen() }
         // A cancellation of a call already answered or refused (or never submitted) changes no
         // state: no entry, no ordinal, as a stale deadline.
         guard core.waiters[id] != nil else {
@@ -478,6 +592,7 @@ extension TurnActor {
         _ input: M.Input, caller: InputID?, readControl: Bool? = nil, entry: TurnEntry = .ordinary
     ) {
         let core = self.core
+        assertNoOwedHandOff()
         if core.borrows < 0 || core.inSegment {
             core.queued.push((input, caller, core.scopeEndClock))
             // Made from inside a step (the machine borrowed for writing): not a step entry, so no
@@ -485,6 +600,8 @@ extension TurnActor {
             core.rt.dirty = true
             return
         }
+        // A send into a core bound nested under another member can't owe (0a H3).
+        defer { endEntryIfOpen(refusing: core.binding?.nested == true) }
         beginEntry(entry)
         #if DEBUG
         if TurnCore<M>.usesMailbox, let readControl {
@@ -559,6 +676,7 @@ extension TurnActor {
     /// An effect's result. Never gated by `close`: only by its request being open.
     @inlinable func complete(_ id: RequestID?, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
+        defer { endEntryIfOpen() }
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
             core.onDiagnostic?(.foreignCompletion)
@@ -661,6 +779,9 @@ extension TurnActor {
     /// stale count never under-counts.
     @inlinable func timerWoke(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) -> TurnInstant? {
         let core = self.core
+        // The take below opens the first due deadline's entry, which `fireDeadline(taken: true)`
+        // continues and ends; a take that no due deadline consumes ends here (0a H1/H2).
+        defer { endEntryIfOpen() }
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
             core.onDiagnostic?(.foreignCompletion)
@@ -723,7 +844,11 @@ extension TurnActor {
         for (index, entry) in due.enumerated() {
             // `endAll` in an earlier entry's step stopped the timer: the rest is dropped.
             if core.sleeperGeneration != generation { break }
-            fireDeadline(entry, generation: generation, taken: taken && index == 0 && entry.order == takenFor)
+            let consumesTake = taken && index == 0 && entry.order == takenFor
+            // A deadline that begins its own entry: the take's entry, if no deadline consumed it,
+            // ends first (0a H1/H2).
+            if !consumesTake { endEntryIfOpen() }
+            fireDeadline(entry, generation: generation, taken: consumesTake)
         }
         core.sleeperAwake = false
         if core.sleeperGeneration != generation { return nil }
@@ -766,6 +891,7 @@ extension TurnActor {
     /// stepped since, so the entry is live and goes straight to its boundary.
     @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: SleeperGeneration, taken: Bool) {
         let core = self.core
+        defer { endEntryIfOpen() }
         if !taken {
             let stale: TurnDiagnostic = entry.kind == .request ? .staleDeadline : .staleTimer
             guard core.deadlineIsLive(entry) else {
@@ -892,6 +1018,7 @@ extension TurnActor {
     /// What its own steps arm, and what the cap leaves parked, goes to the next job.
     @inlinable func continueBatch() {
         let core = self.core
+        defer { endEntryIfOpen() }
         core.continuationScheduled = false
         core.hooks.onContinuationJobForTesting?()
         if TurnCore<M>.usesMailbox {
@@ -972,6 +1099,7 @@ extension TurnActor {
     /// reports `.staleFollowUp`; its result still steps, and may arm new work.
     @inlinable func gateReturned(_ id: RequestID, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
+        defer { endEntryIfOpen() }
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
             core.onDiagnostic?(.foreignCompletion)
@@ -1379,7 +1507,14 @@ extension TurnActor {
                 core.inSegment = true
                 for publish in batch { publish() }
                 core.inSegment = inside
-                if !inside && core.rt.dirty { self.runSegment(skipReceive: true) }
+                let reruns = !inside && core.rt.dirty
+                if reruns { self.runSegment(skipReceive: true) }
+                // 0a O1: the batch's rerun is an entry for the hand-off. Its steps can commit
+                // commands outside any entry; they go to `runOwed` here, after the batch's
+                // publishes and the rerun, before the rerun's own (deferred) products, once per
+                // rerun, `[]` included. A batch that runs inside one of this core's entries leaves
+                // them to that entry's end.
+                if TurnCore<M>.owes, reruns, !core.entryOpen { self.handOffOwed() }
             }
         }
         if ownsDrain, let binding {

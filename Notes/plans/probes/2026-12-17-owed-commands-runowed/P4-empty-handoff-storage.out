@@ -1,0 +1,3 @@
+# commit 7d3cf8020adb740cc4d2a066e8330b75758eb2b9 · Swift version 6.4.3 (swift-6.4.3-RELEASE), swiftc -O -parse-as-library, keeper-step-gate image
+empty hand-offs share the static empty storage: true, owed run: 0
+control, a non-empty take has its own storage: true, back to shared: true

@@ -47,6 +47,22 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         return taken
     }
 
+    // MARK: Owed commands
+
+    /// Owes the host `command` (#546 B3-1c 0a): it joins the core's owed list, in commit order,
+    /// and the host's `runOwed` gets it at the end of this entry, after the entry's segment (or,
+    /// for an entry whose products are deferred to its domain, before they are published).
+    /// A step commits what it stages, so stage a command only where the step has decided; a flow
+    /// round owes through its `owes:`, which the engine stages at its commit.
+    @inlinable public mutating func owe(_ command: M.Owed) {
+        core.owed.append(command)
+        // A step that owes runs a segment (#1694 MF1). A clean step's `leaveStep` runs its
+        // domain's queue at once (`finish()`), and an entry made from that queue would begin with
+        // this command still owed; inside the segment, such an entry queues into it instead, and
+        // its commands join this entry's hand-off.
+        core.rt.dirty = true
+    }
+
     // MARK: Lifetimes
 
     /// Starts a generation of `key`. True: it superseded a live one, whose requests are closed

@@ -105,6 +105,12 @@ extension ProbeAccess: CustomReflectable {
 actor FlowProbeActor: TurnActor, FlowFenceHost {
     typealias ReturnPoint = ProbeReturnPoint
 
+    /// Every `runOwed` hand-off, one element per entry that ended with an owing core (#546
+    /// B3-1c 0a); `owedRun` flattens them in commit order.
+    private(set) var owedHandOffs: [[String]] = []
+    var owedRun: [String] { owedHandOffs.flatMap { $0 } }
+    func runOwed(_ owed: [String]) { owedHandOffs.append(owed) }
+
     let core: TurnCore<FlowProbeMachine>
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let fixture: Fixture
@@ -195,7 +201,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
          mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
-         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil, replaysResults: Bool = false) {
+         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil, replaysResults: Bool = false,
+         maxReleasesPerBatch: Int = 16) {
         self.replaysResults = replaysResults
         let clock = TestClock(fixture: fixture)
         var returnHolds = HoldPoints<ReturnPoint>()
@@ -206,7 +213,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
         let behavior = ProbeBehavior(definitions: definitions, board: board, fixture: fixture, returnHolds: returnHolds)
         self.behavior = behavior
         let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: behavior,
-                            queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
+                            queueLimit: 64, maxReleasesPerBatch: maxReleasesPerBatch, clock: clock)
         core.onDiagnostic = { event in
             fixture.observe(event)
             if case .idleCompletion = event { fixture.open("nil returned") }

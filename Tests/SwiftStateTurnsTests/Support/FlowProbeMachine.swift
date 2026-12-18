@@ -152,8 +152,9 @@ struct FlowProbeMachine: FlowHost {
     typealias Behavior = ProbeBehavior
     typealias Mail = ProbeMail
     typealias FlowAccess = ProbeAccess
-    /// #1637: a step round's owed effects, read from `flows.owed` (no host runs them).
-    typealias FlowOwed = String
+    /// #1637, #546 B3-1c 0a: a step round's owed commands, recorded by the probe actor's
+    /// `runOwed` (`FlowProbeActor.owedHandOffs`).
+    typealias Owed = String
 
     var flows: FlowTable<FlowProbeMachine>
     var draining: Bool = false

@@ -22,19 +22,19 @@ package struct FlowStepTo<M: FlowHost, Ask: Sendable, Next: FlowValue, Waits: Fl
     init(_ erased: consuming FlowStepNext<M>) { self.erased = erased }
 
     /// Leaves the request in flight (not on its own result's wake: `.idle` is the spelling there).
-    package static func keep(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func keep(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.keep(timer: timer, answer: answer, owes: owes))
     }
     /// No request out (one in flight is retired): waits for the timer, or the instance's end.
-    package static func idle(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func idle(timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.idle(timer: timer, answer: answer, owes: owes))
     }
     /// On to the next link with `value`.
-    package static func open(_ value: Next, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func open(_ value: Next, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.open(value, answer: answer, owes: owes))
     }
     /// The instance ends: `.done(v)` answers a still-unanswered caller with `v`.
-    package static func exit(_ end: FlowStepEnd, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func exit(_ end: FlowStepEnd, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.exit(end, answer: answer, owes: owes))
     }
 }
@@ -43,7 +43,7 @@ extension FlowStepTo where Waits == FlowCallerWaits<M> {
     /// Parks the caller on `key` until its release (`.released`) or `timeout` (`onFailure`). It
     /// takes no answer: the caller it parks is the one an answer would release. Only before the
     /// commit link: a post-commit step and a signal flow's `onSignal` (P9) can't spell it.
-    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
+    package static func wait(_ key: M.BarrierKey, timeout: Duration? = nil, owes: [M.Owed] = []) -> Self {
         Self(.wait(key, timeout: timeout, owes: owes))
     }
 }
@@ -52,13 +52,13 @@ extension FlowStepTo where Ask: FlowValue {
     /// Files a request: the link's `run` takes `ask` in the worker; its result wakes the body
     /// (`.result`). A request still in flight is retired first.
     package static func request(_ ask: Ask, payload: consuming FlowOpaquePayload = .empty, deadline: Duration? = nil,
-                                timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.FlowOwed] = []) -> Self {
+                                timer: FlowTimerChange = .keep, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.request(ask, payload: payload, deadline: deadline, timer: timer, answer: answer, owes: owes))
     }
     /// The instance ends and `ask` is filed and ended in this step: its worker launches
     /// cancelled. No answer token: the engine answers a still-unanswered caller.
     package static func exit(_ end: FlowStepEnd, abandoning ask: Ask, payload: consuming FlowOpaquePayload = .empty,
-                             deadline: Duration? = nil, owes: [M.FlowOwed] = []) -> Self {
+                             deadline: Duration? = nil, owes: [M.Owed] = []) -> Self {
         Self(.exit(end, abandoning: ask, payload: payload, deadline: deadline, owes: owes))
     }
 }

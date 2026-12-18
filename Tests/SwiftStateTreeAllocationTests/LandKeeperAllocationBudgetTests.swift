@@ -255,6 +255,25 @@ extension LandKeeperAllocationBudgetTests {
     }
 }
 
+// MARK: - 0a R15: an empty hand-off allocates nothing (#546 B3-1c 0a)
+
+extension LandKeeperAllocationBudgetTests {
+    @Test("R15: an owing core's entry with nothing owed allocates exactly what a Never core's entry does")
+    func emptyHandOffAllocatesNothing() async throws {
+        try #require(allocation_counter_is_available() == 1)
+        let owing = OwingNothingActor(), never = NeverOwesActor()
+        for _ in 0..<8 { _ = await owing.countEntry(); _ = await never.countEntry() }
+        var owingCounts: [Int64] = [], neverCounts: [Int64] = []
+        for _ in 0..<Self.countedTurns {
+            owingCounts.append(await owing.countEntry())
+            neverCounts.append(await never.countEntry())
+        }
+        print("allocation budget: empty hand-off: owing \(owingCounts.first ?? -1), never \(neverCounts.first ?? -1)")
+        #expect(owingCounts == neverCounts, "owing \(owingCounts) vs never \(neverCounts)")
+        #expect(await owing.handOffs == 8 + Self.countedTurns, "one hand-off per entry")
+    }
+}
+
 extension LandKeeperAllocationBudgetTests {
     @Test("Host work registration, transfer, observation and parks allocate nothing on first use or reuse")
     func hostWorkAllocations() throws {

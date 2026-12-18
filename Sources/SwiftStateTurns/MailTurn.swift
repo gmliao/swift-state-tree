@@ -45,6 +45,9 @@ public struct MailTurn<M: TurnMachine>: ~Copyable {
     /// `Turn.isLive`.
     @inlinable public func isLive(_ key: M.Key) -> Bool { turn.isLive(key) }
 
+    /// `Turn.owe`.
+    @inlinable public mutating func owe(_ command: M.Owed) { turn.owe(command) }
+
     /// `Turn.generation(of:)`.
     @inlinable public func generation(of key: M.Key) -> Generation? { turn.generation(of: key) }
 
