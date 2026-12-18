@@ -34,6 +34,8 @@ struct ModelMoveRowsTests {
     /// B1, "both readers": the acts and the model's readers read one copy. The adapter keeps no
     /// stored mirror of a moved table: every one of them lives in `AdapterSessions`, and the
     /// adapter reads it through `sessionsRead`/`members` (a copy taken at the read, no field).
+    /// The row catches a stored mirror under one of the listed names (the moved tables' names,
+    /// old and new); a mirror under another name passes it, so a review reads new stored fields.
     @Test("B1: the adapter stores no mirror of a moved table")
     func noHostMirror() throws {
         let moved = ["players", "clients", "sessionsByPlayer", "admittedTickets", "versionByPlayer", "versionBySession",

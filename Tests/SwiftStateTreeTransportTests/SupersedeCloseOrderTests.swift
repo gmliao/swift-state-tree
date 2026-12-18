@@ -779,6 +779,11 @@ private extension TransportAdapter {
     }
 }
 
+/// Whether a post from a synchronous closure was accepted.
+private final class PostedFlag: Sendable {
+    let value = Mutex(false)
+}
+
 extension SupersedeCloseOrderTests {
     /// Was "K1 prefix: … observes the completed unbind" (the interim order, unbind before any
     /// take). Superseded by #1698 §2.4's row D-mail (#546 B3-1c PR 1 commit 4c): the supersede
@@ -795,22 +800,24 @@ extension SupersedeCloseOrderTests {
         try await f.join(a, ca, old)
         let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
         await f.adapter.trackDetachedClosesForTesting()
+        // The removal is appended during the supersede's preflight, before its query's take
+        // (D-mail). `post` is synchronous and nonisolated: no other executor and no blocking
+        // wait (a semaphore in an async test parked a pool thread under load, #1711).
+        let posted = PostedFlag()
         await f.adapter.exerciseSupersede(a, player: f.player, generation: generation, mailAtTake: true) {
-            let submitted = DispatchSemaphore(value: 0)
-            DispatchQueue.global().async {
-                let posted = f.adapter.post(.entryRemoved(f.player, generation))
-                submitted.signal()
-                #expect(posted)
-            }
-            // Wait only for mailbox insertion. Delivery needs the executor held by this prefix.
-            #expect(submitted.wait(timeout: .now() + 10) == .success)
+            posted.value.withLock { $0 = f.adapter.post(.entryRemoved(f.player, generation)) }
         }
+        #expect(posted.value.withLock { $0 }, "control: the removal wasn't appended")
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersedeEntryRefusedAfterTake == 0)
         #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal stepped at the supersede's take didn't own the end")
         #expect(await f.adapter.supersededSessionCount == 0, "the supersede ended a session the removal had ended")
         #expect(await f.adapter.queuedClosesForTesting().count == 1, "not exactly one close")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        // The one close is the removal's (#1711 r1).
+        #expect(await withinHangBound { await old.closedSignal.waitForArrivals(1) }, "no close reached the connection")
+        let closes = await old.events.filter { if case .closed = $0 { return true } else { return false } }
+        #expect(closes == [.closed(SessionClose.Code.removedByHost)], "\(closes)")
         await f.keeper.forceShutdown()
     }
 
@@ -1125,8 +1132,10 @@ struct OutboundSplitTests {
         _ = try await f.join(a, ca, connection)
         _ = await f.adapter.droppedFrameCountingEntries(a, refusedNested: true)
         #expect(await f.adapter.writersDroppedDeferred == 1, "control: the refusal wasn't simulated")
-        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "the deferred drop never closed the session")
+        // The task's entry first, then its marks, then the close (#1711 r1).
+        #expect(await withinHangBound { await f.adapter.waitForDeferredWriterDropsForTesting() }, "the deferred drop's task never ran")
         #expect(await f.adapter.endedForTesting(a), "the deferred drop left the session unmarked")
+        #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "the deferred drop never closed the session")
         await f.adapter.waitForDetachedClosesForTesting()
         #expect(await closes(connection).count == 1)
         await f.keeper.forceShutdown()

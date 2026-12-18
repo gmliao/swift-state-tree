@@ -24,7 +24,7 @@ package struct AdapterSessions: Sendable {
     package var versionByPlayer: [PlayerID: UInt64] = [:]
     package var versionBySession: [SessionID: UInt64] = [:]
     /// Incremented on every join, leave or session removal (any membership change). Not
-    /// `AdapterMachine.membershipEpoch`, the teardown epoch (spec v6 §1).
+    /// `AdapterMachine.membershipEpoch`, the teardown epoch (plan #1698 §1).
     package var membershipChangeCount: UInt64 = 0
     /// Player slots. Key-only: allocation probes by key.
     package var slotToPlayer: [Int32: PlayerID] = [:]
@@ -114,6 +114,13 @@ package struct JoinAttemptProjection: Sendable {
     }
 }
 
+/// A retirement's guard on a session's end: the player and the keeper entry it retires.
+@PlainData
+package struct EntryGuard: Sendable, Equatable {
+    let player: PlayerID
+    let generation: Epoch
+}
+
 /// What a final frame's step decided (Review SHOULD-4 on #546 B3-1c PR 1).
 @PlainData
 package struct FinalFrameFacts: Sendable {
@@ -195,8 +202,6 @@ package struct AttemptMark: Sendable {
 /// One site's write to `AdapterSessions` (#546 B3-1c PR 1). Commit 4a: the session-end group.
 package enum SessionsWrite: Sendable {
     case markEnded(SessionID)
-    /// A taken-over session: its tombstone, and its member attempt goes.
-    case endTakenOver(SessionID)
     case forgetMemberAttempt(SessionID)
     case recordJoinStart(UInt64, JoinStartProjection)
     case dropJoinStart(UInt64)
@@ -241,18 +246,9 @@ package enum SessionsWrite: Sendable {
     case failFlip(SessionID)
     /// The flip commit's flip: the join leaves `joining` (`.joining` with what it held).
     case flip(SessionID)
-    /// A host removal's end (after the unbind): ticket and generation go, and the owed answer
-    /// is taken when the attempt `owedKey` still owes it (`.took`).
-    case endServerClosed(SessionID, owedKey: UInt64?)
-    case markEndedAndCloseInbound(SessionID)
     case closeInbound(SessionID)
-    /// A session's end, its own part: generation, tombstone, inbound mark, ticket.
-    case endOwnState(SessionID, leaving: AttemptMark?)
-    /// The session's ticket and connection generation go (a takeover's old session).
-    case endTicketAndGeneration(SessionID)
     case endAllTickets
     case issueTicket(SessionID)
-    case endTicket(SessionTicket)
     /// An admission bound in the keeper's step: the tombstone goes, `generation` (when known)
     /// replaces the session's; answers what it replaced, for `undoBind`.
     case bindInStep(SessionID, generation: UInt64?, client: ClientID?)
@@ -404,9 +400,6 @@ extension AdapterSessions {
         switch write {
         case .markEnded(let s):
             ended.insert(s)
-        case .endTakenOver(let s):
-            ended.insert(s)
-            memberJoinAttempts.removeValue(forKey: s)
         case .forgetMemberAttempt(let s):
             memberJoinAttempts.removeValue(forKey: s)
         case let .recordJoinStart(key, start):
@@ -466,38 +459,12 @@ extension AdapterSessions {
             ended.insert(s)
             if closesInbound { inboundClosed.insert(s) }
             return .owedKey(owed)
-        case let .endServerClosed(s, owedKey):
-            joining.removeValue(forKey: s)
-            tickets.end(SessionLifeKey(s))
-            connectionGenerations.removeValue(forKey: s)
-            return .took(owedKey.map { takeOwed(s, $0) } ?? false)
-        case .markEndedAndCloseInbound(let s):
-            ended.insert(s)
-            inboundClosed.insert(s)
         case .closeInbound(let s):
             inboundClosed.insert(s)
-        case let .endOwnState(s, leaving):
-            if let leaving, var record = joinAttempts[s], !record.left, record.matches(leaving.generation) {
-                record.left = true
-                joinAttempts[s] = record
-            }
-            connectionGenerations.removeValue(forKey: s)
-            ended.insert(s)
-            memberJoinAttempts.removeValue(forKey: s)
-            inboundClosed.remove(s)
-            tickets.end(SessionLifeKey(s))
-            joining.removeValue(forKey: s)
-            // The disconnect owns the router's answer it ends, with no frame (§R6.2).
-            return .owedKey(routerAnswerOwed.removeValue(forKey: s))
-        case .endTicketAndGeneration(let s):
-            tickets.end(SessionLifeKey(s))
-            connectionGenerations.removeValue(forKey: s)
         case .endAllTickets:
             tickets.endAll()
         case .issueTicket(let s):
             return .ticket(tickets.issue(SessionLifeKey(s)))
-        case .endTicket(let ticket):
-            _ = tickets.end(ticket)
         case let .bindInStep(s, generation, client):
             if let client { registerClient(s, client) }
             let cleared = ended.contains(s)
@@ -671,7 +638,20 @@ extension AdapterSessions {
     /// A session's end, one step: the disconnect's checks (an older connection's disconnect
     /// changes nothing: nil), the attempt's left mark, the unbind, and the session's own state.
     /// `marksAttemptLeft` false: a join end's undo, which neither checks nor marks.
-    package mutating func endSession(_ s: SessionID, generation: UInt64?, marksAttemptLeft: Bool) -> SessionEndFacts? {
+    /// `entry`: the end is a retirement of the player's entry (a host removal, #1711 r1 MF2):
+    /// refused unless the session is still bound to that player under that entry, so a session
+    /// another end already retired (a flush stepped at this query's take) isn't ended twice.
+    /// `clearsInboundClosed`: the session's own end (its disconnect, a join end's undo) clears
+    /// the inbound-closed mark; a supersede or a host removal keeps it until the disconnect, as
+    /// before (#1711 r1).
+    package mutating func endSession(_ s: SessionID, generation: UInt64?, marksAttemptLeft: Bool,
+                                     entry: EntryGuard? = nil, clearsInboundClosed: Bool = true) -> SessionEndFacts? {
+        if let entry {
+            // The retirement's own pick, re-checked after the take: bound to the player under
+            // the entry, and not a join whose own leave of the entry returned (its answer owns it).
+            guard players[s] == entry.player, admittedTickets[s] == .entry(entry.generation),
+                  joining[s]?.inTurn.ownLeaveReturned != true else { return nil }
+        }
         if marksAttemptLeft, let generation {
             // A later connection under the ID took over (#911); or, with none registered, a
             // later connection's join is in flight (its record holds that generation).
@@ -703,7 +683,7 @@ extension AdapterSessions {
         connectionGenerations.removeValue(forKey: s)
         ended.insert(s)
         memberJoinAttempts.removeValue(forKey: s)
-        inboundClosed.remove(s)
+        if clearsInboundClosed { inboundClosed.remove(s) }
         tickets.end(SessionLifeKey(s))
         return facts
     }

@@ -708,3 +708,51 @@ private extension TransportAdapter {
         #expect(inbox.creditCountsForTesting.creditedQueued == 1)
     }
 }
+
+#if DEBUG
+private extension TransportAdapter {
+    /// A second session bound to `player` under the same entry (no join path makes one since
+    /// #531's `.replaceOld`; the retirement's loop still must not end a session twice).
+    func bindSecondSession(_ session: SessionID, to player: PlayerID, entry: Epoch) {
+        sessionsQuery("test", .registerPlayer(session, player, ticket: .entry(entry)))
+    }
+
+    /// The retirement from host code, out of any segment: each end's query takes the mailbox.
+    func retireFromHost(_ player: PlayerID, _ entry: Epoch) { retireSessions(of: player, entry: entry) }
+}
+
+/// #1711 r1 MF2: a retirement picks its sessions before its per-session queries. With the
+/// removal for the same entry appended (its wake held), the loop's first query takes it, and the
+/// removal's flush retires both sessions first. Each later step re-checks (player, entry) and
+/// ends nothing: every session ends once, one 4018 each, and the counter moves once per session.
+/// Red with the step's guard removed (a second end, a second close, the counter past 2).
+@Suite("A retirement's loop re-checks its pick in each step (#1711 r1 MF2)", .timeLimit(.minutes(2)))
+struct RetirementLoopRecheckTests {
+    @Test("A removal stepped at the loop's first take retires both; the loop ends neither again")
+    func removalAtTheFirstTake() async throws {
+        let f = try await HostRemovalFixture()
+        let first = try await f.join("p1", session: "s1", client: "c1")
+        let generation = try #require(await f.generation("p1"), "control: no keeper entry")
+        let second = await f.connect(SessionID("s2"))
+        await f.adapter.bindSecondSession(SessionID("s2"), to: PlayerID("p1"), entry: generation)
+        try #require(await f.adapter.membershipSessionIDs(for: PlayerID("p1")) == [SessionID("s1"), SessionID("s2")], "control: two sessions under the entry")
+        let appended = TestGate()
+        defer { appended.open() }
+        let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p1"), generation), afterAppend: { await appended.arrive() }) }
+        try #require(await appended.waitForArrivals(1), "control: the removal wasn't appended")
+        await f.adapter.retireFromHost(PlayerID("p1"), generation)
+        appended.open()
+        _ = await posting.value
+        await f.takeNotices()
+        #expect(await withinHangBound { await first.closed.waitForArrivals(1) }, "s1 was never closed")
+        #expect(await withinHangBound { await second.closed.waitForArrivals(1) }, "s2 was never closed")
+        await f.adapter.waitForDetachedClosesForTesting()
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.sessionsRemovedByHost == 2, "a session was retired other than once")
+        let firstCloses = await first.closes, secondCloses = await second.closes
+        #expect(firstCloses == [SessionClose.Code.removedByHost], "s1: \(firstCloses)")
+        #expect(secondCloses == [SessionClose.Code.removedByHost], "s2: \(secondCloses)")
+        #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+    }
+}
+#endif

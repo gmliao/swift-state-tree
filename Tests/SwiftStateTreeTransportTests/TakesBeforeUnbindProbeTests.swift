@@ -51,16 +51,20 @@ private struct TakeProbeFixture {
         return call
     }
 
-    /// The takes between `site`'s start and its unbind, from the probe's lines; nil when the
-    /// site didn't reach both points.
+    /// The takes outside `site`'s one step, from the probe's lines: between its start and its
+    /// step, and between its step's return and its end. Nil when the site didn't reach its start
+    /// and its step.
     func takesBeforeUnbind(_ site: String) async -> UInt64? {
         let lines = await adapter.takeProbeForTesting.filter { $0.hasPrefix(site + " ") }
         func value(_ point: String) -> UInt64? {
             lines.last { $0.hasPrefix("\(site) \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") }
         }
         guard let start = value("start"), let unbind = value("step") else { return nil }
-        print("TAKE-PROBE \(site): \(unbind - start) take(s) before the unbind; lines \(lines)")
-        return unbind - start
+        // After its step, the site's host part takes nothing either (#1711 r1 MF1): from "after"
+        // (the query returned) to "end" (its host part done), where a site reports both.
+        let afterStep = value("after").flatMap { after in value("end").map { $0 - after } } ?? 0
+        print("TAKE-PROBE \(site): \(unbind - start) take(s) before the step, \(afterStep) after it; lines \(lines)")
+        return (unbind - start) + afterStep
     }
 }
 

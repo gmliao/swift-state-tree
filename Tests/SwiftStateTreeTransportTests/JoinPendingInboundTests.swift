@@ -691,7 +691,7 @@ struct JoinPendingInboundTests {
             }
             bodies[function, default: ""] += line + "\n"
             // The ticket's writes are `sessions` queries since #546 B3-1c PR 1 (commit 4a).
-            for (pattern, kind) in [(".issueTicket(", "issue"), (".endOwnState(", "end"), (".endTicketAndGeneration(", "end"), (".endServerClosed(", "end"), (".endTicket(", "end"), (".abandonJoin(", "end"), (".endSession(", "end")] {
+            for (pattern, kind) in [(".issueTicket(", "issue"), (".abandonJoin(", "end"), (".endSession(", "end")] {
                 let count = line.components(separatedBy: pattern).count - 1
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
@@ -712,12 +712,23 @@ struct JoinPendingInboundTests {
         // A session's end is one step since #546 B3-1c PR 1 commit 4c (`.endSession`,
         // `.endSuperseded`): its ticket and its inbound queue end in it together.
         let machine = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/AdapterMachine.swift"), encoding: .utf8)
-        #expect(machine.contains("guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks)") && machine.contains("facts.inboundDropped = endInboundQueue(s)"), "the session end's step doesn't end the ticket and the inbound queue together")
-        #expect(machine.contains("var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false)") && machine.contains("facts.inboundDropped = endInboundQueue(session)"), "the supersede's step doesn't end the ticket and the inbound queue together")
+        // Each arm, cut from its `case` to the next one (#1711 r1): a string elsewhere in the file
+        // doesn't count.
+        func arm(_ head: String) -> String {
+            guard let start = machine.range(of: head) else { return "" }
+            let rest = machine[start.upperBound...]
+            let end = rest.range(of: "\n        case ")?.lowerBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+        let endSession = arm("case let .endSession("), endSuperseded = arm("case let .endSuperseded(")
+        #expect(endSession.contains("sessions.endSession(s, generation: generation") && endSession.contains("facts.inboundDropped = endInboundQueue(s)"),
+                "the session end's step doesn't end the ticket and the inbound queue together")
+        #expect(endSuperseded.contains("sessions.endSession(session, generation: nil") && endSuperseded.contains("facts.inboundDropped = endInboundQueue(session)"),
+                "the supersede's step doesn't end the ticket and the inbound queue together")
         #expect(bodies["endSupersededSession"]?.contains("AdapterMachine.Query.endSuperseded(old,") == true,
                 "supersession doesn't request inbound queue cleanup")
         #expect(bodies["endServerClosedSession"]?.contains(".endSession(old,") == true, "host retirement doesn't end the session in one step")
-        #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")
+        #expect(bodies["abandonJoining"]?.contains("inboundDroppedForJoiningSessions += deferredDropped") == true, "the abandon doesn't discard the deferred frames")
     }
 
     // `setCommitSeamForTesting` is a debug build's hook.
