@@ -288,7 +288,7 @@ Probes: none — rev 0.1 records Main's answer to Q4 and places K7's wiring (D9)
 |---|---|
 | Q4 | Answered by Main: K7's `HostWork` wiring is PR 4's first commit, with its own rows (D9: D13b on a stub task; D13 turns on with D4). Not a #1665 slice: it touches no code that exists before PR 4 |
 
-Probes: P2 — rev 0.2: the `.membershipQueued` uses at main `66b52bfec` (`P2-queued-hold-uses.sh`, output `P2-queued-hold-uses.out`: each use, and whether its gate is opened just before; :78, :145 and :350 are doc comments; DiffScenarios' `.observe` installs a counting gate) to sort them into stops (a closed gate) and observations (an open gate); D7's tables. Review's facts (TA:789–795, 0b's `.endSuperseded`, AdapterTestPort.swift:40–47) are cited by line.
+Probes: P2 — rev 0.2: the `.membershipQueued` uses at main `66b52bfec` (`Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P2-queued-hold-uses.sh`, output `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P2-queued-hold-uses.out`: each use, and whether its gate is opened just before; :78, :145 and :350 are doc comments; DiffScenarios' `.observe` installs a counting gate) to sort them into stops (a closed gate) and observations (an open gate); D7's tables. Review's facts (TA:789–795, 0b's `.endSuperseded`, AdapterTestPort.swift:40–47) are cited by line.
 
 ## Rev 0.2 (Review's NOT YET)
 
