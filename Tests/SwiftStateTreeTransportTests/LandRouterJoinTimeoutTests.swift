@@ -598,6 +598,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.adapter.membershipLanesForTesting().allFree)
     }
 
+    #if DEBUG
     @Test("#1295 R1-d: a queued start ended by the expiry, the admission's nil first: one JOIN_DENIED")
     func queuedStartEndedAdmissionFirst() async throws {
         try await queuedStartEndedByExpiry(admissionFirst: true)
@@ -607,6 +608,7 @@ struct LandRouterJoinTimeoutTests {
     func queuedStartEndedExpiryFirst() async throws {
         try await queuedStartEndedByExpiry(admissionFirst: false)
     }
+    #endif
 
     @Test("An admission done before the budget ran out, which the router hasn't seen yet, is left alone: the join completes")
     func admissionDoneIsLeftAlone() async throws {

@@ -286,7 +286,8 @@ extension AdapterFlowBehavior {
     /// The commit records the attempt and owes its launch before the caller resumes.
     static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         sessionLaneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
-            .prepare("ledger", resolving: StartReads.self, yields: StartReads.self) { _, gated in
+            .prepare("ledger", resolving: StartReads.self, yields: StartReads.self,
+                     beforeRun: { await holds.at(.joinStartEntry) }) { _, gated in
                 gated.value
             } run: { item, worker in
                 let connectionLive = item.generation.flatMap {

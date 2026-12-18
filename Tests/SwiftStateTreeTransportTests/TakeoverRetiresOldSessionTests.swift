@@ -959,6 +959,7 @@ extension TakeoverRetiresOldSessionTests {
         } else {
             #expect(try await join.value?.playerID == player)
             await adapter.waitForJoinAnswerOwedIdleForTesting()
+            await adapter.waitForOutboundIdleForTesting()
             #expect(await transport.playerSessionsForTesting(player) == [id])
             await #expect(throws: JoinFlipError.landClosed) { try await adapter.awaitJoined(sessionID: id) }
         }

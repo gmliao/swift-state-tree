@@ -90,15 +90,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A membership item, after its place on its session's lane is taken (its chain's `queued`
     /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
-    /// A join's start, at its chain's `start` link (#546 B3-2b), before its fenced act: the
-    /// window between the item's grant and the body's first act on the adapter (#1262 round 2).
+    /// DEBUG worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
-    /// A join's start, before it asks the transport to map the session (#546 B3-3d 1c-2a): the
-    /// mapping comes before the keeper's join.
-    case joinMapRequested
-    /// A join's start, after the transport's answer to its map and before the act that starts
-    /// the keeper's join.
-    case joinMapAnswered
     /// The FIFO consumer has reached the bound marker but has not registered the session.
     case registrationBound
 }

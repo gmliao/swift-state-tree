@@ -52,7 +52,14 @@ struct JoinStartCommitTests {
         }
         #expect(bound == PlayerID("other"))
         sessions.players[session] = nil
-        sessions.joinStarts[1]?.started = false
+        // J10. A disconnect frees capacity even while the old answer is in transit.
+        let old = SessionID("s-1")
+        sessions.joinAttempts[old] = JoinAttemptProjection(
+            attempt: nil, connectionGeneration: nil, requestedPlayer: PlayerID("old"), startKey: 1
+        )
+        _ = sessions.endSession(old, generation: nil, marksAttemptLeft: true)
+        #expect(sessions.joinStarts[1] == nil)
+        #expect(sessions.joinAttempts[old]?.left == true)
         guard case .accept = sessions.validateStart(reads) else {
             Issue.record("A pending start held the last slot")
             return
