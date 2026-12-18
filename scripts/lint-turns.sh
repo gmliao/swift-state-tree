@@ -250,6 +250,7 @@ Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift 3 a tick 
 Tests/SwiftStateTreeTransportTests/TransportAdapterSyncLagTests.swift 1 a log handler run by the sync commit calls the facade, which refuses it after the commit (#1105)
 Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift 1 a log handler run by the sync commit (the joining-event drop line, the error line of the lifecycle log) calls the facade, which refuses it after the commit (#1105)
 Tests/SwiftStateTreeTransportTests/FlipTimeoutCommitTests.swift 1 the synchronous timeout log handler reads the adapter handoff flag on its executor without entering the core
+Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift 1 the synchronous join log handler reads the adapter handoff flag on its executor without entering the core
 Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift 1 OnInitialize re-enters its keeper outside any call out, which the late backstop applies after the body (T11, #700 K2-1b)
 Tests/SwiftStateTreeTests/NestedNodePolicyTests.swift 1 a class in state for the runtime walk (#464), which keeps guarding hand-written witnesses
 Tests/SwiftStateTreeTests/SyncRegistrationTests.swift 3 a class, open types and an Any in state for the runtime walks (#464, #535), which keep guarding hand-written witnesses
