@@ -1,0 +1,35 @@
+# commit b94159e4dfac249997b474091444087f2545c88e · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+SwiftStateTree/Runtime/KeeperDrainFlow.swift:87:                if let failure = progress.failure { await port?.landDidFail(failure) }
+SwiftStateTree/Runtime/KeeperDrainFlow.swift:125:                await ports.captured?.onLandDestroyed()
+SwiftStateTree/Runtime/KeeperOwner.swift:692:    func forceShutdown() async {
+SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:1028:                await transport?.onLandDestroyed()
+SwiftStateTree/Runtime/LandKeeper.swift:2253:    public func forceShutdown() async {
+SwiftStateTree/Runtime/LandKeeper.swift:2255:        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.forceShutdown() }
+SwiftStateTree/Runtime/LandKeeperTransport.swift:57:    func onLandDestroyed() async
+SwiftStateTree/Runtime/LandKeeperTransport.swift:66:    func landDidFail(_ failure: LandFailure) async
+SwiftStateTree/Runtime/LandKeeperTransport.swift:400:    public func landDidFail(_ failure: LandFailure) async {}
+SwiftStateTree/Runtime/LandKeeperTransport.swift:516:    func onLandDestroyed() async { drop("onLandDestroyed") }
+SwiftStateTree/Runtime/LandKeeperTransport.swift:517:    func landDidFail(_ failure: LandFailure) async { drop("landDidFail") }
+SwiftStateTreeNIO/NIOLandHost.swift:902:                    ended.add(await participant.endSessions(ofAbandoned: abandoned))
+SwiftStateTreeNIO/NIOLandServer.swift:257:        await instance.keeper.forceShutdown()
+SwiftStateTreeNIO/NIOLandServer.swift:377:    func endSessions(ofAbandoned instances: Set<ShutdownLandProgress.Key>) async -> Int
+SwiftStateTreeNIO/NIOLandServer.swift:412:            await land.keeper.forceShutdown()
+SwiftStateTreeNIO/NIOLandServer.swift:421:    func endSessions(ofAbandoned instances: Set<ShutdownLandProgress.Key>) async -> Int {
+SwiftStateTreeNIO/NIOLandServer.swift:425:            await adapter.endSessionTicketsForTeardown()
+SwiftStateTreeTransport/AdapterMachine+Membership.swift:197:    mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
+SwiftStateTreeTransport/AdapterMachine.swift:449:            endMembershipEpoch(&turn)
+SwiftStateTreeTransport/LandManager.swift:640:                await self.removeLand(landID: landID, epoch: epoch, cause: cause)
+SwiftStateTreeTransport/LandManager.swift:879:    func removeLand(landID: LandID, epoch: Epoch, cause: LandDestructionCause? = nil) async {
+SwiftStateTreeTransport/LandManager.swift:979:                group.addTask { await keeper.forceShutdown() }
+SwiftStateTreeTransport/LandManager.swift:982:                group.addTask { await land.keeper.forceShutdown() }
+SwiftStateTreeTransport/LandRouter.swift:410:                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+SwiftStateTreeTransport/LandRouter.swift:595:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+SwiftStateTreeTransport/LandRouter.swift:1213:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+SwiftStateTreeTransport/LandRouter.swift:1712:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:123:    public func landDidFail(_ failure: LandFailure) async {
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:131:    public func onLandDestroyed() async {
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:134:        await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
+SwiftStateTreeTransport/TransportAdapter.swift:1954:    package func endSessionTicketsForTeardown() {
+SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:69:        await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+b94159e4dfac249997b474091444087f2545c88e:Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift:1528:        reads.drainLinkFailureForTesting = { link in failed.append(link); return CancellationError() }

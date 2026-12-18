@@ -1,8 +1,8 @@
 # B3-1c PR 4 · Disconnect ownership through leave completion (#546)
 
-## Rev 0.3
+## Rev 0.4 · R4 · Make the implicit terminal contract explicit
 
-Review approved this plan with the conditions below. The terminal decision remains with the maintainer. No implementation before PR 3 merges. At that merge SHA rerun and record the pins, queued uses, task and launcher lists and mapping probes below. Reconcile differences before editing code, including #1711 r1.
+The maintainer chose option A (#546, comment 7834789228). D6 and D18 distinguish permanent destruction from the ordinary epoch sweep. No implementation before PR 3 merges. At that merge SHA rerun and record the pins, queued uses, task and launcher lists and mapping probes below. Reconcile differences before editing code, including #1711 r1.
 
 - MF1 moves endActions into the .endSession step. Use that step's result in D3.2. Each site has exactly one owner of the action end.
 - MF2 guards the host removal's end by (player, entry). Preserve that guard when sharing the D2 generation predicate.
@@ -55,7 +55,7 @@ R1 sink pattern (#327). Drafts travel as data on the input. The ordered adapter 
 | Refused verdict, cancellation or admission refusal | Prior to apply there is no transfer. Keep ordinary refused exit, clean caller slot and hold no work. Ignored and caller cancellation controls D14/D17. AM:763–765 supplies neither a draining nor a caller flag. |
 | Nested handoff refusal | TurnActor.swift:329–350,592–615 excludes entry under C5. Neither ordinary begin nor normal releasing entry runs from an arm. The teardown query AM:665–674 sweeps starts, not disconnect owners. No nested command in this design. Preserve TA:340–345 fail-closed diagnostic. No manufactured nested handoff row. |
 | Final check or adapter land failure discards decisions | Flow.swift:1615,1688–1689,1722,3244–3285,3633–3636,3699. No adapter before-final-check mail override, AM:764 returns nil. No current route to record this failure on detach. No injected final-check row. |
-| Real keeper failure after transfer or adapter epoch advance | Reachable. Fail closed on the old cohort, complete with the observed outcome, fence replacements and balance work (D2,D12,D13b,D18). Neither is a discarded detach transfer. Permanent end remains open below. |
+| Real keeper failure after transfer or adapter epoch advance | Reachable. Fail closed on the old cohort, complete with the observed outcome, fence replacements and balance work (D2,D12,D13b,D18). Neither is a discarded detach transfer. Permanent end supersedes outstanding work under D6. |
 
 Repeat this gate at merge. Any newly reachable discarded transfer requires a real-route test and fail-closed settlement of its own caller, owners and work before implementation proceeds.
 
@@ -63,7 +63,42 @@ Repeat this gate at merge. Any newly reachable discarded transfer requires a rea
 
 Tag owners .item(UInt64) or .leaving(ticket). Queues retain item IDs. Update M:120–136,208–259,264–300 including both take assertions, free checks, snapshots, both FIFO assignments, outbox checks and pruning. Exit frees only its own .item. Joined apply changes both owners together. Only the matching completion frees .leaving. Adapt JoinEndChainTests:641–643 and TransportAdapterRegisterSessionTests owner comparisons.
 
-P7 is open for the maintainer. B TransportAdapter+LandKeeperTransport.swift:123–139, TA:1954–1971, AM:448–449, M:176–200 show destruction/ticket cleanup and a precommit start sweep. The epoch sweep preserves disconnects. No demonstrated production destroy hook immediately answers an already parked disconnect. Do not infer that behavior from a model end. Leave permanent end policy, hook and D18 terminal expectation undecided.
+### Permanent end (R4, option A)
+
+**Behaviour change.** At main b94159e4d (all D6 census references), TA:1586–1603 awaits the disconnect flow ignoring cancellation. F:245–265 keeps the worker and its clear alive across teardown. TransportAdapter+LandKeeperTransport.swift:131–139 calls TA:1954–1971, AM:448–449 and M:176–200. Only precommit join starts are swept. A held disconnect remains pending and a queued one can still run after destruction when its predecessor releases. The writer finish does not answer either. Rev 0.4 returns both callers at permanent end with internal .ended (public onDisconnect still returns Void), suppressing later grants and clears. Epoch-only behaviour stays unchanged.
+
+Send a distinct synchronous core input .landEnded from TransportAdapter+LandKeeperTransport.swift:131 **before** the existing ticket sweep, timer stop and first await (writer finish at :134). Set the host closing latch before entry as at TA:1956–1959. Keep the existing ticket and waiter cleanup. The shared epoch helper never sends .landEnded. This is a membership end on a still-callable core, so late answered entries can return stale.
+
+- In the step guard the model's irreversible membershipEnded latch and set it first. Duplicate inputs have no effects. Reject later admissions before lane acquisition. Disable drainLanes grants including the exit epilogue (AM:477) before ending any flow.
+- Claim all outstanding disconnect keys in admission order, including parked items, transferred leaves and key-only tasks. Decide .ended once per key in this step. End parked membership flows via flowEnd, settle their engine waits through refused exits and clear queues, freed-lane outboxes, orphan .item and .leaving owners, tickets and pending transfer markers together. No flowRelease or start. Committed joins keep their existing closed-land cleanup.
+- Deliver each decision synchronously through D5's own keyed slot in the entry handoff. Keep only keys in the model. The engine reply unblocks sendAndWait and cannot answer the slot twice. A terminal result takes precedence over an ordinary refused exit. Guard normal host delivery by the original unresolved slot identity, including the gap after an answered entry and before task resumption. A result already delivered stays final. No wait for caller consumption.
+- Both disconnectEnds and leaveCompleted check ended state and their own ticket before mutation, and leaveCompleted also checks both owners. A stale first answer skips the keeper call. A late task only closes its own D9 identity in defer. No second reply, log, clear, grant or replacement mutation. Never wait for that task to finish in the terminal step.
+
+### P8 production census at b94159e4d
+
+Paths below use Sources/SwiftStateTree/Runtime for keeper files, Sources/SwiftStateTreeNIO for NIO files and Sources/SwiftStateTreeTransport otherwise. Each decision concerns the proposed input.
+
+| Site | Sends .landEnded? |
+|---|---|
+| TransportAdapter+LandKeeperTransport.swift:131–139 | Yes, once per destroyed attached instance before writer finish. Callback and delegate release follow finish. |
+| KeeperMachine.swift:3271–3303,3346–3362,1132–1145,2040–2080 | No direct send. Idle, forced and failed-initialization drains share the request guard with failure. Only .notStarted starts, immediately or after the tick. |
+| KeeperDrainFlow.swift:157–166,120–142,228–233,286 | No direct send. One captured port, one notify link, uncancellable teardown. Resolver failure is data. KeeperMachine.swift:2153–2161 can finish without notify on injected failure, whose only assignment is KeeperJoinFlowTests.swift:1528. |
+| LandKeeper+ReplayLegacy.swift:963–981,1023–1034 | No direct send. Replay reuses one drainTask and notifies the attached port once before detach. Headless replay has no adapter to end. |
+| LandManager.swift:709–722, LandKeeper.swift:258–281 | No send on refused attachment or explicit detach. A refused adapter was never published or delegated. Detach alone does not destroy a land. |
+| TransportAdapter+LandKeeperTransport.swift:123–126, KeeperDrainFlow.swift:82–89 | No. landDidFail awaits host close or local close before destroy handlers and notify. |
+| NIOLandServer.swift:240–261,290–329 | No. Admin and failure stops detach, close sessions, signal the latch and join keeper destruction. |
+| NIOLandServer.swift:147–151,392–415 and LandManager.swift:973–985 | No. Server and manager shutdown force shutdown of listed and late lands through the same drain. |
+| NIOLandHost.swift:872–905, NIOLandServer.swift:421–429 | Epoch only. Deadline abandonment leaves destruction running. Its later notify is the terminal site. A hung destroy has yet to reach permanent end. |
+| LandManager.swift:773–795,834,870–895 | No. Detach removes storage while the instance can still run. The callback at :636–640 drops only the destroyed epoch after writer finish. |
+| LandRouter.swift:426,639–664 | No. Removing session bindings and later clearing the closing epoch do not destroy an adapter. |
+
+### Router wait edges
+
+LandRouter.swift:404–412 awaits onDisconnect then disconnectForwardEnded. Shutdown awaits the group at :562–573 including waitForDisconnectForwards (:498–513) and leaveAndClose (:593–600), which awaits beforeLeave, onDisconnect, afterLeave and transport.closeSession in order. Stop uses the same body at :644–656. Undo and failure cleanup at :1213,1712 also await onDisconnect.
+
+Ordinary disconnect waits for its flow reply and D5 slot. The task awaits disconnectEnds, keeper leave and leaveCompleted independently of permanent end. KeeperOwner.swift:276–295 awaits initialization and the leave input, returns on closed intake and maps failed/closed flow to landClosed. It never joins destruction. NIOLandServer.swift:252–258 signals sessions closed **before** awaiting forceShutdown. The failure hook waits for that latch (:299–318), so the keeper's failure notice need not await its own destroy. A sequential stop can wait for normal leaves without requiring a future terminal reply.
+
+When destruction overlaps a forward, notify awaits onLandDestroyed. The terminal step and slot delivery await nothing on the router, keeper, writer or tasks. Only afterwards does the adapter await writer finish, manager callback and delegate release. No edge back to the router's wait.
 
 ## D7. Remove queued across all three flows (Q3)
 
@@ -101,14 +136,18 @@ The source mutants below are self-contained. Spell out the behavior and mutant i
 | D7 | Exhaust mail credits and fill ordinary mailbox. Leave and reconnect finish. Credited completion stalls. |
 | D8 | After sync sweep the last session clears cache, unprotected slot, lanes and caller. A live naming attempt protects its slot. |
 | D10/D11 | Pending and awaiting at decision, gap result, pending submission arriving in gap and reused ID. No old answer or live old key at leave. Dropping connectionEnded or rescanning by ID breaks isolation. |
-| D12 | A genuinely retired owner cannot clear or release on late completion. Do not simulate retirement with an epoch bump. Terminal setup depends on D18. |
+| D12 | A genuinely retired owner cannot clear or release on late completion. Do not simulate retirement with an epoch bump. Use D18a/b. |
 | D13 | Register settle waiter before commit. At every settle evaluation from commit through outstanding work require pending or host identity. Check at pre-handoff evaluation, held leave and final exit, including key-only path. Dropping pending exposes the gap. |
 | D13b | Each D2 outcome and key-only exit balances one begin/end. Duplicate answer cannot double-end. |
 | D14 | Fast result before lookup, held leave, delayed key-only cleanup and caller cancellation. Caller waits for all owed answers and logs. A reentrant logger observes completed state outside the core. Early answer or early slot deletion fails. |
 | D15 | Queue player-targeted events with a surviving member. Count at the captured version before consumption. If supersession rules prevent setup construct the state in a pure AdapterSessions.endSession unit case and compare old and invalidated stamps against the queue fixture. |
 | D16 | Both valid ends increment disconnect once and add exactly the inbound and deferred drops. Include zero keys. Dropping counters fails. |
 | D17 | Both D-mail takes and late control. Valid playerless end gives +1 and one not-joined log, no duplicate removal effects. Missing client and stale generations give zero, no task and free lanes. |
-| D18 | Epoch advances preserve held and queued disconnects and sweep precommit starts. Permanent destruction with parked caller awaits maintainer decision. |
+| D18 | Epoch advances preserve held and queued disconnects and sweep precommit starts. Keep TransportAdapterRegisterSessionTests:484–502,557–593 as epoch-only controls. |
+| D18a | Hold a joined disconnect at KeeperOwner.swift:280 before keeper submission. Independently force destruction. At terminal delivery, while held, assert one .ended result and caller return, empty owners and no fresh grant. Release and verify unchanged state and one work close. |
+| D18b | Queue a second disconnect behind that owner and a start behind the session gate. At the completed terminal handoff inspect both keyed results and delivery counts before opening the hold. Both callers return once, all owners and queues are empty, no start runs and late completion changes nothing. |
+| D18c | Drive teardown then destroy with two deliveries of .landEnded (explicit duplicate of the production input). Assert one latch transition, one set of terminal effects and one delivery per caller. The epoch-only sweep by itself produces zero terminal effects. |
+| D18d | Hold an actual forwarded disconnect at keeper leave and router shutdown at .waitingForDisconnectForwards (:509). Independently force keeper shutdown. Observe terminal handoff, forwarded caller return and .disconnectForwarded (:411) before releasing either hold. Then release the router and verify its group finishes while the old task remains held. Finally release the old task. No timeout drives progress. |
 | D19 | Joined and playerless, fired arm and ID reuse. Inspect exact old flip key absence before deadline and replacement survival independently of settle. Use constructed pure end facts if supersession blocks setup, plus live key checks on reachable paths. Reading current arm fails. |
 | X1 | Lints enforce D8 and C8. At the code PR rerun all PR 2 T-rows and PR 3 J-rows, including D7 seam rows for both, disconnect rows and bound-only mapping tests. SyncStreamLeaveReplayTests:334–349 must stay green. |
 
@@ -129,11 +168,15 @@ The source mutants below are self-contained. Spell out the behavior and mutant i
 - D12 accepts a retired owner's completion and clears replacement state.
 - D13 omits host work while leave is held, allowing early settlement.
 
+- D18 skips parked caller delivery. At the completed handoff under the hold D18b sees the queued slot still empty. Assert this before awaiting callers so the failure is independent of the hang bound.
+
 ## Pull requests
 
-One PR after PR 3 merges. D7 also removes queued from PR 2's flip-timeout flow and PR 3's join-start flow. Commit D9 with accounting rows first, then D6, D2/D3/D1, D4/D5, D7, D8 and sweep coverage. Include D1–D19, D13b and X1. Record Mac and CI results and cloud source mutants in the code PR. Terminal expectations require the maintainer decision before coding that path.
+One PR after PR 3 merges. D7 also removes queued from PR 2's flip-timeout flow and PR 3's join-start flow. Commit D9 with accounting rows first, then D6, D2/D3/D1, D4/D5, D7, D8 and sweep coverage. Include D1–D19, D13b and X1. Record Mac and CI results and cloud source mutants in the code PR. Include D18a–d on the production paths below.
 
 ## Probes
+
+- `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P8-terminal.sh` (`P8-terminal.out`) — rev 0.4 at b94159e4d. Only the attached port's destruction callback precedes writer finish on both drain paths. D6 records the source trace and current parked-caller behaviour.
 
 Rev 0.3 used static source probes at B and W. Each script prints numbered source excerpts or matching lines. Run from the repository root with both commits available.
 
@@ -143,7 +186,7 @@ Rev 0.3 used static source probes at B and W. Each script prints numbered source
 
 ## Historical evidence and revision notes through rev 0.2
 
-These earlier assumptions and counts are retained for history. Rev 0.3 above governs implementation.
+These earlier assumptions and counts are retained for history. Rev 0.4 above governs implementation.
 
 - `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P1-disconnect-sites.sh` (`.out`), `git grep` at main `66b52bfec`, no build. Its sections:
   - (a) the flow's links, the hold, the acts and the keeper leave;
