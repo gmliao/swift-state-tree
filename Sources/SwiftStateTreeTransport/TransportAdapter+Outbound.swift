@@ -129,33 +129,24 @@ extension TransportAdapter {
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
     func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
-        if let generation, let current = knownConnectionGeneration(of: sessionID), current != generation { return }
-        // The same for an older connection's close while a later connection's join under the
-        // ID is before its registration (#1097, I1): nothing is recorded in
-        // `connectionGenerations` yet, and the join's record has the generation.
-        // While that record is live, any other generation isn't its connection's; after its
-        // connection left or was closed, only an older one is turned away (generations grow).
-        if let generation, knownConnectionGeneration(of: sessionID) == nil,
-           let record = joinAttempt(of: sessionID), let own = record.connectionGeneration,
-           record.isLive ? generation != own : generation < own { return }
-        // A waiter-backed attempt's answer: taken first, in this segment (#546 B3-3d §R6.2). A
-        // failed take (the supersede, a close, the disconnect or the commit answered first)
-        // sends nothing and closes nothing.
-        // The take and the attempt's close mark are one query, the site's one take (#546 B3-1c
-        // PR 1 commit 4b-2): mail stepped at it sees neither or both.
-        let startKey = attemptEnd?.membershipItemKey
-        if attemptEnd != nil, startKey == nil { return }
-        let generation = generation ?? closeGeneration(of: sessionID)
-        let cancelled = joinHandleToCancelOnClose(sessionID, generation: generation)
-        // Before the early return below: an ID that ended once and joins again is still in
-        // `endedSessions` until its registration.
-        guard case .took(true)? = sessionsQuery("sendFinalFrameAndClose", .closeForFinalFrame(
-            sessionID, startKey: startKey, closingAttempt: AttemptMark(generation: generation)
-        )) else { return }
-        if let startKey { dropRouterAnswerHost(startKey) }
-        cancelled?.cancel()
-        guard !isEnded(sessionID) else {
+        // One query, the site's first statement (Review SHOULD-4 on #546 B3-1c PR 1): the
+        // older-connection checks (#911; #1097, I1), the close generation, the owed answer's take
+        // (#546 B3-3d §R6.2: a failed take sends and closes nothing), the attempt's close mark and
+        // the ended mark are its step. Marking ended before the enqueue below is the same: no
+        // take sits between them, and this enqueue isn't filtered by the ended set.
+        let owedBy: UInt64?? = attemptEnd.map { $0.membershipItemKey }
+        guard case .finalFrame(let facts?)? = sessionsQuery("sendFinalFrameAndClose", .finalFrame(sessionID, generation: generation, owedBy: owedBy)) else { return }
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "start")
+        #endif
+        if case let key?? = owedBy { dropRouterAnswerHost(key) }
+        if let key = facts.cancelKey { joinAttemptHosts[key]?.handle?.cancel() }
+        let generation = facts.generation
+        guard !facts.wasEnded else {
             closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
+            #if DEBUG
+            noteTakeProbeForTesting("finalFrame", "unbind")
+            #endif
             return
         }
         let frame = SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: kind)
@@ -165,7 +156,9 @@ extension TransportAdapter {
         let result = outboundWriter.enqueue(
             [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
         )
-        sessionsQuery("sendFinalFrameAndClose", .markEnded(sessionID))
+        #if DEBUG
+        noteTakeProbeForTesting("finalFrame", "unbind")
+        #endif
         if result != .accepted {
             closeSessionDetached(sessionID, generation: generation, with: close)
         }

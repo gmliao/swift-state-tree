@@ -883,7 +883,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let attemptEnd: JoinAttemptEnd?
     }
 
-    private var joinAttemptHosts: [UInt64: JoinAttemptHost] = [:]
+    var joinAttemptHosts: [UInt64: JoinAttemptHost] = [:]
 
     /// A join attempt as one value: its plain part, read from the model, and its host part. A
     /// read view: writes go through the `sessions` query, field by field.
@@ -2259,15 +2259,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     private func failingWaiter(_ sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool, writesModel: Bool = true) -> JoinWaiter? {
+        // The failed mark first, before the discards (Review N2 on #546 B3-1c PR 1): its take
+        // then precedes every write of the site.
+        if writesModel, !removeRecord { sessionsQuery("failInTurnJoin", .markJoinFailed(sessionID)) }
         discardHeldEvents(of: sessionID, includingQueued: removeRecord)
         discardDeferredInbound(of: sessionID)
-        if writesModel {
-            if removeRecord {
-                sessionsQuery("failInTurnJoin", .dropJoining(sessionID))
-                joiningHosts.removeValue(forKey: sessionID)
-            } else {
-                sessionsQuery("failInTurnJoin", .markJoinFailed(sessionID))
-            }
+        if writesModel, removeRecord {
+            sessionsQuery("failInTurnJoin", .dropJoining(sessionID))
+            joiningHosts.removeValue(forKey: sessionID)
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return nil }
         inTurnJoinFailures[reason, default: 0] += 1
@@ -2843,12 +2842,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// has no other session. The connection stays registered (client and auth), so the client
     /// can send another join on it.
     private func abandonJoining(sessionID: SessionID) {
-        discardHeldEvents(of: sessionID, includingQueued: true)
-        discardDeferredInbound(of: sessionID)
-        guard let joining = joiningSession(of: sessionID) else { return }
         #if DEBUG
         noteTakeProbeForTesting("abandon", "start")
         #endif
+        discardHeldEvents(of: sessionID, includingQueued: true)
+        discardDeferredInbound(of: sessionID)
+        guard let joining = joiningSession(of: sessionID) else { return }
         // The router answers this refusal through its ordinary error path; the abandon settles
         // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
         // §R6.2). One query after the unbind (Review SHOULD-2, #1069 r1): the record, the owed
@@ -3818,8 +3817,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // Hand protection to the failed session in the same segment that drops the mark.
         afterDelivery { [sessionID = plan.sessionID] adapter in
             adapter.ownEntryLeaves.remove(own)
-            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation),
-                adapter.joiningSession(of: sessionID)?.inTurn.failed == true {
+            // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
+            // membership (commit 4c); the failed check already is the step's.
+            if adapter.membershipCoordinator.admittedTicket(for: sessionID) == .entry(generation) {
                 adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID))
             }
         }

@@ -119,5 +119,18 @@ struct TakesBeforeUnbindProbeTests {
         #expect(takes == 0, "the host removal took the mailbox \(String(describing: takes)) time(s) before its unbind")
         await f.keeper.forceShutdown()
     }
+
+    /// Review SHOULD-4 on #546 B3-1c PR 1: the router's final frame and close of a connected
+    /// session. "start" follows the site's one query, its first statement (a take there is the
+    /// mail arriving before the call); "unbind" follows its last act (the enqueue).
+    @Test("caller host: a final frame and close (the router's error answer)")
+    func finalFrame() async throws {
+        let f = try await TakeProbeFixture()
+        await f.adapter.onConnect(sessionID: SessionID("s1"), clientID: ClientID("s1"))
+        await f.adapter.sendFinalFrameAndClose(Data("bye".utf8), kind: .text, to: SessionID("s1"))
+        let takes = await f.takesBeforeUnbind("finalFrame")
+        #expect(takes == 0, "the final frame took the mailbox \(String(describing: takes)) time(s) after its first read")
+        await f.keeper.forceShutdown()
+    }
 }
 #endif

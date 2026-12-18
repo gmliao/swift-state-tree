@@ -225,6 +225,9 @@ package struct AdapterMachine: FlowHost {
         /// failed its join with `prepare`, so no `.cancelFlipTimeout` send takes the mailbox
         /// before the unbind, #1069 r1).
         case sessions(SessionsWrite, endingFlipTimer: UInt64?)
+        /// A session's end, one step (#546 B3-1c PR 1 commit 4c): `AdapterSessions.endSession`,
+        /// the join waiter's flip timer `flipArm` (while live), its inbound queue and its lag.
+        case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -250,6 +253,7 @@ package struct AdapterMachine: FlowHost {
         case freezeResumed(FreezeResumeAnswer)
         case joinAnswer(JoinAnswer?)
         case sessions(SessionsAnswer)
+        case sessionEnded(SessionEndFacts?)
     }
 
     @TurnKey
@@ -610,6 +614,12 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
+        case let .endSession(s, generation, marks, arm):
+            guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks) else { return .sessionEnded(nil) }
+            if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            facts.inboundDropped = endInboundQueue(s)
+            lag.removeValue(forKey: s)
+            return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
             return .sessions(sessions.apply(write))

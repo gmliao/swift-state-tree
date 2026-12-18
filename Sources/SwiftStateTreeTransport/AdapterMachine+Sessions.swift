@@ -115,6 +115,17 @@ package struct JoinAttemptProjection: Sendable {
     }
 }
 
+/// What a final frame's step decided (Review SHOULD-4 on #546 B3-1c PR 1).
+@PlainData
+package struct FinalFrameFacts: Sendable {
+    /// The generation the frame and the close carry.
+    let generation: UInt64?
+    /// The session had ended before: no frame, only a close behind the queued frames.
+    let wasEnded: Bool
+    /// A started attempt the close cancels (its host handle).
+    let cancelKey: UInt64?
+}
+
 /// An in-turn join's plain part between its admission and its flip.
 @PlainData
 package struct InTurnJoinDecision: Sendable {
@@ -165,7 +176,11 @@ package enum SessionsWrite: Sendable {
     case endWithoutAnswer(SessionID, closesInbound: Bool, closingAttempt: AttemptMark?)
     /// A final frame's close: takes the owed answer when `startKey` is given (none taken: nothing
     /// else happens, `.took(false)`), then marks the attempt closed.
-    case closeForFinalFrame(SessionID, startKey: UInt64?, closingAttempt: AttemptMark)
+    /// A final frame and close, the site's one query and first statement (Review SHOULD-4):
+    /// the older-connection checks, the close generation, the owed answer's take (when
+    /// `owedBy` names an attempt; a key of nil there is a failed take), the attempt's close mark,
+    /// and the ended mark. `.finalFrame(nil)`: nothing to send or close.
+    case finalFrame(SessionID, generation: UInt64?, owedBy: UInt64??)
     /// The start act's record, with its member attempt (one query at the act's end).
     case recordJoinAttempt(SessionID, JoinAttemptProjection, memberAttempt: UInt64?)
     /// The attempt's decision removed it: `.attempt` with what it held.
@@ -214,9 +229,30 @@ package enum SessionsAnswer: Sendable {
     case owedKey(UInt64?)
     case attempt(JoinAttemptProjection?)
     case joining(JoiningDecision?)
+    case finalFrame(FinalFrameFacts?)
 }
 
 extension AdapterSessions {
+    mutating func finalFrame(_ s: SessionID, generation given: UInt64?, owedBy: UInt64??) -> FinalFrameFacts? {
+        if let given, let current = connectionGenerations[s], current != given { return nil }
+        if let given, connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
+           record.isLive ? given != own : given < own { return nil }
+        if let owedBy {
+            guard let key = owedBy, takeOwed(s, key) else { return nil }
+        }
+        let generation = given ?? connectionGenerations[s] ?? joinAttempts[s].flatMap { $0.isLive ? $0.connectionGeneration : nil }
+        var cancelKey: UInt64?
+        if let record = joinAttempts[s], !record.closed, record.state == .started {
+            if generation == nil || record.connectionGeneration == nil || record.connectionGeneration == generation {
+                cancelKey = record.startKey
+            }
+        }
+        closeAttempt(s, AttemptMark(generation: generation))
+        let wasEnded = ended.contains(s)
+        if !wasEnded { ended.insert(s) }
+        return FinalFrameFacts(generation: generation, wasEnded: wasEnded, cancelKey: cancelKey)
+    }
+
     /// Marks the attempt's connection closed (`markJoinAttemptClosed`'s plain part).
     mutating func closeAttempt(_ s: SessionID, _ mark: AttemptMark) {
         guard var record = joinAttempts[s], !record.closed else { return }
@@ -246,10 +282,8 @@ extension AdapterSessions {
             joinStarts[key]?.refusedByCheck = true
         case .dropJoinStart(let key):
             joinStarts.removeValue(forKey: key)
-        case let .closeForFinalFrame(s, startKey, mark):
-            if let startKey, !takeOwed(s, startKey) { return .took(false) }
-            closeAttempt(s, mark)
-            return .took(true)
+        case let .finalFrame(s, given, owedBy):
+            return .finalFrame(finalFrame(s, generation: given, owedBy: owedBy))
         case let .recordJoinAttempt(s, record, memberAttempt):
             joinAttempts[s] = record
             if let memberAttempt { memberJoinAttempts[s] = memberAttempt }
@@ -458,6 +492,65 @@ extension AdapterSessions {
         guard var sessions = sessionsByPlayer[playerID] else { return }
         sessions.remove(sessionID)
         sessionsByPlayer[playerID] = sessions.isEmpty ? nil : sessions
+    }
+}
+
+// MARK: - A session's end (#546 B3-1c PR 1 commit 4c, plan §2.4)
+
+/// What a session's end found and did, for the host parts after its query: the membership as
+/// it was before the unbind (the held events' and the player's queued events' counts read it,
+/// K2), the attempt it marked, and the records it removed.
+@PlainData
+package struct SessionEndFacts: Sendable {
+    let player: PlayerID?
+    let clientID: ClientID?
+    let sessionVersion: UInt64?
+    let playerVersion: UInt64?
+    let memberEntry: Epoch?
+    let attemptInFlight: Bool
+    /// A started attempt the end marked left: its keeper join is cancelled (its host handle).
+    let startedAttemptKey: UInt64?
+    let joining: JoiningDecision?
+    let owedKey: UInt64?
+    var inboundDropped: Int = 0
+}
+
+extension AdapterSessions {
+    /// A session's end, one step: the disconnect's checks (an older connection's disconnect
+    /// changes nothing: nil), the attempt's left mark, the unbind, and the session's own state.
+    /// `marksAttemptLeft` false: a join end's undo, which neither checks nor marks.
+    package mutating func endSession(_ s: SessionID, generation: UInt64?, marksAttemptLeft: Bool) -> SessionEndFacts? {
+        if marksAttemptLeft, let generation {
+            // A later connection under the ID took over (#911); or, with none registered, a
+            // later connection's join is in flight (its record holds that generation).
+            if let current = connectionGenerations[s], current != generation { return nil }
+            if connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
+               record.isLive ? generation != own : generation < own { return nil }
+        }
+        let attempt = joinAttempts[s]
+        var startedKey: UInt64?
+        if marksAttemptLeft, var record = attempt, !record.left, record.matches(generation) {
+            if record.state == .started { startedKey = record.startKey }
+            record.left = true
+            joinAttempts[s] = record
+        }
+        let memberEntry: Epoch?
+        if case .entry(let entry)? = admittedTickets[s] { memberEntry = entry } else { memberEntry = nil }
+        let player = players[s]
+        let facts = SessionEndFacts(
+            player: player, clientID: clients[s], sessionVersion: versionBySession[s],
+            playerVersion: player.flatMap { versionByPlayer[$0] }, memberEntry: memberEntry,
+            attemptInFlight: attempt != nil, startedAttemptKey: startedKey,
+            joining: joining.removeValue(forKey: s), owedKey: routerAnswerOwed.removeValue(forKey: s)
+        )
+        if let player { invalidateMembership(s, player) }
+        unregisterSession(s)
+        connectionGenerations.removeValue(forKey: s)
+        ended.insert(s)
+        memberJoinAttempts.removeValue(forKey: s)
+        inboundClosed.remove(s)
+        tickets.end(SessionLifeKey(s))
+        return facts
     }
 }
 

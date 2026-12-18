@@ -110,7 +110,7 @@ extension AdapterMachine {
             return .tick(lagTick(at: turn.now, ended: ended))
         case .endSuperseded, .waiterCountForTesting, .lagTimerAfterPass,
              .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
-             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd, .sessions:
+             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd, .sessions, .endSession:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }
