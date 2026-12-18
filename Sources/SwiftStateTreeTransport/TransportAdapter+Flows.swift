@@ -53,11 +53,6 @@ package struct AdapterAccess {
         adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
 
-    /// A flip timeout's act (`flipTimeoutAct`, #546 B3-2c).
-    package func flipTimeoutAct(_ item: MembershipItem) {
-        adapter.assumeIsolated { $0.flipTimeoutAct(item) }
-    }
-
     /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b),
     /// after the transport's answer to its map (1c-2a).
     package func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
@@ -225,12 +220,13 @@ extension AdapterFlowBehavior {
                     return .refuse(FlipTimeoutRefusal.stale)
                 }
                 return .accept(ticket)
-            } apply: { _, gated, _ in
-                gated.value
+            } apply: { model, gated, ticket in
+                let item = gated.value
+                // Mark the record before releasing the lanes. Later work in this entry already
+                // sees a terminal join, even before the host receives the command.
+                _ = model.sessions.apply(.failJoin(item.session, ticket: ticket))
+                return FlowOwing(item, owes: [.flipTimedOut(session: item.session, ticket: ticket)])
             }
-            .prepare("timeout", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
-                await worker.interimAct { access in access.flipTimeoutAct(item) } != nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`runFlipTimeout`).

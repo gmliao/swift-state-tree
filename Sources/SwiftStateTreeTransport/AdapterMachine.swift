@@ -16,6 +16,7 @@ package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
         case registerMapping(SessionID, PlayerID, generation: UInt64?)
+        case flipTimedOut(session: SessionID, ticket: SessionTicket)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
     }
 

@@ -225,6 +225,16 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package func runOwed(_ owed: [AdapterMachine.Owed]) {
         for command in owed {
             switch command {
+            case let .flipTimedOut(session, ticket):
+                // The commit marked the record failed. Only discard this admission's buffers.
+                if joiningHosts[session]?.ticket == ticket {
+                    discardHeldEvents(of: session, includingQueued: false)
+                    discardDeferredInbound(of: session)
+                }
+                guard let waiter = joinWaiters[session], waiter.ticket == ticket, waiter.result == nil else { continue }
+                inTurnJoinFailures[.timeout, default: 0] += 1
+                logFailedJoin(session, reason: .timeout)
+                waiter.settle(.failure(.timeout))
             case let .registerMapping(session, player, generation):
                 outboundWriter.enqueueMapping(session, for: player, generation: generation)
             case let .supersedeClose(session, generation, denial):
@@ -778,6 +788,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 adapter.coreSend("cancelFlipTimeout", .cancelFlipTimeout(arm: arm))
             }
             delivery.notify()
+        }
+
+        /// The timer already fired. Notify without sending a cancellation back into the core.
+        func settle(_ outcome: Result<Void, JoinFlipError>) {
+            prepare(outcome)?.notify()
         }
 
         /// Separate the decision from notification so supersession can end the timer in its cleanup turn.
@@ -2077,13 +2092,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         return { [weak self] in await self?.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
-    /// A flip timeout's act, in its chain's last link: the timeout of the waiter it was armed for,
-    /// re-checked in `timeOutJoin` (the admission's ticket current, the session still joining).
-    func flipTimeoutAct(_ item: MembershipItem) {
-        guard let ticket = item.flipTicket else { return }
-        timeOutJoin(sessionID: item.session, ticket: ticket)
-    }
-
     /// The router's join budget ran out before it saw the session's admission (#104). Decided
     /// here, in one segment, by where the admission is. One not started (not yet enqueued, or
     /// queued in the membership queue) is ended: `attemptEnd` is marked, so it is refused when it
@@ -2173,14 +2181,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             closeSessionDetached(sessionID, generation: connectionGeneration)
         }
         return .ended
-    }
-
-    private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
-        // One query, the act's first statement (#546 B3-1c PR 1 commit 4d, plan §2.4): the
-        // ticket check and the failed mark in its step, so a flip or an end stepped at its take
-        // moves the ticket and the step finds it stale.
-        guard case .took(true)? = sessionsQuery("timeOutJoin", .failJoin(sessionID, ticket: ticket)) else { return }
-        failInTurnJoin(sessionID: sessionID, reason: .timeout, writesModel: false)
     }
 
     /// `emit`, now, or when the sync commit in progress ends (#1105): a log handler runs no
