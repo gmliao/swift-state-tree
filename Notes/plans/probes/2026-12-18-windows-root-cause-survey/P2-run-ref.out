@@ -1,0 +1,97 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · debug build on the Mac (slot), swift test --filter SwiftStateTreeTransportTests --skip <the module's exit tests>, LOG_WINDOW_PROBE_FILE set; P2 patch applied by P2-apply.py at each ref
+## main: main at c38d982bc5ce7b2390be875fd6172254f1b95256
+━ Test run with 1487 tests in 239 suites passed after 21.465 seconds with 1 known issue.
+lines by window:
+13259 stepping[KeeperModel]
+## 0b: at fe2bf920066feed1a29f2c20db53a576869d5ec0
+━ Test run with 1486 tests in 238 suites passed after 16.549 seconds with 1 known issue.
+lines by window:
+13237 stepping[KeeperModel]
+## pr1: at db90c73e1d8410c982b22cee572ebd15d3ac39b0
+━ Test run with 1509 tests in 244 suites passed after 16.012 seconds with 1 known issue.
+lines by window:
+13248 stepping[KeeperModel]
+## pr2: at 4e480cabc050bf27c5512bedc568af1a7e18728e
+━ Test run with 1500 tests in 241 suites passed after 19.525 seconds with 1 known issue.
+lines by window:
+   1 runOwed
+13239 stepping[KeeperModel]
+## pr3: at 5b73631105b0810b391e5c73bb6614033e8721c2
+✘ Test run with 1514 tests in 245 suites failed after 126.030 seconds with 152 issues (including 1 known issue).
+lines by window:
+   1 runOwed
+13268 stepping[KeeperModel]
+## distinct sites at pr3 (window, function, level), with line counts
+8092 stepping[KeeperModel]	sendEventImmediately(_:to:failsEncoding:)	trace
+4568 stepping[KeeperModel]	sendEventImmediately(_:to:failsEncoding:)	info
+ 202 stepping[KeeperModel]	runSyncPhaseInTurnResult(state:events:includeSync:recording:)	error
+ 202 stepping[KeeperModel]	logSyncFailureIfDue(_:)	error
+ 117 stepping[KeeperModel]	endSupersededSession(_:of:newSessionID:)	info
+  31 stepping[KeeperModel]	logFailedJoin(_:reason:)	info
+  20 stepping[KeeperModel]	logJoiningEventDrop(_:total:)	debug
+  15 stepping[KeeperModel]	closeLaggingSession(_:code:at:)	warning
+   8 stepping[KeeperModel]	sendEventImmediately(_:to:failsEncoding:)	error
+   6 stepping[KeeperModel]	enqueueEventSynchronously(_:to:digest:)	error
+   3 stepping[KeeperModel]	runSettlePhase(state:settle:recording:)	error
+   2 stepping[KeeperModel]	init(keeper:transport:transportSendQueue:landID:createGuestSession:onLandDestroyed:enableDirtyTracking:syncStrategy:transportEnvConfig:codec:stateUpdateEncoder:encodingConfig:pathHashes:eventHashes:clientEventHashes:suppressMissingPathHashesWarning:logger:joinsThroughRouter:eventEncodeCountsForTesting:clock:)	error
+   1 stepping[KeeperModel]	writeElement(_:isSyncCycle:)	error
+   1 stepping[KeeperModel]	runSyncCommitPart3Probe()	info
+   1 runOwed	logJoiningEventDrop(_:total:)	debug
+## the one runOwed line (pr2 and pr3), rerun on pr3 with --filter FlipTimeoutCommitTests alone
+runOwed	TransportAdapter.swift:5665	logJoiningEventDrop(_:total:)	debug	Targeted events to a joining session were not delivered
+source: FlipTimeoutCommitTests.swift:193-200, the test's beforeFlipTimeoutDelivery seam calls holdOrDropEvent inside the flipTimedOut arm (a DEBUG test seam, not a production path)
+## failures seen
+main, first run (probe v1, before the machine name was recorded): P6b NestedEntryRetirementTests.swift:408 failed once; the rerun with the final probe passed (1487 tests)
+pr3 (wip tip):
+✘ Test "The adapter reserves queueLimit mail credits, and no more" failed after 2.153 seconds with 5 issues.
+✘ Test "Each mail recovers once before its decision or retirement" with 2 test cases failed after 2.575 seconds with 1 issue.
+✘ Test "A bind refused after the transport mapped the player leaves no mapping of the session" failed after 2.658 seconds with 1 issue.
+✘ Test "r18: a denied join's end undoes the start's hold once" failed after 2.909 seconds with 2 issues.
+✘ Test "admittedNotRegistered and the join commits through a real router attempt: keyed by the router's attempt number" failed after 3.032 seconds with 1 issue.
+✘ Test "On the join's end, a pending mapping isn't routable: a player-targeted send during the hold reaches nothing" failed after 3.188 seconds with 1 issue.
+✘ Test "r2b on the join's end: a join with no accepted generation, mapped and then closed, binds nothing" failed after 3.245 seconds with 2 issues.
+✘ Test "r18: a start its checks refuse after the map undoes its own hold once" failed after 3.351 seconds with 4 issues.
+✘ Test "reconnect with the same SessionID: frames for the old connection do not reach the new one" failed after 3.390 seconds with 2 issues.
+✘ Test "A join end the transport accepted and the ledger then refused leaves no mapping of its own, and the newer one stays" failed after 3.534 seconds with 1 issue.
+✘ Test "A new connection takes the session while the close is held: the close is not sent to it" failed after 3.817 seconds with 1 issue.
+✘ Test "A routed join that flipped, then was superseded before its end ran, gets its JoinResponse and the 4017 close, never JOIN_DENIED" failed after 4.834 seconds with 2 issues.
+✘ Test "A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale" with 2 test cases failed after 5.287 seconds with 4 issues.
+✘ Test "Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once" failed after 0.202 seconds with 2 issues.
+✘ Test "G1 on the session lane: a join start queued behind its session's held item doesn't start after the teardown" failed after 61.222 seconds with 3 issues.
+✘ Test "x1: a start refused before its act makes no owed command: no answer state, every credit free" failed after 61.551 seconds with 1 issue.
+✘ Test "x2: a teardown by the direct API during a keeper join that isn't draining: the join binds and flips (the teardown can't fence an admission; production's paths can't reach this order)" failed after 0.003 seconds with 2 issues.
+✘ Test "x2c: a teardown during the keeper's join, its flip held then released: the join binds, as in x2" failed after 0.002 seconds with 1 issue.
+✘ Test "x3: a transport disconnect before the answer's step: no mapping is left or committed, and the record goes" failed after 0.002 seconds with 1 issue.
+✘ Test "S1: a teardown before the start's act: no keeper join, no join answered, the lanes free" failed after 61.660 seconds with 1 issue.
+✘ Test "A withdrawn start between a held start and a queued disconnect hands the lane to the disconnect once" failed after 61.670 seconds with 1 issue.
+✘ Test "A disconnect keeps its membership place while its session lane is busy" failed after 61.670 seconds with 1 issue.
+✘ Test "A join start whose teardown runs in the hop onto the adapter doesn't start a keeper join" failed after 61.671 seconds with 4 issues.
+✘ Test "R1-b: an expiry after the grant keeps the start past its commit, which isEnded refuses: no keeper join" failed after 61.677 seconds with 6 issues.
+✘ Test "an owed commit held by a hold that doesn't park stays busy for the fixture's settle (#1640 F1)" failed after 61.684 seconds with 1 issue.
+✘ Test "r31b: the first join on a cold adapter settles, and no output is dropped" failed after 0.151 seconds with 1 issue.
+✘ Test "r18: every end settles the start's hold on the mapping" with 3 test cases failed after 61.717 seconds with 3 issues.
+✘ Test "X2: what comes during the start's map settles the map's hold once" with 2 test cases failed after 61.717 seconds with 2 issues.
+✘ Test "r19: a connection removed before the start's map starts no keeper join" failed after 61.717 seconds with 1 issue.
+✘ Test "r19b: a reconnect between the start's map and the admission isn't admitted" failed after 61.717 seconds with 1 issue.
+✘ Test "A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed" with 2 test cases failed after 61.735 seconds with 1 issue.
+✘ Test "r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once" failed after 61.798 seconds with 1 issue.
+✘ Test "R2-d: a joinDeadline already passed, behind a held owner: refused at once, no lane" failed after 62.507 seconds with 4 issues.
+✘ Test "R1-g: an expiry while the admission is before its enqueue: the start is never queued" failed after 62.519 seconds with 4 issues.
+✘ Test "R1-f: two starts of one session ID; the router attempt's expiry ends only its own" failed after 62.519 seconds with 6 issues.
+✘ Test "R1-a: a router join's start queued behind its session's held owner ends at its budget's expiry: it leaves the queue, runs no keeper join" failed after 62.519 seconds with 8 issues.
+✘ Test "A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after" failed after 64.352 seconds with 1 issue.
+✘ Test "A joiner's first action between its answer and its hold's commit is handled as the bound player's" failed after 64.352 seconds with 1 issue.
+✘ Test "Review-2: a disconnect between the answer and the owed commit leaves the keeper's player once" failed after 60.025 seconds with 1 issue.
+✘ Test "Review-2: a joiner disconnected before its owed commit leaves the keeper once" failed after 67.123 seconds with 1 issue.
+✘ Test "R2-e: a far-future joinDeadline doesn't wrap: behind a held owner it waits, and is admitted after the release" failed after 72.525 seconds with 4 issues.
+✘ Test "#1295 R1-d: a queued start ended by the expiry, the expiry's resume first: one JOIN_DENIED" failed after 120.951 seconds with 10 issues.
+✘ Test "#1295 R1-d: a queued start ended by the expiry, the admission's nil first: one JOIN_DENIED" failed after 120.951 seconds with 11 issues.
+✘ Test "R2-b: a direct admitJoin without joinDeadline arms no sleep and is admitted after the owner" failed after 121.151 seconds with 5 issues.
+✘ Test "R2-h: joinDeadline first: the start leaves its session's queue, and the owner's release hands the lane to the next item" failed after 121.153 seconds with 7 issues.
+✘ Test "R2-a: a direct admitJoin behind a held owner is refused at its joinDeadline on the core's clock and leaves no lane" failed after 121.157 seconds with 3 issues.
+✘ Test "R2-f: release first under a due, undelivered joinDeadline: the hand-off wins and the start is admitted" failed after 121.157 seconds with 3 issues.
+✘ Test "R2-c: a router join's start arms no deadline at its park, joinDeadline or not" failed after 121.157 seconds with 5 issues.
+✘ Test "R2-g: grant first, then the joinDeadline passes while the start runs: it is admitted" failed after 121.157 seconds with 4 issues.
+✘ Test "R2-j: two starts behind one owner: after the first's refusal, the second still ends at its own instant" failed after 121.158 seconds with 11 issues.
+✘ Test "Takeover in the window: s1's late owed commit is a no-op, and .player(p1) reaches s1b" failed after 60.006 seconds with 1 issue.
+✘ Test run with 1514 tests in 245 suites failed after 126.030 seconds with 152 issues (including 1 known issue).

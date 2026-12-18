@@ -1,0 +1,89 @@
+# commit 66b52bfec2e80985ff7b3a6ada89f1bb81ce658d · git grep, no build (main; 0b at 129e13ed392615dadef49a217ec4a8b139261bd3)
+## (a) the flow: lane links, run (commit), start (prepare + worker: entry hold, mapSession, act, undo)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:222:            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:285:    static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, Membershi
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:290:            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:293:            .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:294:                await holds.at(.joinStartEntry)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:304:                    await holds.at(.joinMapRequested)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:305:                    if let mapping = await webSocketTransport.mapSession(item.session, for: playerID, connectionGeneration: i
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:310:                    await holds.at(.joinMapAnswered)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:313:                guard let started = await worker.interimAct({ access in access.joinStartAct(item, mapped: act) }), started !=
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:316:                        await webSocketTransport.unregisterSession(item.session, for: playerID, owner: owner)
+## (b) admitJoin: the rendezvous table, the early isEnded refusal, the reads after sendAndWait
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3059:        pendingJoinStarts[key] = PendingJoinStart(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3064:        defer { pendingJoinStarts.removeValue(forKey: key) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3076:            if attemptEnd.isEnded {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3080:            attemptEnd.recordMembershipItemKey(key)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3089:        let started = pendingJoinStarts[key]
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3094:            if let refusal = started?.refusal { throw refusal }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3095:            if started?.refusedByCheck != true { staleJoinAttemptsRefused += 1 }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3101:        return try await completion.value
+## (c) the act's checks in order (makeJoinStart), each with its counter or refusal
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1685:            joinAttempts[sessionID] = record
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2575:        joinAttempts[sessionID] = record
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3166:        if attemptEnd?.isEnded == true {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3173:        let endedDirectStart = joinAttempt == nil && connectionGeneration == nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3176:            joinStartsUnmapped += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3184:        if let connectionGeneration, let known = connectionGenerations[sessionID], known != connectionGeneration,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3189:        if let joinAttempt, staleJoinAttempt(joinAttempt, sessionID: sessionID, playerID: PlayerID(playerSession.playerID)) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3197:        if joinAttempts[sessionID] != nil {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3205:        if let bound = membershipCoordinator.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3211:            pendingJoinStarts[key]?.refusal = JoinError.alreadyJoined
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3218:        guard let credit = reserveMail() else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3219:            pendingJoinStarts[key]?.refusal = TurnError.queueFull
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3226:        if let attemptEnd, !attemptEnd.advance(to: .keeperStarted) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3232:        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3248:        let handle = keeper.makeJoin(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3273:        joinAttempts[sessionID] = record
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3310:        pendingJoinStarts[key]?.completion = completion
+## (d) the answer today: a credited post from the completion task, the decision's flush, the owed calls
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:220:        case joinAnswered(JoinAnswer)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3297:            self.joinAnswerPostOwed += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3324:    private func awaitJoinAnswer(_ answer: JoinAnswer, thrown: (any Error)?, credit: MailCredit<AdapterMachine.Mail>, continuation
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3328:        credit.post(.joinAnswered(answer))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3630:    private func runJoinAnswerOwed(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3635:        joinAnswerOwedInFlight += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3643:                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3646:                        _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3662:                await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
+## (e) the mapping today: two phases (hold, then commit or undo) on WebSocketTransport
+Sources/SwiftStateTreeTransport/Transport.swift:108:    nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool?
+Sources/SwiftStateTreeTransport/Transport.swift:156:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? { nil }
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:704:    package func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:717:    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:730:    package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:749:    package func commitMapping(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) -> Bool {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:774:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? {
+## (f) the keeper's join: nonisolated makeJoin
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1642:    package nonisolated func makeJoin(
+## (g) host work by identity (#1692)
+Sources/SwiftStateTurns/HostWork.swift:6:package final class HostWorkCategory: Sendable {
+Sources/SwiftStateTurns/HostWork.swift:12:package struct HostWork: Sendable {
+Sources/SwiftStateTurns/HostWork.swift:27:package struct HostWorkPark: Sendable {
+Sources/SwiftStateTurns/HostWork.swift:32:package struct HostWorkCounts: Sendable {
+Sources/SwiftStateTurns/HostWork.swift:47:package struct HostWorkSnapshot: Sendable {
+## (h) 0b: the adapter's Owed, runOwed's mapping arm, enqueueMapping's result, the waiter split
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:18:        case registerMapping(SessionID, PlayerID, generation: UInt64?)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:19:        case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:24:        case registerMappingForHarness(SessionID, PlayerID, UInt64?)
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:272:            return .droppedAfterFinish
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:318:    func enqueueMapping(_ session: SessionID, for player: PlayerID, generation: UInt64?) -> OutboundEnqueueResult {
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:335:            return .droppedAfterFinish
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:225:    package func runOwed(_ owed: [AdapterMachine.Owed]) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:229:                outboundWriter.enqueueMapping(session, for: player, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:806:        func prepare(_ outcome: Result<Void, JoinFlipError>) -> (arm: UInt64?, notify: () -> Void)? {
+## (i) pins: interimAct sites, and the start link's LinkWorkerAwaitLint entries
+interimAct sites in Sources/SwiftStateTreeTransport at main: 6
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:223:        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:224:        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:225:        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.mapSession"), issue: "#546", rem
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:226:        Interim(site: Site(path: adapterFlows, link: "start", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 3 (
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:227:        Interim(site: Site(path: adapterFlows, link: "start", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-
+Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:228:        Interim(site: Site(path: adapterFlows, link: "start", callee: "webSocketTransport.unregisterSession"), issue: "#54
+## (j) test users of the seams PR 3 moves
+joinStartEntry: 3 test files, 11 uses
+joinMapRequested: 1 test files, 3 uses
+joinMapAnswered: 1 test files, 3 uses
+pendingChainRendezvousCountForTesting: 3 test files, 4 uses
+joinAnswerOwedInFlight: 0 test files, 0 uses

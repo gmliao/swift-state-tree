@@ -308,8 +308,7 @@ struct SyncStreamProducerTests {
         let f = await SyncStreamFixture<SyncStreamTestState>.make(encoding: .json)
         // The in-turn join, its flip held: admitted and registered, no firstSync yet. A tick turn
         // runs, then the flip sends the firstSync: its state read and its position come from one
-        // keeper job, so the seed names that tick, never -1 (#1333: the builder-less join and
-        // `syncStateForNewPlayer` before).
+        // keeper job, so the seed names that tick, never -1.
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
         await f.adapter.setJoinFlipHeldForTesting(true)
         let registered = TestGate()
@@ -334,8 +333,7 @@ struct SyncStreamProducerTests {
         let ticksAtJoin = await f.keeper.currentState().ticks
         await f.keeper.stepTickOnce()
         await f.adapter.setJoinFlipHeldForTesting(false)
-        let joined = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await join.value })
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
+        _ = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await join.value })
         let seed = try #require(markers(try await f.stream()).first { $0.kind == .seed })
         #expect(seed.observedTickId == Int64(ticksAtJoin))
         #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(ticksAtJoin + 1)))]).hash)

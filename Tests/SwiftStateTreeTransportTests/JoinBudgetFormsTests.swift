@@ -49,7 +49,7 @@ struct JoinBudgetFormsTests {
             #expect(await land.adapter.inTurnJoinFailures[.timeout] == nil, "the held join was timed out: the form's budget isn't off")
             await land.adapter.setJoinFlipHeldForTesting(false)
             let joined = try await land.reply(of: call)
-            #expect(joined?.completedInTurn == true, "the join wasn't admitted after its flip")
+            #expect(joined != nil, "the join wasn't admitted after its flip")
         }
     }
 

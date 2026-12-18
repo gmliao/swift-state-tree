@@ -1198,16 +1198,14 @@ extension TakeoverRetiresOldSessionTests {
         // On the join flow the tick land's join commits at a tick: the stepper's tick stands for
         // the one the drive path steps after the join.
         if keeper.testPort.isTickLand {
-            let joined = try #require(try await joinSteppingTicks(keeper) {
+            _ = try #require(try await joinSteppingTicks(keeper) {
                 try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil,
                 joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
             })
-            #expect(joined.completedInTurn, "the join took the not-in-turn path")
         } else {
-            let joined = try #require(try await adapter.admitJoin(
+            _ = try #require(try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil,
                 joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-            #expect(joined.completedInTurn, "the join took the not-in-turn path")
             if tick { await keeper.stepTickOnce() }
         }
         let generation = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
@@ -1243,20 +1241,18 @@ extension TakeoverRetiresOldSessionTests {
         let id = SessionID("leave-replacement"), client = ClientID("same"), p = PlayerID("p")
         let replacementID = SessionID("leave-replacement-2"), replacementClient = ClientID("other")
         let session = PlayerSession(playerID: "p", isVerified: true)
-        let joined = try #require(try await adapter.admitJoin(
+        _ = try #require(try await adapter.admitJoin(
             playerSession: session, clientID: client, sessionID: id, authInfo: nil,
                 joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         let old = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
         let facade = TestGate()
         defer { facade.open() }
         await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
         let leave = Task { try await keeper.leaveEntry(playerID: p, generation: old) }
         try #require(await facade.waitForArrivals(1))
-        let replacement = try #require(try await adapter.admitJoin(
+        _ = try #require(try await adapter.admitJoin(
             playerSession: session, clientID: replacementClient, sessionID: replacementID, authInfo: nil,
                 joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-        #expect(replacement.completedInTurn, "the replacement took the not-in-turn path")
         let current = try #require(await keeper.entrySession(for: p))
         try #require(current.generation != old)
         let count = await keeper.currentState().count
@@ -1288,13 +1284,12 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let id = SessionID("still-joining"), p = PlayerID("p"), client = ClientID("c")
-        let first = try #require(try await joinSteppingTicksOnTickLand(keeper) {
+        _ = try #require(try await joinSteppingTicksOnTickLand(keeper) {
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: "p", isVerified: false), clientID: client,
                 sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
             )
         })
-        try #require(first.completedInTurn)
         // On the drive path the join returns before the land's next tick, so its session is
         // still joining (unflipped) here. On the join flow it commits at that tick, whose sync
         // phase flips it: the rejoin then fails against a flipped admission, which it must not
@@ -1385,7 +1380,7 @@ extension TakeoverRetiresOldSessionTests {
                                                    authInfo: nil, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
                 joinAttempt: 1)
         #expect(admitted != nil, "an older attempt was refused as stale against an attempt whose session had left")
-        #expect(admitted?.completedInTurn == true, "the older attempt took the not-in-turn path")
+        #expect(admitted != nil, "the older attempt took the not-in-turn path")
         #expect(await adapter.membershipSessionIDs(for: player) == [older])
         outcome.open()
         #expect(try await newerJoin.value == nil)

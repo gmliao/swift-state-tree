@@ -1,0 +1,237 @@
+# commit c38d982bc5ce7b2390be875fd6172254f1b95256 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter.swift
+1586	    /// A disconnect: its leave chain on the adapter's core (B3-1b, `AdapterFlows.disconnect`),
+1587	    /// begun in this segment, so its place on the session's lane and `.membership` is taken
+1588	    /// here. Returns when the chain ended: the keeper's leave returned and the player's state
+1589	    /// was cleared, or the chain ended first (the core's end).
+1590	    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+1591	        // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
+1592	        var item = MembershipItem(session: sessionID, joinStart: false)
+1593	        item.disconnect = true
+1594	        item.clientID = clientID
+1595	        item.generation = generation
+1596	        do {
+1597	            _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
+1598	        } catch {
+1599	            logger.error("❌ The disconnect's leave chain failed", metadata: [
+1600	                "sessionID": .string(sessionID.rawValue),
+1601	                "error": .string(String(describing: error))
+1602	            ])
+1603	        }
+1604	    }
+1752	    func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
+1753	        guard let playerID = plan.playerID else { return }
+1754	        let sessionID = plan.sessionID
+1755	        switch leaveFailure {
+1756	        case nil:
+1757	            if logger.logLevel <= .debug {
+1758	                logger.debug("Successfully called keeper.leave() for player \(playerID.rawValue)")
+1759	            }
+1760	        case LandInputRejection.landClosed?:
+1761	            // The land started closing during the leave's resolvers, and its drain dropped
+1762	            // the OnLeave (#1167): expected during a shutdown, not a handler failure.
+1763	            logger.info("OnLeave dropped: the land closed during the leave", metadata: [
+1764	                "sessionID": .string(sessionID.rawValue),
+1765	                "playerID": .string(playerID.rawValue),
+1766	            ])
+1767	        case let error?:
+1768	            // Log error but don't block disconnection flow
+1779	        // player's last session clears it.
+1780	        if clearPlayerStateIfLastSession(playerID) {
+1781	            logger.info("Client disconnected: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
+1782	        } else {
+1783	            let otherSessions = membershipCoordinator.sessionIDs(for: playerID)
+1784	            // Not reached since #531: a newer session of the player supersedes the older one
+1954	    package func endSessionTicketsForTeardown() {
+1955	        teardownTicketEnds += 1
+1956	        // Z (§R6.3): latched before the core send, which steps pending mail first, so a join
+1957	        // answer decided in that step reads the land as closing (C-M4).
+1958	        landClosingLatch = true
+1959	        sessionTickets.endAll()
+1960	        // The membership epoch ends (G1): a join start that hasn't run never runs.
+1961	        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+1962	        _ = lagQuery("endSyncLag", .lagEndAll)
+1963	        // Every drain stops: what they still hold is dropped now, and a frame one of them has
+1964	        // popped is dropped when its dispatch's entry check finds its queue gone.
+1965	        if case .count(let dropped)? = lagQuery("endInboundQueues", .inboundQueueEndAll) {
+1966	            inboundDroppedForJoiningSessions += dropped
+1967	        }
+1968	        // By session ID (#1580): the failures resolve and log in this order.
+1969	        for sessionID in joinWaiters.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+1970	            failInTurnJoin(sessionID: sessionID, reason: .landClosed)
+1971	        }
+# c38d982bc:Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift
+119	    /// With a host (`landFailureHook`), the host stops the instance: it detaches it, its router
+120	    /// runs each session's leave (no OnLeave, the land has failed) and closes it with 4016, and
+121	    /// the hook returns once that is done. The stop's destroy joins this land's teardown. Built
+122	    /// directly, without a hook, the adapter closes every session it holds.
+123	    public func landDidFail(_ failure: LandFailure) async {
+124	        if let landFailureHook, await landFailureHook() { return }
+125	        await closeSessionsForLandFailure(failure)
+126	    }
+128	    /// Called by the keeper after its destroy handlers ran (no more sync cycles). Stops the
+129	    /// outbound writer, waits (bounded) for queued frames to reach the transport, then runs the
+130	    /// land-destroyed callback. Frames issued after this are dropped and counted.
+131	    public func onLandDestroyed() async {
+132	        endSessionTicketsForTeardown()
+133	        stopSyncLagTimer()
+134	        await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
+135	        await onLandDestroyedCallback?()
+136	        // A transport of this land only (not a shared one, whose delegate is the router) holds
+137	        // this adapter as its delegate while the adapter holds it: a reference cycle. This
+138	        // instance releases it, only if it is still the delegate (#346). Any `Transport`.
+139	        await transport.releaseDelegate(ifIdenticalTo: self)
+140	    }
+# c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine.swift
+445	            flowRoute(input, &turn)
+446	        case .membership(let item), .disconnect(let item):
+447	            beginMembership(item, &turn)
+448	        case .membershipTeardown:
+449	            endMembershipEpoch(&turn)
+450	        case let .joinAnswerLeaveCompleted(session, player):
+451	            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+452	            turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
+# c38d982bc:Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift
+176	    /// The teardown (G1): the epoch moves, so a join start admitted under the old one ends at
+177	    /// its begin (the admission's stamp, #1266), and the sweep ends every join start before its
+178	    /// commit (`run`): it releases its session's lane or leaves that lane's queue (a start has
+179	    /// no `.membership` place since #546 B3-3d D1), and its caller is refused. Only join starts
+180	    /// are fenced (the flow's `.generation` reads nil for every other kind: the cleanup a
+181	    /// teardown still needs, disconnects, goes on), and a start past its commit is its body's
+197	    mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
+198	        membershipEpoch += 1
+199	        flowEndStale(&turn)
+200	    }
+# c38d982bc:Sources/SwiftStateTree/Runtime/KeeperOwner.swift
+276	    private func leave(_ who: KeeperCaller) async throws {
+277	        try await ensureInitialized()
+278	        // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
+279	        // wait, before any check (Review r1 on #1074).
+280	        await keeperHolds.holds.at(.leave)
+281	        let reply: KeeperReply
+282	        do {
+283	            reply = try await callNoted(.leave(who), cancellation: .ignoresCancel)
+284	        } catch let error as TurnError where error == .closed {
+285	            // A closed intake: the land is draining, and its drain has the departures; the
+286	            // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
+287	            // row).
+288	            return
+289	        } catch let error as FlowError {
+290	            // A `leave` flow's framework answer at the land's end (F4a): wherever the instance
+291	            // was, the drive's leave ends `landClosed` there (its append's drain check, or the
+292	            // pending inputs' drop).
+293	            switch error {
+294	            case .landFailed, .landClosed: throw LandInputRejection.landClosed
+295	            default: throw error
+296	            }
+297	        }
+298	        guard case .done = reply else {
+299	            preconditionFailure("LiveLandTurns: .leave answers .done")
+300	        }
+301	    }
+# c38d982bc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift
+484	    /// Review's case for the interim exception: the teardown doesn't end a disconnect's chain,
+485	    /// so `keeperLeave`'s worker isn't retired by it. Its clear runs after the keeper's leave and
+486	    /// clears the player's state, as the queue's item did on main.
+487	    @Test("A teardown during the keeper's leave doesn't retire the leave chain: its clear still clears the player")
+488	    func teardownDuringKeeperLeaveStillClears() async throws {
+489	        let f = await RegisterSessionFixture()
+490	        try await f.libraryJoin(s1, c1, as: player)
+491	        #expect(await f.adapter.getPlayerSlot(for: player) != nil)
+492	        let leaveGate = TestGate()
+493	        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+494	        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+495	        #expect(await leaveGate.waitForArrivals(1))
+496	        await f.adapter.endSessionTicketsForTeardown()
+497	        leaveGate.open()
+498	        await disconnect.value
+499	        #expect(await f.keeper.currentState().leaves == 1, "OnLeave ran once")
+500	        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+501	        #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear released the player's slot")
+502	    }
+557	    /// Review's S2 on #1267 (plan §3.3): a teardown withdraws queued join starts only. A
+558	    /// disconnect queued under the old epoch still runs after it: it is the cleanup the teardown
+559	    /// needs. What keeps it off a replacement is `disconnectDetach`'s connection-generation
+560	    /// check, in the act's own segment: s1's late disconnect of connection 1 finds connection 2
+561	    /// registered and changes nothing.
+562	    @Test("Disconnects queued before a teardown run after it: a current one leaves once, an older connection's leaves the replacement alone")
+563	    func queuedDisconnectsRunAcrossTeardown() async throws {
+564	        let f = await RegisterSessionFixture()
+565	        let s3 = SessionID("s3"), c3 = ClientID("c3"), p2 = PlayerID("p2"), p3 = PlayerID("p3")
+566	        try await f.libraryJoin(s2, c2, as: p2)
+567	        // s1's replacement: connection 2 under the ID, joined in turn as the player (#1333: this
+568	        // was the keeper's join and the registration).
+569	        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+570	        _ = try #require(try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+571	            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+572	            clientID: c1, sessionID: s1, authInfo: nil, connectionGeneration: 2,
+573	            joinResponse: RegisterSessionFixture.joinResponse
+574	        ))
+575	        try await f.libraryJoin(s3, c3, as: p3)
+576	        let leaveGate = TestGate()
+577	        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leaveGate.arrive() }.hook)
+578	        let held = Task { await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+579	        #expect(await leaveGate.waitForArrivals(1))
+580	        let queued = await f.queuedSignal()
+581	        let late = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1) }
+582	        let current = Task { await f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
+583	        #expect(await queued.waitForArrivals(2))
+584	        await f.adapter.endSessionTicketsForTeardown()
+585	        leaveGate.open()
+586	        await held.value
+587	        await late.value
+588	        await current.value
+589	        #expect(await f.keeper.currentState().leaves == 2, "s2 and s3 left once each; s1's replacement didn't leave")
+590	        #expect(await f.adapter.membershipSessionIDs(for: p3).isEmpty, "the queued disconnect ran after the teardown")
+591	        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1], "the older connection's disconnect touched the replacement")
+592	        #expect(await f.entrySessionID(of: player) == s1)
+593	    }
+# c38d982bc:Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift
+600	    @Test("f4b: behind a router the close doesn't wait for the disconnect: the destroy runs while the forward is held, and the forward leaves nothing behind")
+601	    func destroyBeforeTheForward() async throws {
+602	        let land = try await RoutedFailingLand.make()
+603	        let forwarding = await land.holdDisconnectForward()
+604	        defer { forwarding.open() }
+605	        try await land.join(flipped: true)
+606	        #expect(await land.adapter.isJoined(sessionID: land.session))
+607	        await land.keeper.failLandForTesting(testFailure)
+608	        try #require(await forwarding.waitForArrivals(1), "the router's forward started and is held")
+609	        try await awaitDestroy(land.keeper, land.log)
+610	        #expect(land.log.entries == ["finalize"], "the destroy handler didn't run, or ran user code after it: \(land.log.entries)")
+611	        #expect(await land.adapter.isJoined(sessionID: land.session), "the forward had already cleared the session")
+612	        #expect(land.connection.closes == ["close:\(SessionClose.Code.landFailed)"])
+613	        forwarding.open()
+614	        await land.router.waitForDisconnectForwardsForTesting()
+615	        // After the forward: still one close, the land's user code never ran, nothing is left.
+616	        #expect(land.connection.closes == ["close:\(SessionClose.Code.landFailed)"])
+617	        #expect(land.log.entries == ["finalize"], "the forwarded leave ran the land's OnLeave: \(land.log.entries)")
+618	        #expect(await !land.adapter.isJoined(sessionID: land.session))
+619	        #expect(await !land.adapter.hasSessionTicketForTesting(land.session))
+620	        #expect(await !land.adapter.joinEndStateForTesting(land.session).waiter)
+621	        let bookkeeping = await land.adapter.joinBookkeepingForTesting(land.session)
+622	        #expect(!bookkeeping.expectedAdmission && !bookkeeping.memberJoinAttempt)
+623	    }
+# c38d982bc:Tests/SwiftStateTurnsTests/MembershipModelTests.swift
+504	        // (e) The end. A leave is still queued behind a worker that keeps its hold, with its
+505	        //     disconnect's caller waiting; the keeper is destroyed (its players cleared); then
+506	        //     the adapter ends. The caller is answered by the ending step. The worker returns
+507	        //     afterwards and reports that it joined, so its stale completion asks for a
+508	        //     compensating leave, which the ended core can't make.
+509	        let secondResult = outcome(await boundedResult(join(2, 20, "", .insertThenAdmit)))
+510	        let fourthResult = outcome(await boundedResult(join(4, 40, "", .callerAdmits)))
+511	        let third = join(3, 30, "j3", .callerAdmits)
+512	        await f.reach("at j3")
+513	        let left2 = disconnect(2)
+514	        await a.waitForLog(43)
+515	        let beforeEnd = await a.snapshot()
+516	        keeper.stop()
+517	        await a.send(.teardown)
+518	        let left2Result = outcome(await boundedResult(left2))
+519	        let thirdResult = outcome(await boundedResult(third))
+520	        let afterEnd = await a.snapshot()
+521	        f.open("j3")
+522	        await a.waitForLog(46)
+523	        let afterWorker = await a.snapshot()
+525	        // (f) A member's disconnect that arrives after the end queues nothing and is answered
+526	        //     at once.
+527	        let lateResult = outcome(await boundedResult(disconnect(4)))

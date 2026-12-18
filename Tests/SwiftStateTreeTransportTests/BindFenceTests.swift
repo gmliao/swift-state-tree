@@ -251,8 +251,7 @@ struct BindFenceJoinEndTests {
     func joinBeforeStopControl() async throws {
         let f = await BindFenceFixture()
         await f.connect()
-        let joined = try #require(try await f.join(generation: 1).value)
-        #expect(joined.completedInTurn)
+        _ = try #require(try await f.join(generation: 1).value)
         await f.transport.stop(closingWith: nil)
         #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the player")
         await f.transport.handleDisconnection(sessionID: f.session)
@@ -279,7 +278,7 @@ struct BindFenceJoinEndTests {
         #expect(!frames.contains(Data("to-player".utf8)), "a pending mapping took a player send: \(frames.count) frames")
         #expect(frames.last == Data("marker".utf8))
         gate.open()
-        #expect(try await join.value?.completedInTurn == true)
+        #expect(try await join.value != nil)
         // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
@@ -372,8 +371,7 @@ struct BindFenceJoinEndTests {
     func joinEndBothGenerationsUnknownBinds() async throws {
         let f = await BindFenceFixture()
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
-        let joined = try #require(try await f.join(generation: nil).value)
-        #expect(joined.completedInTurn)
+        _ = try #require(try await f.join(generation: nil).value)
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
@@ -530,15 +528,15 @@ struct MappingRecordTests {
 }
 
 /// The answer of a join that flipped before its end (#546 B3-3d 1c-2b, rounds 1 and 2 on
-/// #1564): the flip's own success, completed in turn. Neither nil (the router reads it as a
-/// denial) nor a thrown error passes.
+/// #1564): the flip's own success. Neither nil (the router reads it as a denial) nor a thrown
+/// error passes.
 func expectFlippedJoinAnswer(
     _ answer: Result<TransportAdapter.JoinResult?, any Error>, _ message: @autoclosure () -> String,
     sourceLocation: SourceLocation = #_sourceLocation
 ) {
     switch answer {
-    case .success(let result?):
-        #expect(result.completedInTurn, "\(message()): \(result)", sourceLocation: sourceLocation)
+    case .success(.some):
+        break
     case .success(nil):
         Issue.record("\(message()): the end answered nil after the flip", sourceLocation: sourceLocation)
     case .failure(let error):

@@ -179,8 +179,7 @@ private struct DirtyWindowFixture {
             makeDirtyWindowLand(), initialState: DirtyWindowTestState(), transport: transport,
             landID: "dirty-window-test", transportEnvConfig: envConfig)
         let fixture = DirtyWindowFixture(harness: harness, keeper: harness.keeper, adapter: harness.adapter, transport: transport)
-        let joined = try #require(try await harness.join(fixture.player.rawValue, session: fixture.session.rawValue, client: fixture.client.rawValue))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        _ = try #require(try await harness.join(fixture.player.rawValue, session: fixture.session.rawValue, client: fixture.client.rawValue))
         // The in-turn join sent its firstSync at the flip, so the player is already syncable here.
         return fixture
     }

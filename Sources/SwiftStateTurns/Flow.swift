@@ -137,6 +137,11 @@ package enum FlowError: Error, Equatable, Sendable {
     /// answer, the owed effects and `then` are dropped, the model writes stay, and the caller
     /// gets this failure. The framework's answer.
     case waitInSignalFlow(link: Int)
+    /// #546 B3-1c: a link that isn't its definition's commit link returned owed commands (only a
+    /// hand-built definition can: the typed builder offers the owing overloads on the commit link
+    /// alone). The owes are dropped, the link's model writes stay, and the instance ends with this
+    /// failure. The framework's answer.
+    case owesOutsideCommit(link: Int)
 }
 
 /// What a value the host fills must be at its seam (the value a flow begins with, a request's
@@ -1081,6 +1086,8 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// #1637 0c K4: a step after a `.cancelContract` commit link is refused only for a flow that
     /// replies through its host (the begin's check).
     package static let stepAfterCommitHostOnly = FlowMutations(rawValue: 1 << 58)
+    /// #546 B3-1c (Review E3): a non-commit link's owes pass the engine's check and are staged.
+    package static let owesOutsideCommitStaged = FlowMutations(rawValue: 1 << 59)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -2632,6 +2639,16 @@ extension FlowHost {
         }
     }
 
+    /// #546 B3-1c: why `applied`'s owes can't be staged, or nil. Only the commit link owes: the
+    /// typed builder enforces it, and this check holds it for a hand-built definition
+    /// (`FlowDefinition(…)`, `FlowApplied(_:owes:)`), which bypasses the builder. A link that owes
+    /// nothing pays only the emptiness test.
+    func owesOutsideCommit(_ applied: FlowApplied<Self>, _ record: FlowRecord<Self>, _ behavior: Behavior) -> FlowError? {
+        guard !applied.owes.isEmpty, !mutant(.owesOutsideCommitStaged) else { return nil }
+        guard Self.flowDefinitions(behavior)[record.definition].commitLink != record.link else { return nil }
+        return .owesOutsideCommit(link: record.link)
+    }
+
     /// The one dispatcher for both validated link forms (should 1): the link's `FlowDecision`,
     /// whose `validate` and `apply` run back to back (D32). The closures get no `Turn`, so they
     /// can't file, arm, queue or answer; the engine's own code around them is held by the
@@ -2668,6 +2685,9 @@ extension FlowHost {
         #endif
         switch decided {
         case .success(let applied):
+            // Nothing is staged for a non-commit link that owes: `refuse` ends it with the
+            // framework's answer.
+            if let misplaced = owesOutsideCommit(applied, record, turn.behavior) { return misplaced }
             record.value = applied.value
             // An owing commit's commands (#546 B3-1c), staged as the `.apply` case stages them.
             staging.owes.append(contentsOf: applied.owes)
@@ -2707,6 +2727,10 @@ extension FlowHost {
             case .apply(_, let apply):
                 FlowTripwire.userCode("an apply link's body")
                 let applied = apply(&self, &frame, record.value)
+                if let misplaced = owesOutsideCommit(applied, record, turn.behavior) {
+                    exit(record, id, .framework(misplaced), &staging, &turn)
+                    return
+                }
                 record.value = applied.value
                 // An owing commit's commands (#546 B3-1c) are staged with the step, and committed
                 // through `turn.owe` only after the step's final check: a settled step drops them.
@@ -3138,6 +3162,11 @@ extension FlowHost {
     /// step (at `commitStepStart` or later) is one a `repliesThroughHost` flow hands to its host.
     mutating func refuse(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ refusal: any Error,
                          _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        // `decide`'s check on a non-commit link's owes: the framework's answer, not a refusal.
+        if let framework = refusal as? FlowError, case .owesOutsideCommit = framework {
+            exit(record, id, .framework(framework), &staging, &turn)
+            return
+        }
         if let start = Self.flowDefinitions(turn.behavior)[record.definition].commitStepStart, record.link >= start {
             staging.commitStepRefusals.insert(id)
         }

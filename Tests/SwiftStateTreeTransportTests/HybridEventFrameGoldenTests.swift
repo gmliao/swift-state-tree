@@ -131,9 +131,8 @@ struct HybridEventFrameGoldenTests {
         await transport.setDelegate(adapter)
         await keeper.awaitInitialization()
         await keeper.setTransport(adapter)
-        // The in-turn join (#1333: this was the keeper's join, `registerSession` and the
-        // not-in-turn `syncStateForNewPlayer`): each completes at a join tick of its own, whose
-        // body returns at once, with its JoinResponse and firstSync in the flip.
+        // The in-turn join: each completes at a join tick of its own, whose body returns at
+        // once, with its JoinResponse and firstSync in the flip.
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             await adapter.onConnect(sessionID: session, clientID: client)

@@ -188,6 +188,16 @@ private func commitFlow(_ spelling: CommitSpelling, _ body: CommitBody) -> FlowD
     commit(FlowProbeMachine.flow("CommitOwes", call: Int.self), spelling, body)
 }
 
+/// `definition` hand-built again (`FlowDefinition(…)`, which bypasses the typed builder) with no
+/// commit link, so its owing link is an ordinary one.
+private func withoutCommitLink(_ definition: FlowDefinition<FlowProbeMachine>) -> FlowDefinition<FlowProbeMachine> {
+    FlowDefinition(
+        name: definition.name, links: definition.links, call: definition.call, hasCaller: definition.hasCaller,
+        refusesDuringDrain: definition.refusesDuringDrain, commitLink: nil, kind: definition.kind,
+        onDrain: definition.onDrain, onSuperseded: definition.onSuperseded,
+        onCancelled: definition.onCancelled, onFailure: definition.onFailure)
+}
+
 /// A flow that parks at a gate on "k" and then commits with an `.apply` that owes "owe <value>".
 private func parkedCommitFlow() -> FlowDefinition<FlowProbeMachine> {
     let parked = FlowProbeMachine.flow("ParkedCommit", call: Int.self)
@@ -319,6 +329,22 @@ struct FlowCommitOwesTests {
         #expect(await answer(second) == "success 2")
         let handOffs = Array(await actor.owedHandOffs.dropFirst(before)).filter { !$0.isEmpty }
         #expect(handOffs == [["s", "owe 2"]], "\(handOffs)")
+    }
+
+    /// A9 (#546 B3-1c, Review E1/E2; mutant `owesOutsideCommitStaged`): a hand-built definition
+    /// whose owing link isn't its commit link. The `.apply` form fails in `advance`; the
+    /// `.validate` and both `.prepare` forms in `decide`, which the begin's and the result's
+    /// entries share. The link's apply ran (its model writes stay, as for any framework end),
+    /// the caller gets the framework's answer, and its owes never reach `turn.owe`.
+    @Test("A9: an owing link that isn't the commit link fails, and its owes are dropped", arguments: CommitSpelling.all)
+    func owesOutsideCommitFail(_ spelling: CommitSpelling) async {
+        let actor = FlowProbeActor([withoutCommitLink(commitFlow(spelling, CommitBody(owes: ["stray"])))], fixture: Fixture())
+        let result = await answer(call(actor, 5))
+        #expect(result.contains("owesOutsideCommit"), "\(result)")
+        #expect(await actor.read { $0.log } == ["apply 5"])
+        let handOffs = await actor.owedHandOffs
+        #expect(!handOffs.isEmpty && handOffs.allSatisfy(\.isEmpty), "a non-commit link's owes reached runOwed: \(handOffs)")
+        #expect(await actor.owedRun == [], "a non-commit link's owes reached runOwed")
     }
 
     /// A7: on `FlowProbeMachine` (`Owed = String`, not `Never`), a commit written with the plain

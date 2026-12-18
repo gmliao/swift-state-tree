@@ -61,7 +61,12 @@ self_test() {
   check "grep_ok stops on a bad pattern" fail grep_ok -E '(' "$dir/f"
   out=$(grep_ok -E alpha "$dir/missing" 2>&1) || true
   case $out in *"grep failed (status 2)"*) echo "ok   self-test: grep_ok says what failed";; *) echo "FAIL self-test: grep_ok says what failed: '$out'"; failed=1;; esac
-  out=$( ( set -euo pipefail; n=$({ grep_ok -E alpha "$dir/missing"; } | wc -l); echo "reached $n" ) 2>&1 ) || true
+  # The outer || can suppress errexit in the subshell. Check the pipeline status explicitly.
+  out=$( (
+    set -euo pipefail
+    n=$({ grep_ok -E alpha "$dir/missing"; } | wc -l) || exit 1
+    echo "reached $n"
+  ) 2>&1 ) || true
   case $out in *reached*) echo "FAIL self-test: a failed grep inside \$(...) didn't stop the script: '$out'"; failed=1;; *) echo "ok   self-test: a failed grep inside \$(...) stops the script";; esac
   printf '#!/bin/sh\nexit 3\n' > "$dir/grep"
   chmod +x "$dir/grep"
@@ -142,7 +147,8 @@ for kind in plain resolved; do
     values+=("$per")
     echo "$kind run=$r instr_per_action=$per full=$full empty=$empty $full_app" | tee -a "$OUT/stat.txt"
   done
-  median=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
+  median=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p) \
+    || die "$kind: failed while computing the median"
   echo "$kind median_instr_per_action=$median" | tee -a "$OUT/medians.txt"
   logged "record-$kind" perf record -e instructions:u -c 200003 -o "$PERFDIR/perf-$kind.data" -- taskset -c "$CPUS" "$bin" "$kind" "$N" \
     || die "perf record: $kind (see record-$kind.err, record-$kind.status)"
@@ -152,11 +158,13 @@ for kind in plain resolved; do
   cp "$PERFDIR/perf-$kind.data" "$OUT/" || die "copying perf-$kind.data into $OUT"
   { grep_ok -E '^ +[0-9]' "$OUT/report-$kind.raw"; } | sed -E 's/ {2,}/  /g' | swift demangle > "$OUT/report-$kind.txt"
   [ -s "$OUT/report-$kind.txt" ] || die "the $kind report has no sample lines (see report-$kind.raw)"
-  meta=$({ grep_ok -E "$META" "$OUT/report-$kind.txt"; } | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
+  meta=$({ grep_ok -E "$META" "$OUT/report-$kind.txt"; } | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}') \
+    || die "$kind: failed while summing metadata samples"
   # A generic keeper's samples split between its specialization on BenchState and its generic copy;
   # from #1097 PR C, `handle` is non-generic and all its samples count as "other".
   handle=$({ grep_ok -E "KeeperModel.*\.handle\(" "$OUT/report-$kind.txt"; } \
-    | awk '{gsub("%", "", $1); if ($0 ~ /specialization/) s += $1; else g += $1} END {printf "in specializations %.2f%% other %.2f%%", s, g}')
+    | awk '{gsub("%", "", $1); if ($0 ~ /specialization/) s += $1; else g += $1} END {printf "in specializations %.2f%% other %.2f%%", s, g}') \
+    || die "$kind: failed while summing KeeperModel.handle samples"
   echo "$kind metadata_pct=$meta KeeperModel.handle: $handle" | tee -a "$OUT/bucket.txt"
 done
 rm -f "$OUT/measure.out" "$OUT/measure.err" "$OUT/measure.status"
