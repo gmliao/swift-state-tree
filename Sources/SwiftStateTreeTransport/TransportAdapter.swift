@@ -2406,11 +2406,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     private(set) var supersedeEntryRefusedAfterTake = 0
-    #if DEBUG
+    /// Test hooks (rows #1705, item 3): nil unless a test sets them, in both configurations, so
+    /// their rows also run in release (#1711).
     enum SupersedeRefusal { case preflight, afterTake }
     var supersedeRefusalForHarness: SupersedeRefusal?
     var afterSupersedePreflightForHarness: (@Sendable () -> Void)?
-    #endif
 
     private func refuseSupersede(afterTake: Bool) -> Bool {
         if afterTake { supersedeEntryRefusedAfterTake += 1 }
@@ -2425,10 +2425,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) -> Bool {
         guard !refusesNestedCoreEntry("endSupersededSession", .query) else { return false }
         guard !core.isInSegment, acceptsEntry(in: domain) else { return refuseSupersede(afterTake: false) }
-        #if DEBUG
         if supersedeRefusalForHarness == .preflight { return refuseSupersede(afterTake: false) }
         afterSupersedePreflightForHarness?()
-        #endif
         #if DEBUG
         noteTakeProbeForTesting("supersede", "start")
         #endif
@@ -2444,11 +2442,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         noteTakeProbeForTesting("supersede", "step")
         #endif
         let request = AdapterMachine.Query.endSuperseded(old, denial: denial, owedKey: owedKey, arm: arm)
-        #if DEBUG
         let result = supersedeRefusalForHarness == .afterTake ? nil : checkedQuery(request, in: domain)
-        #else
-        let result = checkedQuery(request, in: domain)
-        #endif
         // Refused after its take, its model records stay (Review N5): the land closes here. The
         // join waiter's arm, read above, fires into a failed land; its round finds no record.
         guard case .sessionEnded(let ended)? = result else { return refuseSupersede(afterTake: true) }
