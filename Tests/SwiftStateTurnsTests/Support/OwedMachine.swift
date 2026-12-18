@@ -56,8 +56,13 @@ struct OwedMachine {
         _ = turn.isLive(Self.outKey) ? false : turn.start(Self.outKey)
         switch input {
         case .script(let ops): run(ops, &turn)
-        case .done(let label): turn.owe("done \(label)")
-        case .timerFired(let label): turn.owe("timer \(label)")
+        case .done(let label):
+            // A clean completion step that calls the step hook (#1694 round 2): it owes nothing.
+            if label == "clean" { StepHooks.duringStep?() } else { turn.owe("done \(label)") }
+        case .timerFired(let label):
+            // A clean taken deadline that calls `OwedTimerHook.hook` (#1694 H-A): it owes nothing.
+            // The timer's sleeper is a detached task, so a task-local hook doesn't reach it.
+            if label == "clean" { OwedTimerHook.hook?() } else { turn.owe("timer \(label)") }
         }
     }
 
@@ -71,6 +76,9 @@ struct OwedMachine {
     mutating func handleMail(_ mail: String, _ turn: inout MailTurn<OwedMachine>) {
         steps += 1
         turn.owe("mail \(mail)")
+        // #1694 H5: a mail step whose hook queues a send to this core, which steps in the take's
+        // segment and emits (a mail step can't emit itself).
+        if mail == "earlyNote" { OwedTimerHook.mailHook?() }
         // R16: mail that closes the timer's key, which invalidates a head taken for it.
         if mail == "endTimer" { turn.end("t") }
     }
