@@ -57,6 +57,11 @@ package struct AdapterSessions: Sendable {
     /// Each session's join attempt in flight, its plain part (plan §1.2); the rest is the
     /// adapter's `joinAttemptHosts` under the attempt's start key. Iterated only by `contains`.
     var joinAttempts: [SessionID: JoinAttemptProjection] = [:]
+    /// The in-turn joins between their admission and their flip, their plain part; the held
+    /// frames and the attempt end are the adapter's `joiningHosts`, checked against the ticket.
+    /// Iterated with order-sensitive results (a sync plan's held frames can throw, the consume's
+    /// `first(where:)`), so sorted.
+    var joining: SortedMap<SessionID, JoiningDecision> = SortedMap()
 
     package init() {}
 }
@@ -110,6 +115,29 @@ package struct JoinAttemptProjection: Sendable {
     }
 }
 
+/// An in-turn join's plain part between its admission and its flip.
+@PlainData
+package struct InTurnJoinDecision: Sendable {
+    let joinSequence: Int64?
+    let order: UInt64
+    let joinResponse: Data
+    var consumed: Bool
+    var transportRegistered: Bool = false
+    var failed: Bool = false
+    var ownLeaveReturned: Bool = false
+
+    var isReadyToFlip: Bool { consumed && transportRegistered && !failed }
+    var isAwaitingJoinSync: Bool { isReadyToFlip }
+}
+
+@PlainData
+package struct JoiningDecision: Sendable {
+    let playerID: PlayerID
+    let playerSlot: Int32
+    let ticket: SessionTicket
+    var inTurn: InTurnJoinDecision
+}
+
 /// Which connection a disconnect or a close names, for the join attempt it ends (nil: by ID).
 @PlainData
 package struct AttemptMark: Sendable {
@@ -140,6 +168,20 @@ package enum SessionsWrite: Sendable {
     case dropJoinAttempt(SessionID)
     case admitJoinAttempt(SessionID, Epoch)
     case noteFlippedSlot(SessionID, Int32)
+    case recordJoining(SessionID, JoiningDecision)
+    case dropJoining(SessionID)
+    case markJoinFailed(SessionID)
+    case markJoinsFailed([SessionID])
+    /// The join whose input `sequence` the keeper consumed.
+    case markJoinConsumed(sequence: Int64)
+    /// The join end registered the session: only while `ticket`'s join is still joining (`.took`).
+    case markJoinRegistered(SessionID, ticket: SessionTicket)
+    /// The keeper's leave of a failed join's own entry returned.
+    case markOwnLeaveReturned(SessionID)
+    /// The flip commit found the owed answer taken by another owner: the join fails.
+    case failFlip(SessionID)
+    /// The flip commit's flip: the join leaves `joining` (`.joining` with what it held).
+    case flip(SessionID)
     /// A host removal's end (after the unbind): ticket and generation go, and the owed answer
     /// is taken when the attempt `owedKey` still owes it (`.took`).
     case endServerClosed(SessionID, owedKey: UInt64?)
@@ -167,6 +209,7 @@ package enum SessionsAnswer: Sendable {
     /// The start key of the owed answer a write removed, nil when none was owed.
     case owedKey(UInt64?)
     case attempt(JoinAttemptProjection?)
+    case joining(JoiningDecision?)
 }
 
 extension AdapterSessions {
@@ -210,6 +253,26 @@ extension AdapterSessions {
             return .attempt(joinAttempts.removeValue(forKey: s))
         case let .admitJoinAttempt(s, generation):
             joinAttempts[s]?.state = .admitted(generation)
+        case let .recordJoining(s, decision):
+            joining[s] = decision
+        case .dropJoining(let s):
+            joining.removeValue(forKey: s)
+        case .markJoinFailed(let s), .failFlip(let s):
+            joining[s]?.inTurn.failed = true
+        case .markJoinsFailed(let ids):
+            for s in ids { joining[s]?.inTurn.failed = true }
+        case .markJoinConsumed(let sequence):
+            if let s = joining.first(where: { $0.value.inTurn.joinSequence == sequence })?.key {
+                joining[s]?.inTurn.consumed = true
+            }
+        case let .markJoinRegistered(s, ticket):
+            guard joining[s]?.ticket == ticket else { return .took(false) }
+            joining[s]?.inTurn.transportRegistered = true
+            return .took(true)
+        case .markOwnLeaveReturned(let s):
+            if joining[s]?.inTurn.failed == true { joining[s]?.inTurn.ownLeaveReturned = true }
+        case .flip(let s):
+            return .joining(joining.removeValue(forKey: s))
         case let .noteFlippedSlot(s, slot):
             if case .admitted? = joinAttempts[s]?.state { joinAttempts[s]?.flippedSlot = slot }
         case let .oweRouterAnswer(s, key):
@@ -223,6 +286,7 @@ extension AdapterSessions {
             if closesInbound { inboundClosed.insert(s) }
             return .owedKey(owed)
         case let .endServerClosed(s, owedKey):
+            joining.removeValue(forKey: s)
             tickets.end(SessionLifeKey(s))
             connectionGenerations.removeValue(forKey: s)
             return .took(owedKey.map { takeOwed(s, $0) } ?? false)
@@ -241,6 +305,7 @@ extension AdapterSessions {
             memberJoinAttempts.removeValue(forKey: s)
             inboundClosed.remove(s)
             tickets.end(SessionLifeKey(s))
+            joining.removeValue(forKey: s)
             // The disconnect owns the router's answer it ends, with no frame (§R6.2).
             return .owedKey(routerAnswerOwed.removeValue(forKey: s))
         case .endTicketAndGeneration(let s):
@@ -260,6 +325,7 @@ extension AdapterSessions {
             joinAttempts[s]?.replacedConnectionGeneration = replaced
             joinAttempts[s]?.boundInStep = true
             joinAttempts[s]?.clearedEndedMark = cleared
+            joining[s]?.inTurn.transportRegistered = true
             return .bound(replaced: replaced, clearedEndedMark: cleared)
         case let .undoBind(s, written, replaced, cleared):
             if let written, connectionGenerations[s] == written { connectionGenerations[s] = replaced }

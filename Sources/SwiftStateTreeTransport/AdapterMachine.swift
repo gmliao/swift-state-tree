@@ -588,6 +588,7 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case let .endSuperseded(session, generation, prebuiltDenial, owedKey, arm):
             let denial = owedKey.map { sessions.takeOwed(session, $0) } == true ? prebuiltDenial : nil
+            _ = sessions.apply(.dropJoining(session))
             _ = sessions.apply(.endTicketAndGeneration(session))
             _ = sessions.apply(.endTakenOver(session))
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
