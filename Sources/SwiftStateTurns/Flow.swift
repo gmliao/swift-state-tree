@@ -769,8 +769,14 @@ extension FlowDefinition {
         return start
     }
 
-    package var buildRefusal: String? {
+    package var buildRefusal: String? { buildRefusal(stepAfterCommit: true) }
+
+    /// `stepAfterCommit`: whether a step after a `.cancelContract` commit link is refused for
+    /// every flow (#1637 0c, C4), not only one that replies through its host. False only for the
+    /// begin's `stepAfterCommitHostOnly` mutant.
+    func buildRefusal(stepAfterCommit: Bool) -> String? {
         if let refusal = signalRefusal { return refusal }
+        if stepAfterCommit, let refusal = stepAfterCommitRefusal { return refusal }
         guard repliesThroughHost else { return nil }
         // A frameless host's entries discard what they return, so its handoffs would be lost.
         guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame (handler-principles rule 6)" }
@@ -786,6 +792,19 @@ extension FlowDefinition {
 }
 
 extension FlowDefinition {
+    /// Why a step follows this definition's `.cancelContract` commit link, or nil (#1637 0c, C4;
+    /// rule 6): a step's rounds decide again on each wake, which a decided flow can't. `end()`
+    /// traps on it; `buildRefusal` names it for a hand-built definition.
+    package var stepAfterCommitRefusal: String? {
+        guard let commitLink, commitLink >= 0 else { return nil }
+        for index in links.indices where index > commitLink {
+            if case .step = links[index] {
+                return "\(name): link \(index) is a step after its commit link \(commitLink) (handler-principles rule 6: a step's rounds decide again on each wake)"
+            }
+        }
+        return nil
+    }
+
     /// Why this definition's signal settings can't be built, or nil (#1637 PR 1b, plan §3.2):
     /// the bound is at least 1, and `signalsMustArrive` needs a first step link and no other
     /// link before the last step link.
@@ -1057,6 +1076,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// #1637 PR 1b M10: a later run of a sequence reads the supersede seam (an instance that
     /// claimed earlier in the step supersedes itself).
     package static let sequenceReadsSupersede = FlowMutations(rawValue: 1 << 57)
+    /// #1637 0c K4: a step after a `.cancelContract` commit link is refused only for a flow that
+    /// replies through its host (the begin's check).
+    package static let stepAfterCommitHostOnly = FlowMutations(rawValue: 1 << 58)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1772,7 +1794,9 @@ extension FlowHost {
         if wrong == nil, let hasCaller = declared.hasCaller, hasCaller != (caller != nil) {
             wrong = hasCaller ? .noCaller(link: 0) : .callerOfATrigger
         }
-        if wrong == nil, let refusal = declared.buildRefusal { wrong = .refusedDefinition(refusal) }
+        if wrong == nil, let refusal = declared.buildRefusal(stepAfterCommit: !mutant(.stepAfterCommitHostOnly)) {
+            wrong = .refusedDefinition(refusal)
+        }
         if let wrong {
             flows.mismatches += 1
             exit(record, id, .framework(wrong), &staging, &turn)
@@ -2657,6 +2681,14 @@ extension FlowHost {
     /// Runs the instance's links from `record.link` until it parks or ends.
     /// `wake`: what woke the gate at `record.link`, if the instance is parked in one. It is that
     /// link's alone: a gate reached later in this step runs for the first time.
+    ///
+    /// The seams (the drain, the supersede, the caller's cancel, a recorded failure) are read at
+    /// the entry that woke the instance: its begin, resume, result, timer, signal or input turn.
+    /// Links opened in one segment share that entry's seams, so a link opened by an earlier link
+    /// of the same segment runs its first body even when that link set the drain or the cancel.
+    /// Only the generation is read per link (#1266). A link that must not run after its own flow's
+    /// earlier link set the drain checks it itself; a host-wide end that must stop links within a
+    /// segment moves the generation (#1683; `FlowSameSegmentTests`).
     mutating func advance(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, wake: FlowWakeEvent = .first,
                           _ frame: inout Frame, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
