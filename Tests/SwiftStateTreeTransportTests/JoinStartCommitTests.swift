@@ -90,8 +90,11 @@ private struct JoinAnswerOwnershipTests {
         let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
         let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
         let fixture = FixtureSettle(cores)
-        let gate = TestGate(), intake = TestGate()
-        defer { gate.open(); intake.open() }
+        let gate = TestGate(), intake = TestGate(), published = TestGate()
+        defer { gate.open(); intake.open(); published.open() }
+        if outcome == .tick {
+            await h.keeper.installHolds(HoldRegistry.at(.joinReplyPublished) { await published.arrive() })
+        }
         await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await gate.arrive() })
         if outcome == .cancelled {
             await h.keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
@@ -109,6 +112,9 @@ private struct JoinAnswerOwnershipTests {
             #expect(await h.adapter.hostWork.outstanding == 1)
             #expect(await h.adapter.hostWork.busy == 0)
             await h.keeper.stepTickOnce() // keeper-entry: allow observe the transition before the held answer returns
+            try #require(await published.waitForArrivals(1))
+            #expect(await h.adapter.hostWork[.joinAnswer].busy == 1)
+            published.open()
         }
         try #require(await gate.waitForArrivals(1))
         #expect(await cores.inFlight.joinAnswerWork == 1)
@@ -118,7 +124,7 @@ private struct JoinAnswerOwnershipTests {
         if outcome == .thrown {
             await #expect(throws: StartError.self) { _ = try await h.reply(of: call) }
         } else if outcome == .cancelled {
-            _ = try? await h.reply(of: call)
+            await #expect(throws: CancellationError.self) { _ = try await h.reply(of: call) }
             #expect(call.isEnded)
         } else {
             let answer = try await h.reply(of: call)
@@ -132,7 +138,10 @@ private struct JoinAnswerOwnershipTests {
     @Test("Two direct starts of one session retain independent answers across a fixture pass")
     func twoDirectStarts() async throws {
         let definition = Land("two-starts", using: SettleFixtureState.self) {
-            Rules { OnJoin { state, _ in state.joins += 1 } }
+            Rules {
+                CanJoin { _, session, _ in session.playerID == "deny" ? .deny(reason: "first") : .allow }
+                OnJoin { state, _ in state.joins += 1 }
+            }
         }
         let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
         let cores = FixtureCores(keeper: h.keeper, adapter: h.adapter)
@@ -142,14 +151,14 @@ private struct JoinAnswerOwnershipTests {
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) {
             await port.parked(on: gate)
         }.hook)
-        let first = h.begin(join: "p", session: "s")
+        let first = h.begin(join: "deny", session: "s")
         try #require(await gate.waitForArrivals(1))
         let held = await h.adapter.hostWork
         #expect(held.outstanding == 1 && held.isAtRest)
         var settle = FixtureSettle(cores)
         settle.afterMarkers = {
             gate.open()
-            do { let answer = try await h.reply(of: first); #expect(answer?.playerID == PlayerID("p")) } catch { Issue.record(error) }
+            do { let answer = try await h.reply(of: first); #expect(answer == nil) } catch { Issue.record(error) }
         }
         // The busy interval fits between two observations. Even when both read idle,
         // the pass that crossed the transfer must retry.
@@ -159,6 +168,18 @@ private struct JoinAnswerOwnershipTests {
         }
         #expect(passes > 1)
         #expect(first.isEnded)
+        #expect(await h.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
+        #expect(await h.adapter.joinAttemptHosts.isEmpty)
+        #expect(await h.adapter.pendingChainRendezvousCountForTesting() == 0)
+        // The harness keys its own calls by session, so submit the retry directly.
+        let second = try await h.adapter.admitJoin( // keeper-entry: allow the same session twice
+            playerSession: PlayerSession(playerID: "p"), clientID: ClientID("s"),
+            sessionID: SessionID("s"), authInfo: nil, joinResponse: testJoinResponseBuilder(landID: "two-starts")
+        )
+        #expect(second?.playerID == PlayerID("p"))
+        #expect(second?.sessionID == SessionID("s"))
+        #expect(await h.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
+        #expect(await h.adapter.joinAttemptHosts.isEmpty)
         #expect(await FixtureSettle(cores).settle().isSettled)
         #expect(await h.adapter.hostWork.outstanding == 0)
         try await h.land.finish()

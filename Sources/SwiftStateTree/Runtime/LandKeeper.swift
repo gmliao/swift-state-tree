@@ -67,6 +67,8 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// and its insert. The actor's join, until K2-3 removes it, fires it after its checks and
     /// before the insert.
     case join
+    /// The keeper has published its reply, before makeJoin can run its fallback.
+    case joinReplyPublished
     /// The start of `leave(playerID:clientID:sessionID:)`.
     case leave
     /// The initialization's starter (the caller that created its task), after the task ended

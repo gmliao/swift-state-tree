@@ -239,6 +239,8 @@ extension LiveLandTurns {
         guard case let .join(result) = reply else {
             preconditionFailure("LiveLandTurns: .join answers .join")
         }
+        // Observe the keeper's handoff before makeJoin's task can publish its fallback.
+        if intake?.answerWork != nil { await keeperHolds.holds.at(.joinReplyPublished) }
         return try result.get()
     }
 
