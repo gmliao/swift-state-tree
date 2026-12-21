@@ -96,8 +96,8 @@ package struct JoinAttemptProjection: Sendable {
     /// The attempt's connection was closed by the server.
     var closed: Bool = false
     /// The inner nil denotes a ledgerless direct join. Only a bind queues the mapping.
-    var mappingRequested: UInt64?? = nil
-    var mappedGeneration: UInt64? { mappingRequested ?? nil }
+    var startGeneration: UInt64?? = nil
+    var startConnectionGeneration: UInt64? { startGeneration ?? nil }
     /// The keeper's in-step admission bound the session (`bindAdmissionInStep`).
     var boundInStep: Bool = false
     var clearedEndedMark: Bool = false
@@ -355,7 +355,7 @@ extension AdapterSessions {
         var attempt = JoinAttemptProjection(
             attempt: start.joinAttempt, connectionGeneration: item.generation, requestedPlayer: player, startKey: key
         )
-        attempt.mappingRequested = .some(reads.mappingGeneration)
+        attempt.startGeneration = .some(reads.startGeneration)
         joinAttempts[session] = attempt
         if let number = start.joinAttempt { memberJoinAttempts[session] = number }
         return StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)

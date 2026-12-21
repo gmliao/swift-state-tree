@@ -142,8 +142,8 @@ public final class JoinTimeoutMetrics: @unchecked Sendable {
 /// can't take a finished join for one never started.
 /// A join attempt's stage (#546 B3-3d 1c): see `JoinAttemptEnd.advance(to:)`.
 enum JoinAttemptStage: Sendable, Hashable {
-    /// The transport mapping is being taken; no keeper join yet.
-    case mapping
+    /// The transport ledgerRead is being taken; no keeper join yet.
+    case ledgerRead
     /// The keeper join is about to start, or has (set just before `makeJoin`).
     case keeperStarted
     /// The adapter admitted the join (the record's `.admitted`), while the keeper finishes it.
@@ -152,13 +152,13 @@ enum JoinAttemptStage: Sendable, Hashable {
     case outcomeReceived
     /// The answer's step consumed the outcome.
     case answerConsumed
-    /// The budget expired while mapping: the expiry owns the timeout's answer.
+    /// The budget expired while ledgerRead: the expiry owns the timeout's answer.
     case timedOut
 
     /// The legal transitions; every exit before the keeper starts reaches `answerConsumed`.
     func canAdvance(to next: JoinAttemptStage) -> Bool {
         switch (self, next) {
-        case (.mapping, .keeperStarted), (.mapping, .timedOut), (.mapping, .answerConsumed),
+        case (.ledgerRead, .keeperStarted), (.ledgerRead, .timedOut), (.ledgerRead, .answerConsumed),
              (.keeperStarted, .admitted), (.keeperStarted, .outcomeReceived),
              (.admitted, .outcomeReceived),
              (.outcomeReceived, .answerConsumed),
@@ -173,7 +173,7 @@ enum JoinAttemptStage: Sendable, Hashable {
 /// The budget's expiry decision (`JoinAttemptEnd.expire()`), which `answerJoinBudget` maps to
 /// its answer to the router.
 enum JoinExpiryDecision: Sendable, Equatable {
-    /// At `mapping`: timed out and ended; the expiry sends the timeout's frame and close.
+    /// At `ledgerRead`: timed out and ended; the expiry sends the timeout's frame and close.
     case timedOut
     /// At `keeperStarted`: ended; the caller posts the void mail, and the handler answers.
     case voided
@@ -204,11 +204,11 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     // MARK: The lifecycle (#546 B3-3d 1c; plan "One lifecycle the budget reads")
 
-    /// The attempt's stage, under this lock: `mapping → keeperStarted → admitted →
+    /// The attempt's stage, under this lock: `ledgerRead → keeperStarted → admitted →
     /// outcomeReceived → answerConsumed`, with a terminal `timedOut` reachable only from
-    /// `mapping`. `ended` stays a separate flag, which any ender can set. No production path
+    /// `ledgerRead`. `ended` stays a separate flag, which any ender can set. No production path
     /// moves to `answerConsumed` yet: the answer's step (`.joinAnswered`, #546 B3-3d 1c-2) does.
-    private var lifecycle: JoinAttemptStage = .mapping
+    private var lifecycle: JoinAttemptStage = .ledgerRead
     var stage: JoinAttemptStage { lock.withLock { lifecycle } }
 
     /// Moves the stage to `next` when that is a legal transition, under the lock; false (and
@@ -226,7 +226,7 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     /// The budget's expiry, one locked decision (rev 13, rev 14): it reads the stage and sets
     /// `ended` itself, never through `markEnded()` (this lock isn't recursive).
-    /// - `mapping`, not ended: `timedOut`, ended; the expiry owns the timeout's answer.
+    /// - `ledgerRead`, not ended: `timedOut`, ended; the expiry owns the timeout's answer.
     /// - `keeperStarted`, not ended: ended; the caller posts the void mail after this returns.
     /// - `admitted` or later: nothing; the join is left to its handler.
     /// - `ended` already (another ender): nothing, but at `keeperStarted` the wake is ensured.
@@ -234,7 +234,7 @@ final class JoinAttemptEnd: @unchecked Sendable {
         lock.withLock {
             if ended { return .leftToHandler(ensureWake: lifecycle == .keeperStarted) }
             switch lifecycle {
-            case .mapping:
+            case .ledgerRead:
                 lifecycle = .timedOut
                 ended = true
                 return .timedOut

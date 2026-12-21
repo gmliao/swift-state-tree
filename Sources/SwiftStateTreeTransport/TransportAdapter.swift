@@ -1955,7 +1955,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// generation the start mapped, carried on the attempt's record. Without a mapping (a
     /// transport that doesn't map), nothing is known, and the bind reads the registration.
     func mappedConnectionEnded(_ record: JoinAttemptRecord, of sessionID: SessionID) -> Bool {
-        connectionEnded(record.mappedGeneration, of: sessionID)
+        connectionEnded(record.startConnectionGeneration, of: sessionID)
     }
 
     /// Closes `sessionID` from a detached task, only while its connection is the one with
@@ -2294,7 +2294,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// done, is left alone (false): the keeper's state already changed or is changing, its
     /// resolvers are bounded by their own deadline, and an in-turn join's flip waits for what is
     /// left of the budget. So is one whose keeper join returned (or threw) before the router saw
-    /// it (the attempt's stage past `mapping`): the router's handler answers with its outcome.
+    /// it (the attempt's stage past `ledgerRead`): the router's handler answers with its outcome.
     ///
     /// - Parameter connectionGeneration: The connection the router accepted for the session. The
     ///   session was never admitted, so the adapter has none recorded: the final frame and every
@@ -2330,7 +2330,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // "One lifecycle the budget reads"), after this segment validated the record. The
         // admission, a disconnect and a replacement are adapter operations too, so none runs
         // between the validation and the decision.
-        if attemptEnd.stage != .mapping {
+        if attemptEnd.stage != .ledgerRead {
             // In the keeper's join: only a live, matching record still `.started` (the join may
             // be waiting for a tick, which no deadline bounds). Only the attempt this expiry was
             // given: a later attempt under a reused session ID isn't its to end.
@@ -2352,14 +2352,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 if ensureWake { keeper.wakeVoidedJoins() }
                 return .leftToHandler
             case .timedOut:
-                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past mapping")
+                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past ledgerRead")
             }
         }
         guard !hasJoinAttempt(sessionID),
               !isJoiningRecorded(sessionID),
               members.playerID(for: sessionID) == nil
         else { return .leftToHandler }
-        // `mapping → timedOut`, ended, under the lock: winning it is the timeout's ownership.
+        // `ledgerRead → timedOut`, ended, under the lock: winning it is the timeout's ownership.
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
         // queued while thousands of the land's sessions end.
         guard attemptEnd.expire() == .timedOut else { return .leftToHandler }
@@ -2944,7 +2944,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// the start mapped, or the accepted one for a transport that doesn't map), and the in-turn
     /// join's registration, which makes it ready to flip once its OnJoin is consumed.
     private func bindAdmissionInStep(_ record: JoinAttemptRecord, sessionID: SessionID, clientID: ClientID) {
-        let generation = record.mappingRequested ?? record.connectionGeneration
+        let generation = record.startGeneration ?? record.connectionGeneration
         guard case let .bound(replaced, clearedEndedMark)? = sessionsQuery("bindAdmissionInStep", .bindInStep(sessionID, generation: generation, client: clientID)) else { return }
         // The attempt's marks (replaced generation, bound, cleared tombstone) in the same step.
         _ = (replaced, clearedEndedMark)
@@ -2969,7 +2969,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// disconnect clears both on its own.
     private func undoBindInStep(_ record: JoinAttemptRecord, sessionID: SessionID) {
         guard record.boundInStep else { return }
-        let written = record.mappingRequested ?? record.connectionGeneration
+        let written = record.startGeneration ?? record.connectionGeneration
         sessionsQuery("undoBindInStep", .undoBind(sessionID, written: written, replaced: record.replacedConnectionGeneration, clearedEndedMark: record.clearedEndedMark))
     }
 
@@ -3475,7 +3475,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         }
         // One observation of the transport's ledger for the whole decision (C-F6): it is read
         // off this actor, so the flags and the branches below share this one read.
-        let ledgerEnded = connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID)
+        let ledgerEnded = connectionEnded(record.startConnectionGeneration ?? record.connectionGeneration, of: sessionID)
         joinAnswerLedgerEnded = ledgerEnded
         defer { joinAnswerLedgerEnded = nil }
         // §R6.3's cell, from the state before any write: it decides the obligations (the leave,
@@ -3593,7 +3593,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             if record.mayBeAdmitted == false { return (staleJoinAnswer(), nil) }
             // The admission's ledger read refused it in the keeper's step (D2d step 2): no answer
             // reaches a connection the transport removed. The ledger names the mapped connection.
-            if record.mappedGeneration != nil, ledgerEnded { return (.success(nil), nil) }
+            if record.startConnectionGeneration != nil, ledgerEnded { return (.success(nil), nil) }
             // The keeper had no transport to admit through: the adapter isn't attached (§R16.4.8).
             return (.failure(JoinFlipError.notAttached), nil)
         case .waiterFailed:
