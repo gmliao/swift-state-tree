@@ -41,6 +41,10 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyQueued = 0
     /// Reply credits released unspent, whose backstop posted the terminal reply (§5.4 tier 3).
     private var replyBackstops = 0
+    /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
+    /// accept moves a credit out of the issuer's count from the replier's thread, with no input
+    /// that would step the issuer, so it notifies. Guarded by `lock`.
+    private var replyAcceptObserver: (@Sendable () -> Void)?
     private var lastSequence: UInt64 = 0
     /// A span on the actor removed mail and will run its closing check (`closeCheck`) before it
     /// ends, so a post meanwhile needs no wake of its own (#1093). Guarded by `lock` and changed
@@ -153,6 +157,14 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if !credit.spentLocked { reservedUnspent -= 1 }
+    }
+
+    /// Sets or clears the issuer's settle re-check on a reply credit's accept (#1741 MF1), with the
+    /// core's host-work transfer observer (`TurnCore.observeSettleTransfers`).
+    package func observeReplyAccepts(_ notify: (@Sendable () -> Void)?) {
+        lock.lock()
+        defer { lock.unlock() }
+        replyAcceptObserver = notify
     }
 
     /// Tests: the three counts.
@@ -425,11 +437,17 @@ extension TurnMailbox where Mail: RepliesTo {
     /// The replier's step took the request (§5.3): in transit → accepted, once.
     func acceptReply(_ credit: MailboxReplyCredit<Mail>) {
         lock.lock()
-        defer { lock.unlock() }
-        guard !credit.spentLocked, !credit.acceptedLocked else { return }
+        guard !credit.spentLocked, !credit.acceptedLocked else {
+            lock.unlock()
+            return
+        }
         credit.acceptedLocked = true
         replyTransit -= 1
         replyAccepted += 1
+        let observer = replyAcceptObserver
+        lock.unlock()
+        // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
+        observer?()
     }
 
     /// A reply credit's spend, under `lock`: as `spend`'s, moving the credit from transit or
@@ -446,12 +464,15 @@ extension TurnMailbox where Mail: RepliesTo {
     /// every path first. The caller runs the returned wake after the lock is dropped.
     func releaseReply(_ credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
         lock.lock()
-        if credit.spentLocked {
-            lock.unlock()
-            return (nil, false)
-        }
+        let spentAlready = credit.spentLocked
+        lock.unlock()
+        if spentAlready { return (nil, false) }
+        // The issuer's mail is built outside the lock (#1741 S4): `init(reply:)` is the adopter's
+        // code. The credit is in its `deinit`, its last reference: no post can spend it meanwhile.
+        let mail = Mail(reply: Mail.Reply.replierEnded(.released))
+        lock.lock()
         replyBackstops += 1
-        let spent = spendReplyLocked(Mail(reply: Mail.Reply.replierEnded(.released)), by: credit)
+        let spent = spendReplyLocked(mail, by: credit)
         let asserts = assertsOnReplyBackstop
         lock.unlock()
         #if DEBUG

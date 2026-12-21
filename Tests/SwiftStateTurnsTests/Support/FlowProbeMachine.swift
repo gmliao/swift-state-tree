@@ -338,14 +338,14 @@ struct FlowProbeMachine: FlowHost {
     }
 
     /// #1736: an owed "reply <token> <what>" is a conversation's reply.
-    static func flowReplyToken(of command: String) -> UInt64? {
+    static func conversationReplyToken(of command: String) -> UInt64? {
         let words = command.split(separator: " ")
         guard words.count >= 2, words[0] == "reply" else { return nil }
         return UInt64(words[1])
     }
 
     /// #1736: the terminal reply, "reply <token> <end>".
-    static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> String? { "reply \(token) \(end)" }
+    static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
 
     /// #1266: the begin inputs name their definition, so the core stamps them at admission.
     func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
@@ -400,3 +400,6 @@ struct FlowProbeMachine: FlowHost {
         return pendingLand
     }
 }
+
+/// #1736: the probe replies in conversations (`.converse`, `.fireReply`).
+extension FlowProbeMachine: ConversationReplier {}

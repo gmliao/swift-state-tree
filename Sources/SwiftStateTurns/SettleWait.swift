@@ -49,7 +49,9 @@
     /// Conversations' reply credits this core issued that its settle counts (#1736 §5.3): in
     /// transit, and replies posted and not yet taken. A credit the replier's step accepted is
     /// the replier's to settle (its live key, or its exemption for a request held for a tick).
-    package var outstandingReplies: Int { core.mailbox?.outstandingReplies ?? 0 }
+    /// An ended issuer counts none (§5.3, #1741 MF2): its credits leave its settle with it. The
+    /// mailbox keeps its own count, so a late reply is still disposed of as mail.
+    package var outstandingReplies: Int { core.rt.ended ? 0 : core.mailbox?.outstandingReplies ?? 0 }
 }
 
 /// A settle caller. `tryAnswer` runs the caller's check and, when it has an answer, resumes the
@@ -76,7 +78,14 @@ extension TurnCore {
         for id in settleWaiters.keys.sorted() {
             if let waiter = settleWaiters[id], waiter.tryAnswer(TurnSettleView(core: self)) { settleWaiters.removeValue(forKey: id) }
         }
-        if settleWaiters.isEmpty { hostWorkRegistry.observeTransfers(nil) }
+        if settleWaiters.isEmpty { observeSettleTransfers(nil) }
+    }
+
+    /// Sets or clears what re-checks the settle waiters on a change made off the actor: a host
+    /// work's transfer, and a reply credit's accept by its replier (#1741 MF1).
+    func observeSettleTransfers(_ notify: (@Sendable () -> Void)?) {
+        hostWorkRegistry.observeTransfers(notify)
+        mailbox?.observeReplyAccepts(notify)
     }
 }
 
@@ -147,12 +156,12 @@ extension TurnActor {
         // Subscribe before the final read: a transfer either appears in that
         // read or schedules a wake behind this registration.
         if core.settleWaiters.isEmpty {
-            core.hostWorkRegistry.observeTransfers { [weak self] in
+            core.observeSettleTransfers { [weak self] in
                 Task { [weak self] in await self?.hostWorkChanged() }
             }
         }
         if let answer = check(TurnSettleView(core: core)) {
-            if core.settleWaiters.isEmpty { core.hostWorkRegistry.observeTransfers(nil) }
+            if core.settleWaiters.isEmpty { core.observeSettleTransfers(nil) }
             continuation.resume(returning: answer)
             return
         }
@@ -168,7 +177,7 @@ extension TurnActor {
 
     func settleCancelled(_ id: UInt64) {
         core.settleWaiters.removeValue(forKey: id)?.cancel()
-        if core.settleWaiters.isEmpty { core.hostWorkRegistry.observeTransfers(nil) }
+        if core.settleWaiters.isEmpty { core.observeSettleTransfers(nil) }
     }
 
     /// Tests: parks the calling worker on a test gate until `releaseParked(key)` or

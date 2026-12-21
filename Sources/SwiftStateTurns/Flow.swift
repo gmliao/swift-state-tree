@@ -1792,14 +1792,6 @@ extension FlowHost {
         beginInstance(definition, caller: caller, value: value, teardown: false, &frame, &turn)
     }
 
-    /// Begins `definition` with no caller for a conversation's request (#1736 §5.4): the
-    /// instance owes the reply for `replyToken`. Its own commit's owes reply; any other exit the
-    /// engine makes owes `flowTerminalReply(token:end:)` instead, once.
-    @discardableResult
-    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
-        beginInstance(definition, caller: nil, value: value, teardown: false, replyToken: replyToken, &frame, &turn)
-    }
-
     /// Begins the host's teardown (F5-core): `definition` must be the host's one `.teardown()`
     /// flow, and no teardown instance may be live. It has no caller, so only the host begins it.
     /// Unlike `flowBegin`, a recorded land failure doesn't halt it: on a failed land it begins
@@ -1816,7 +1808,7 @@ extension FlowHost {
         return beginInstance(definition, caller: nil, value: value, teardown: true, &frame, &turn)
     }
 
-    private mutating func beginInstance(_ definition: Int, caller: InputID?, value: any FlowValue, teardown: Bool,
+    fileprivate mutating func beginInstance(_ definition: Int, caller: InputID?, value: any FlowValue, teardown: Bool,
                                         replyToken: UInt64? = nil,
                                         _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
@@ -3734,7 +3726,12 @@ extension FlowHost {
         // #1736 §5.4 tier 1: the ended instances whose reply this step doesn't commit owe the
         // terminal one, after the step's own owes.
         for (token, end) in staging.terminalReplies where !repliedTokens.contains(token) {
-            if let owe = Self.flowTerminalReply(token: token, end: end) { staging.owes.append(owe) }
+            if let owe = Self.flowTerminalReply(token: token, end: end) {
+                staging.owes.append(owe)
+            } else {
+                // Only a `ConversationReplier` begins with a token, and its terminal reply isn't optional.
+                assertionFailure("#1741 flow engine: a token-bearing instance on a host with no terminal reply")
+            }
         }
         for (scope, id) in staging.claims { flows.latest[scope] = id }
         for (id, hold, _) in staging.provisionalAcquires where staging.writes[id] != nil {
@@ -4261,13 +4258,6 @@ extension FlowHost where Frame == FlowNoFrame {
         return flowBegin(definition, caller: caller, value: value, &frame, &turn)
     }
 
-    /// `flowBegin(_:replyToken:value:_:_:)` for a frameless host.
-    @discardableResult
-    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
-        var frame = FlowNoFrame()
-        return flowBegin(definition, replyToken: replyToken, value: value, &frame, &turn)
-    }
-
     @discardableResult
     package mutating func flowBeginTeardown(_ definition: Int, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
@@ -4291,5 +4281,44 @@ extension FlowHost where Frame == FlowNoFrame {
     package mutating func flowSignal(definition: Int, group: String, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
         return flowSignal(definition: definition, group: group, signal, &frame, &turn)
+    }
+}
+
+// MARK: - Conversations' repliers (#1736 §5.4, #1741 S3)
+
+/// A flow host that replies in conversations: only such a host begins an instance with a reply
+/// token (`flowBegin(_:replyToken:value:…)`), and its terminal reply isn't optional, so every
+/// exit the engine makes of a token-bearing instance has a reply to owe (#1741 S3: a default
+/// host's nil would have dropped it silently).
+package protocol ConversationReplier: FlowHost {
+    /// The conversation reply token `command` carries, when it is a reply the host posts through
+    /// its `ReplyCreditTable`.
+    static func conversationReplyToken(of command: Owed) -> UInt64?
+    /// The owed terminal reply for `token` (§5.4 tier 1).
+    static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> Owed
+}
+
+extension ConversationReplier {
+    package static func flowReplyToken(of command: Owed) -> UInt64? { conversationReplyToken(of: command) }
+
+    package static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed? {
+        conversationTerminalReply(token: token, end: end)
+    }
+
+    /// Begins `definition` with no caller for a conversation's request (#1736 §5.4): the
+    /// instance owes the reply for `replyToken`. Its own commit's owes reply; any other exit the
+    /// engine makes owes `flowTerminalReply(token:end:)` instead, once.
+    @discardableResult
+    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        beginInstance(definition, caller: nil, value: value, teardown: false, replyToken: replyToken, &frame, &turn)
+    }
+}
+
+extension ConversationReplier where Frame == FlowNoFrame {
+    /// `flowBegin(_:replyToken:value:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowBegin(definition, replyToken: replyToken, value: value, &frame, &turn)
     }
 }
