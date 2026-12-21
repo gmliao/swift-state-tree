@@ -1,0 +1,102 @@
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · Python 3.14.5
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'keeper.makeJoin(': 1
+  :246 handle = keeper.makeJoin(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'try await keeper.leaveEntry(': 2
+  :1862 try await keeper.leaveEntry(playerID: playerID, generation: memberEntry)
+  :3899 try await keeper.leaveEntry(playerID: playerID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'try await keeper.leaveEntryOrIdentity(': 1
+  :1866 try await keeper.leaveEntryOrIdentity(playerID: playerID, generation: memberEntry, clientID: plan.clientID, sessionID: plan.sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'try await keeper.leave(': 1
+  :1870 try await keeper.leave(playerID: playerID, clientID: plan.clientID, sessionID: plan.sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'keeper.leaveEntry(playerID': 2
+  :1862 try await keeper.leaveEntry(playerID: playerID, generation: memberEntry)
+  :3899 try await keeper.leaveEntry(playerID: playerID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'await keeper.requestJoinSyncTurn()': 3
+  :439 await keeper.requestJoinSyncTurn()
+  :3761 await keeper.requestJoinSyncTurn()
+  :7651 await keeper.requestJoinSyncTurn()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'keeper.wakeVoidedJoins()': 2
+  :2348 keeper.wakeVoidedJoins()
+  :2355 if ensureWake { keeper.wakeVoidedJoins() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'requestEntryRelist()': 1
+  :1653 self?.keeper.requestEntryRelist()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'attemptEnded = { end.isEnded }': 1
+  :240 attemptEnded = { end.isEnded }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'inserted = { end.markInserted() }': 1
+  :241 inserted = { end.markInserted() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'beginHostWork(category: .joinAnswer)': 1
+  :228 let work = beginHostWork(category: .joinAnswer)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 'Task {': 18
+  :256 let completion = Task { () async throws -> JoinResult? in
+  :300 Task { [timedOut] in
+  :330 if let ceilingLog { Task { ceilingLog() } }
+  :360 let task = Task { [ceilingLog] in
+  :374 let close = Task { [weak self] in
+  :1547 Task { await profiler.recordSend(durationMs: ms) }
+  :1976 Task { [weak self] in
+  :1986 detachedCloses[id] = Task { [weak self] in
+  :2273 Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
+  :3745 Task {
+  :4065 Task { await profiler.recordDecode(durationMs: decodeMs, bytes: messageSize) }
+  :5436 group.addTask {
+  :5481 Task { [weak self] in
+  :7106 Task { await profiler.recordEncode(durationMs: encodeMs) }
+  :7220 acknowledgement = Task { await registered() }
+  :7223 Task { await self.cancelActionResponsesFinishedWaiter(id) }
+  :7674 group.addTask {
+  :7678 group.addTask {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift 'package nonisolated func makeJoin(': 1
+  :1644 package nonisolated func makeJoin(
+Sources/SwiftStateTree/Runtime/LandKeeper.swift 'let task = Task {': 1
+  :1656 let task = Task {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'try await ensureInitialized()': 5
+  :200 try await ensureInitialized()
+  :279 try await ensureInitialized()
+  :348 try await ensureInitialized()
+  :400 try await ensureInitialized()
+  :429 try await ensureInitialized()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'await keeperHolds.holds.at(.leave)': 1
+  :282 await keeperHolds.holds.at(.leave)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'callNoted(.leave(who)': 1
+  :285 reply = try await callNoted(.leave(who), cancellation: .ignoresCancel)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'callNoted(.join(call)': 1
+  :216 try await callNoted(.join(call), cancellation: .ignoresCancel)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'cancellation.set()': 1
+  :218 cancellation.set()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'credits.postVoid()': 1
+  :221 if self.keeperBehavior.flowReads?.credits.postVoid() != true {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 'sendNoted(.joinCallerCancelled)': 1
+  :222 Task { await self.sendNoted(.joinCallerCancelled) }
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift 'var callerCancelled: Bool': 1
+  :51 var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'enum KeeperMail': 1
+  :715 enum KeeperMail: Sendable {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'case joinVoided': 1
+  :726 case joinVoided
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'case relistEntries': 1
+  :727 case relistEntries
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'case landFailure(': 2
+  :320 case landFailure(LandFailure)
+  :719 case landFailure(LandFailure)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'case landFailureSubmitted(': 1
+  :722 case landFailureSubmitted(LandFailure)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift 'case landFailureClaimed(': 1
+  :732 case landFailureClaimed(LandFailure, KeeperFailureKind)
+Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift 'takeoverLeave': 4
+  :18 takeoverLeaveFlowIndex = flowDefinitions.count
+  :19 flowDefinitions.append(KeeperModel.takeoverLeaveFlowDefinition(self))
+  :130 static func takeoverLeaveFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
+  :131 flow("takeoverLeave", trigger: KeeperLeaveFlowStart.self)
+Sources/SwiftStateTurns/FlowBuilder.swift 'caller: nil': 1
+  :1123 return flowBegin(start.index, caller: nil, value: value, &frame, &turn)
+Sources/SwiftStateTurns/TurnMailbox.swift 'MailCredit': 6
+  :103 package func reserve(wake: @escaping @Sendable () -> Void) -> MailCredit<Mail>? {
+  :108 return MailCredit(mailbox: self, wake: wake)
+  :119 fileprivate func spend(_ mail: Mail, by credit: MailCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
+  :122 if credit.spentLocked { fatalError("MailCredit: posted twice") }
+  :131 fileprivate func release(_ credit: MailCredit<Mail>) {
+  :261 public final class MailCredit<Mail: Sendable>: @unchecked Sendable {
+Sources/SwiftStateTurns/TurnActor.swift 'func reserveMail': 1
+  :379 public nonisolated func reserveMail() -> MailCredit<M.Mail>? {
+Sources/SwiftStateTurns/Flow.swift 'func flowEnd(': 1
+  :2487 package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, skippingCommitted: Bool = false,
