@@ -178,6 +178,8 @@ Closing #1666: its window (A1's busy-through-transit) is guarded by `transit(_:)
 
 ## Probes
 
+Probes: none — the Review fold on #1728 (the #1730 pointer, B1's bound, the status line) adds no claim about the code.
+
 Probes: P3-cut3-census and P4-cut2-rows for revision 1.2 (source census at main `5cb39bdcc`). Revision 1.1 specified mutations, cost measurements and a lint count; its observations below are unchanged.
 
 - [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P1-boundaries.md`](probes/2026-12-17-1665-host-work-settle/P1-boundaries.md) and [output](probes/2026-12-17-1665-host-work-settle/P1-boundaries.out) locate the shared pending count, separate settle checks, both reply drains and the existing A/B accounting sites. The source census identifies observation points without inferring runtime scheduling.
