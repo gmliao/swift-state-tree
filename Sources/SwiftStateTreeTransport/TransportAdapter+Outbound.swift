@@ -119,7 +119,12 @@ extension TransportAdapter {
         #endif
         guard case .closeEnds(let ends)? = answer else {
             writersDroppedDeferred += 1
-            Task { self.writersDroppedLater(sessions) }
+            let later = Task { self.writersDroppedLater(sessions) }
+            #if DEBUG
+            writersDroppedLaterTasks.append(later)
+            #else
+            _ = later
+            #endif
             return
         }
         finishWriterDropEnds(ends)
@@ -127,12 +132,7 @@ extension TransportAdapter {
 
     /// The refused-nested fallback's answered entry (row O6).
     private func writersDroppedLater(_ sessions: [SessionID]) {
-        defer {
-            writersDroppedLaterRuns += 1
-            let waiters = writersDroppedLaterWaiters
-            writersDroppedLaterWaiters = []
-            for waiter in waiters { waiter.resume() }
-        }
+        defer { writersDroppedLaterRuns += 1 }
         guard case .closeEnds(let ends)? = modelQuery("writersDropped", .writersDropped(sessions)) else { return }
         finishWriterDropEnds(ends)
     }
