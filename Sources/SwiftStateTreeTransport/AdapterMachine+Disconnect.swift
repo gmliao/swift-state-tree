@@ -3,9 +3,10 @@ import SwiftStateTree
 import SwiftStateTurns
 
 // #546 B3-1c PR 4 (`Notes/plans/2026-12-18-b3-1c-pr4-disconnect.md`): a disconnect decides in
-// its chain's `detach` link, one segment with both lanes held, and commits there. What the
-// apply can't do without a turn (the flip timer's end, the actions' retirement) is the first
-// answered entry of the owed work (`.disconnectEnds`); a joined session's lanes stay owned by its
+// its chain's `detach` link, one segment with both lanes held, and commits there. The keys the
+// apply ends without a turn (the join waiter's flip timer, the awaiting actions') end in the
+// commit's own step (#1679 `endingKeys`); the owed work's first answered entry
+// (`.disconnectEnds`) acknowledges the transfer. A joined session's lanes stay owned by its
 // leave (`.leaving`) until `.leaveCompleted`.
 
 /// Why a disconnect's `detach` changed nothing (plan D2's ignore row): no client on the item, or
@@ -92,7 +93,8 @@ extension AdapterMachine {
         return .applied(true)
     }
 
-    /// `.landEnded`'s step (plan D6, rev 0.4.1): the latch first, then every outstanding
+    /// The permanent end, first in the teardown's step (`.teardownEnds(permanent: true)`, plan D6,
+    /// rev 0.4.1): the latch first, then every outstanding
     /// disconnect decided `.ended` (its key owed to the host, in admission order), every parked
     /// membership flow but a join's start ended through its refused exit, the player clear of
     /// each leave in flight emitted (its completion will find its transfer gone), and the lanes,
@@ -102,6 +104,7 @@ extension AdapterMachine {
     mutating func endMembershipForLand(_ turn: inout Turn<AdapterMachine>) {
         guard !membershipEnded else { return }
         membershipEnded = true
+        membershipEndSteps += 1
         var keys: [UInt64] = []
         for id in membershipInstances.keys.sorted() {
             guard let item = membershipInstances[id], item.disconnect, flowIsLive(id), let key = item.key else { continue }

@@ -88,7 +88,7 @@ package struct JoinEndPlan: FlowValue, Equatable {
     }
 }
 
-/// A disconnect's keeper leave, decided by its `detach` link (`TransportAdapter.disconnectDetach`).
+/// A disconnect's keeper leave, decided by its `detach` link (`AdapterMachine.detachApply`).
 @PlainData
 package struct LeavePlan: FlowValue, Equatable {
     package var sessionID: SessionID
@@ -196,7 +196,7 @@ extension AdapterMachine {
         guard let caller = turn.input else { return }
         // After the land's permanent end (plan D6): every item is refused before any lane, so
         // none queues behind a grant that never comes (#1740 F1: a join start too; one admitted
-        // before `.landEnded` is the epoch sweep's). A disconnect's caller is answered `.ended`
+        // before the permanent end is the epoch sweep's). A disconnect's caller is answered `.ended`
         // through its slot, and its session's own state still ends.
         if membershipEnded {
             if intent.disconnect { disconnectAfterLandEnded(intent, &turn) }

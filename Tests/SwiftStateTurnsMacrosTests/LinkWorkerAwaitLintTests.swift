@@ -673,9 +673,6 @@ extension LinkWorkerAwaitLint {
             CommandTasks(tasks: [[]], why: "Hand the decided element to the writer; the writer's ceiling line runs in its own job with no await (#1705, 0b G1); its refusal fallback is the adapter's detached close (a launcher below)"),
         CommandKey(path: adapterPath, command: "droppedWriterClose"):
             CommandTasks(tasks: [], why: "Only the adapter's detached close by ID (a launcher below)"),
-        CommandKey(path: adapterPath, command: "keeperLeave"):
-            CommandTasks(tasks: [["self.disconnectEnds", "self.leaveKeeper", "self.finishDisconnectLeave"]],
-                         why: "#546 B3-1c PR 4 (plan D4): two ticket-checked answered entries into the adapter's own core around the keeper leave port, wrapped so it can't throw"),
         CommandKey(path: adapterPath, command: "disconnectsEnded"):
             CommandTasks(tasks: [], why: "#546 B3-1c PR 4 (plan D6): answers the callers' slots in the handoff; no task"),
         CommandKey(path: adapterPath, command: "endSessionKeys"):
@@ -683,7 +680,11 @@ extension LinkWorkerAwaitLint {
                          why: "#546 B3-1c PR 4 (plan D4): a playerless end's one ticket-checked answered entry"),
     ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
-    static let interimCommands: [CommandKey: CommandTasks] = [:]
+    static let interimCommands: [CommandKey: CommandTasks] = [
+        CommandKey(path: adapterPath, command: "keeperLeave"):
+            CommandTasks(tasks: [["self.disconnectEnds", "self.leaveKeeper", "self.finishDisconnectLeave"]],
+                         why: "Interim per #546 comment 7900533182 (#546 B3-1c PR 4 plan D4): a host Task awaits the keeper leave port between two ticket-checked answered entries into the adapter's own core; removed by the keeper's posted-input intake (#1741) and cut 1"),
+    ]
     /// Task-launching functions a command arm may call, by (path, command, callee), each with why.
     static let commandLaunchers: [Launcher: String] = [
         Launcher(path: adapterPath, command: "startJoin", callee: "beginHostWork"):

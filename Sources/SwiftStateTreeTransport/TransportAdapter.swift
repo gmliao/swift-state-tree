@@ -293,6 +293,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 // here, in the handoff; its owed task, if any, finds its transfer gone.
                 for key in keys {
                     guard let slot = disconnectSlots[key], slot.result == nil else { continue }
+                    disconnectsEndedDelivered += 1
                     slot.resume(with: .failure(MembershipItemRefused.ended))
                 }
             case let .flipTimedOut(session, ticket):
@@ -1864,7 +1865,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     /// The callers' answer slots of disconnects, by key (plan D5).
-    private var disconnectSlots: [UInt64: AnswerSlot<Void>] = [:]
+    private(set) var disconnectSlots: [UInt64: AnswerSlot<Void>] = [:]
+    /// Disconnect callers answered `.ended` by the land's permanent end (plan D6), counted when
+    /// the handoff resumes each slot: a row reads it before awaiting the callers.
+    private(set) var disconnectsEndedDelivered = 0
     private var nextDisconnectKey: UInt64 = 0
 
     /// A disconnect's owed work in flight (plan D4): what its task carries by value.
@@ -1949,7 +1953,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             guard let playerID = run.plan.playerID else { return }
             // A stale or ended ticket (plan D5, D6): nothing written, no log, no answer.
             guard case .applied(true)? = modelQuery("leaveCompleted", .leaveCompleted(ticket: run.end.ticket, player: playerID)) else { return }
-            logDisconnectLeave(run.plan, playerID, failure: failure, cleared: true)
+            logDisconnectLeave(run.plan, playerID, failure: failure)
             if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
         }
     }
@@ -1962,7 +1966,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// The disconnect's logs, after its last entry, on the actor (no core borrow): the leave's
     /// outcome, then whether the player's state went with it.
-    private func logDisconnectLeave(_ plan: LeavePlan, _ playerID: PlayerID, failure: (any Error)?, cleared: Bool) {
+    private func logDisconnectLeave(_ plan: LeavePlan, _ playerID: PlayerID, failure: (any Error)?) {
         let sessionID = plan.sessionID
         switch failure {
         case nil:
@@ -1993,7 +1997,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "playerID": .string(playerID.rawValue),
                 "otherSessions": .stringConvertible(otherSessions.count),
                 "droppedPlayerEvents": .stringConvertible(plan.droppedPlayerEvents),
-                "leaveCompleted": .stringConvertible(cleared)
+                // Logged after the leave's completion entry only, so always true.
+                "leaveCompleted": .stringConvertible(true)
             ])
         }
     }

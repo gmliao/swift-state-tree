@@ -308,9 +308,8 @@ extension AdapterFlowBehavior {
     static let joinStartLaneWaitLink = 1
 
     /// The lane links every membership item but a join's start begins with (#546 B3-3d D1):
-    /// `lane` and `membership` (back to back in
-    /// the begin's step, so both places are taken there), `queued` (the test hold
-    /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.
+    /// `lane` and `membership` (back to back in the begin's step, so both places are taken
+    /// there), then `wait`.
     private static func laneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
@@ -322,16 +321,16 @@ extension AdapterFlowBehavior {
                 model.takeOrQueueLandLane(item, free: free)
                 return item
             }
-        return queuedAndWait(laned, holds: holds)
+        return queuedAndWait(laned)
     }
 
-    /// A join start's lane links (#546 B3-3d D1): `lane`, then `queued` and `wait`, with no
-    /// `.membership` place.
+    /// A join start's lane links (#546 B3-3d D1): `lane`, then `wait`, with no `.membership`
+    /// place.
     private static func sessionLaneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
-        queuedAndWait(sessionLane(flow), holds: holds)
+        queuedAndWait(sessionLane(flow))
     }
 
     private static func sessionLane(
@@ -350,8 +349,7 @@ extension AdapterFlowBehavior {
     /// places and the gate (#546 B3-1c PR 4, plan D7): a test waits for an item's place as an
     /// event (`AdapterTestPort.waitForLanes`).
     private static func queuedAndWait(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
-        holds: AdapterHoldBox
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         flow
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in

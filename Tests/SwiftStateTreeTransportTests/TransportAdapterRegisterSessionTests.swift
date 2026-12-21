@@ -939,7 +939,9 @@ struct JoinStartEndTests {
         // answers; the arrivals tell it.
         await release(sc, expired: true)
         #expect(try await join.value == nil)
-        // Never queued: it got no item key (checked above), so it took no lane place.
+        // Never queued: after the admission returned it still has no item key, so it was never
+        // begun and took no lane place (the key is recorded right before the begin).
+        #expect(end.membershipItemKey == nil, "the ended attempt's start was begun")
         #expect(await sc.f.keeper.currentState().joins == 1)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
@@ -1127,10 +1129,12 @@ struct JoinStartEndTests {
         #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
         let after = await sc.f.adapter.membershipLanesForTesting()
         #expect(after.sessions[s3]?.queue == before.sessions[s3].map { Array($0.queue.dropFirst()) }, "the start didn't leave s3's queue: \(String(describing: after.sessions[s3]))")
-        // The owner's start commits and hands s3's lane to s3's disconnect, which decides in
-        // that entry, before the owner's keeper join (an owed command) lands: the disconnect
-        // voids the owner's join (#546 B3-1c PR 4 plan D7: no hold delays the detach any more).
-        // So only s1's OnJoin ran; the refused start adds none.
+        // The owner's start commits and hands s3's lane to s3's disconnect. The land lane is free,
+        // so the disconnect decides in that entry, before the owner's keeper join (an owed
+        // command) lands, and voids it (#546 B3-1c PR 4 plan D7: no hold delays the detach any
+        // more). So only s1's OnJoin ran; the refused start adds none. When another session's
+        // leave holds the land lane the join completes first and the disconnect leaves normally
+        // (`contendedStartThenDisconnectJoinsThenLeaves`): the land sees a consistent pair.
         sc.leaveGate.open()
         #expect(await sc.owner.value == 1, "the owner's join passed the disconnect queued behind it")
         #expect(sc.ownerAnswered.answered == false, "the voided owner's caller wasn't refused")
@@ -1215,7 +1219,9 @@ struct DisconnectPermanentEndTests {
         let port = AdapterTestPort(adapter: f.adapter)
         #expect(await port.leaveWork == 1, "control: A's owed work isn't outstanding")
         await f.adapter.onLandDestroyed()
-        // Answered in `.landEnded`'s handoff while the keeper's leave is still held.
+        // Answered in the permanent end's handoff while the keeper's leave is still held: the
+        // slot first, so a missing delivery fails here, not at the hang bound.
+        #expect(await port.disconnectsEndedDelivered == 1, "the held disconnect's caller wasn't answered .ended in the handoff")
         #expect(await withinHangBound { await disconnect.value }, "the held disconnect's caller didn't return at the permanent end")
         #expect(await port.membershipEnded)
         #expect(await f.adapter.membershipLanesForTesting().allFree, "an owner or a queue outlived the permanent end")
@@ -1244,6 +1250,7 @@ struct DisconnectPermanentEndTests {
                      "control: B's disconnect and the start didn't both queue")
         let joinsBefore = await f.keeper.currentState().joins
         await f.adapter.onLandDestroyed()
+        #expect(await port.disconnectsEndedDelivered == 2, "the callers weren't both answered .ended in the handoff")
         #expect(await withinHangBound { await disconnect.value }, "A's caller didn't return")
         #expect(await withinHangBound { await queuedDisconnect.value }, "B's queued caller didn't return")
         #expect(try await start.value == nil, "the start behind the held leave ran")
@@ -1276,6 +1283,7 @@ struct DisconnectPermanentEndTests {
         // The production input again (plan D18c's explicit duplicate).
         await f.adapter.endSessionTicketsForTeardown(permanent: true)
         #expect(await port.membershipEnded)
+        #expect(await port.membershipEndSteps == 1, "a second delivery latched the permanent end again")
         #expect(await port.disconnectsDecided == decided)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
         leave.open()
@@ -1291,6 +1299,7 @@ struct DisconnectPermanentEndTests {
         let queued = Task { [s2, c2] in await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
         try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "control: B never queued")
         await f.adapter.onLandDestroyed()
+        #expect(await port.disconnectsEndedDelivered == 2, "the callers weren't both answered .ended in the handoff")
         #expect(await withinHangBound { await queued.value }, "B's caller didn't return at the permanent end")
         #expect(await withinHangBound { await disconnect.value })
         leave.open()
@@ -1332,6 +1341,26 @@ struct DisconnectPermanentEndTests {
         #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the late disconnect left the player's state (#1740 s1)")
         #expect(await f.keeper.currentState().leaves == 0, "a disconnect after the permanent end called the keeper")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// Review s4 on #1740: an older connection's disconnect after the permanent end. Its caller
+    /// is answered `.ended`, and it ends nothing: the newer connection stays joined.
+    @Test("An older connection's disconnect after the permanent end is answered .ended and leaves the newer one joined")
+    func olderConnectionDisconnectAfterTheLatch() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let joined = try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a join under connection generation 2
+            playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: c1, sessionID: s1, authInfo: nil, connectionGeneration: 2,
+            joinResponse: RegisterSessionFixture.joinResponse)
+        try #require(joined != nil, "control: not joined")
+        await f.adapter.onLandDestroyed()
+        #expect(await withinHangBound { await f.adapter._onDisconnectImpl(sessionID: self.s1, clientID: self.c1, generation: 1) },
+                "the older connection's caller never returned")
+        #expect(await f.adapter.isJoined(sessionID: s1), "an older connection's disconnect ended the newer one")
+        #expect(await port.disconnectsDecided == 0)
+        #expect(await port.disconnectAnswers.isEmpty, "a caller's slot outlived its answer")
     }
 
     /// Point 3: the disconnect committed and prepared the joining session's waiter failure; the
@@ -1444,13 +1473,18 @@ struct DisconnectFlowRowsTests {
     /// the new session's entry or binding: the player ends bound to s2 alone. (A same session ID
     /// is refused while its tombstone lives, `EndedSessionSet`.) Mutant: let the old leave remove
     /// by player alone (D3), or free `.leaving` at the flow's exit (D1).
-    @Test("D1/D3: a reconnect on another session while the old leave is held ends bound to the new session")
-    func reconnectWhileTheLeaveIsHeld() async throws {
+    @Test("D1/D3: a reconnect on another session while the old leave is held ends bound to the new session",
+          arguments: [true, false])
+    func reconnectWhileTheLeaveIsHeld(leaveFirst: Bool) async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: p1)
-        let leave = TestGate()
-        defer { leave.open() }
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        let leave = TestGate(), keeperJoin = TestGate()
+        defer { leave.open(); keeperJoin.open() }
+        // The old leave and the reconnect's keeper join, each held at the keeper, so the row
+        // picks their order (Review s4 on #1740): no scheduling decides it.
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
+            .on(.leave, arrival: 1) { await leave.arrive() }
+            .on(.join, arrival: 1) { await keeperJoin.arrive() }.hook)
         let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         try #require(await leave.waitForArrivals(1), "control: the leave never held")
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
@@ -1459,8 +1493,16 @@ struct DisconnectFlowRowsTests {
                 playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
                 clientID: c2, sessionID: s2, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
         }
-        leave.open()
-        await disconnect.value
+        try #require(await keeperJoin.waitForArrivals(1), "control: the reconnect's join never reached the keeper")
+        if leaveFirst {
+            leave.open()
+            await disconnect.value
+            keeperJoin.open()
+        } else {
+            keeperJoin.open()
+            leave.open()
+            await disconnect.value
+        }
         #expect(try await join.value != nil, "the reconnect's join was refused")
         #expect(await f.adapter.membershipSessionIDs(for: p1) == [s2], "the player isn't bound to s2 alone")
         #expect(await f.entrySessionID(of: p1) == s2, "the old leave took the reconnect's entry")
@@ -1512,12 +1554,59 @@ struct DisconnectFlowRowsTests {
         }
         try #require(await leave.waitForArrivals(1))
         disconnect.cancel()
+        #expect(await port.disconnectAnswers == ["pending"], "the cancel answered the caller's slot")
         #expect(await port.leaveWork == 1)
         leave.open()
         try #require(await withinHangBound { _ = await disconnect.value }, "the cancelled caller never returned")
         #expect(await disconnect.value == 1, "the cancelled caller returned before the completion")
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await f.keeper.currentState().leaves == 1)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// #1740 MF2, the contended case of behaviour change 4 (maintainer's option 甲): another
+    /// session's leave holds `.membership` (`.leaving`), so a disconnect queued behind a join
+    /// start on session B gets B's lane at the start's exit but still waits for the land lane.
+    /// The start's keeper join lands first and binds; the disconnect then decides a joined
+    /// player and leaves normally: OnJoin, then OnLeave, as on main. The land sees a consistent
+    /// pair either way (the uncontended case voids the join: R2-h).
+    @Test("MF2: with the land lane held, a start then a disconnect on one session: OnJoin, then OnLeave")
+    func contendedStartThenDisconnectJoinsThenLeaves() async throws {
+        let f = await RegisterSessionFixture()
+        let pB = PlayerID("pB"), sB = SessionID("sB"), cB = ClientID("cB")
+        try await f.libraryJoin(s1, c1, as: p1)
+        let leave = TestGate(), entry = TestGate()
+        defer { leave.open(); entry.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        let leaveA = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await leave.waitForArrivals(1), "control: A's leave never held")
+        await f.adapter.onConnect(sessionID: sB, clientID: cB)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinStartEntry, arrival: 1) { await entry.arrive() }.hook)
+        let start = Task {
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a start beside a held leave
+                playerSession: PlayerSession(playerID: pB.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: cB, sessionID: sB, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
+        }
+        try #require(await entry.waitForArrivals(1), "control: the start never took B's lane")
+        let disconnectDone = TestGate()
+        disconnectDone.open()
+        let disconnectB = Task {
+            await f.adapter.onDisconnect(sessionID: sB, clientID: cB)
+            await disconnectDone.arrive()
+        }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[sB]?.queue.count == 1 }, "control: B's disconnect didn't queue behind the start")
+        let before = await f.keeper.currentState()
+        entry.open()
+        let joined = try await start.value
+        #expect(joined != nil, "the start wasn't bound while the land lane was held")
+        #expect(await f.keeper.currentState().joins == before.joins + 1, "B's OnJoin didn't run")
+        #expect(await AdapterTestPort(adapter: f.adapter).disconnectsDecided == 1, "B's disconnect decided while the land lane was held")
+        #expect(disconnectDone.arrivalCount == 0, "B's disconnect answered before A's leave")
+        leave.open()
+        await leaveA.value
+        #expect(await withinHangBound { await disconnectB.value }, "B's disconnect never returned")
+        #expect(await f.keeper.currentState().leaves == before.leaves + 2, "A's and B's OnLeave didn't each run once")
+        #expect(await f.adapter.membershipSessionIDs(for: pB).isEmpty)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 

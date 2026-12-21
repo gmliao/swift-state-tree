@@ -416,9 +416,11 @@ package struct AdapterMachine: FlowHost {
     package var freedSessionLanes: [SessionID] = []
     /// Whether an exit freed the `.membership` lane; drained with the session lanes.
     package var landLaneFreed: Bool = false
-    /// The land's permanent end (plan D6): set once by `.landEnded`, never cleared. No lane is
+    /// The land's permanent end (plan D6): set once by `.teardownEnds(permanent: true)`, never cleared. No lane is
     /// granted and no membership item but a join's start is admitted after it.
     package var membershipEnded: Bool = false
+    /// Steps that latched `membershipEnded` (plan D18c's witness: one, however many deliveries).
+    package var membershipEndSteps: Int = 0
     /// Disconnects whose `detach` committed (plan D16's witness): a playerless end counts too.
     package var disconnectsDecided: Int = 0
     /// Each session's armed flip timer (#1625 C3), by session: the arm its `.flipTimer` key

@@ -122,6 +122,33 @@ package struct AdapterTestPort: Sendable {
         get async { await Self.read(adapter) { $0.membershipEnded } }
     }
 
+    /// Steps that latched the permanent end (`AdapterMachine.membershipEndSteps`).
+    package var membershipEndSteps: Int {
+        get async { await Self.read(adapter) { $0.membershipEndSteps } }
+    }
+
+    /// Disconnect callers the permanent end answered `.ended`, counted in its handoff.
+    package var disconnectsEndedDelivered: Int {
+        get async { await adapter.disconnectsEndedDelivered }
+    }
+
+    /// Each outstanding disconnect caller's answer, by key order: "ended", "success", "failure"
+    /// or "pending" (plan D5's slots), read at once: a row asserts the answer before awaiting
+    /// the caller, so its failure doesn't depend on a hang bound (Review s4 on #1740).
+    package var disconnectAnswers: [String] {
+        get async { await Self.answers(adapter) }
+    }
+
+    private static func answers(_ adapter: isolated TransportAdapter) -> [String] {
+        adapter.disconnectSlots.keys.sorted().map { key -> String in
+            switch adapter.disconnectSlots[key]?.result {
+            case nil: "pending"
+            case .success?: "success"
+            case .failure(let error)?: (error as? MembershipItemRefused) == .ended ? "ended" : "failure"
+            }
+        }
+    }
+
     /// Disconnects' owed work outstanding (`HostWorkCategory.leave`, plan D9, D13b).
     package var leaveWork: Int {
         get async { await adapter.hostWork[.leave].outstanding }
