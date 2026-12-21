@@ -1400,12 +1400,14 @@ struct DisconnectFlowRowsTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1"), c2 = ClientID("c2")
     let s2 = SessionID("s2")
 
-    /// D1: the joined disconnect's leave owns s1's lane (`.leaving`) through the keeper's leave,
-    /// so a same-ID reconnect's join queues behind it: the leave runs first, then the join, and
-    /// the player ends bound to s1 with one live entry. Mutant: free both lanes at the flow's
-    /// exit (the join overtakes the leave, whose late removal takes the new entry).
-    @Test("D1: a same-ID reconnect's join waits for the held leave, then stays bound")
-    func sameIDReconnectJoinsAfterTheLeave() async throws {
+    /// D1/D3: the player reconnects on another session while its old session's leave is held
+    /// at the keeper. The join doesn't wait for `.membership` (a start takes only its session's
+    /// lane, #546 B3-3d D1); whatever order the two reach the keeper in, the old leave can't take
+    /// the new session's entry or binding: the player ends bound to s2 alone. (A same session ID
+    /// is refused while its tombstone lives, `EndedSessionSet`.) Mutant: let the old leave remove
+    /// by player alone (D3), or free `.leaving` at the flow's exit (D1).
+    @Test("D1/D3: a reconnect on another session while the old leave is held ends bound to the new session")
+    func reconnectWhileTheLeaveIsHeld() async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: p1)
         let leave = TestGate()
@@ -1413,23 +1415,18 @@ struct DisconnectFlowRowsTests {
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
         let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         try #require(await leave.waitForArrivals(1), "control: the leave never held")
-        await f.adapter.onConnect(sessionID: s1, clientID: c2)
-        let join = Task { [s1, c2, p1] in
-            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a same-ID reconnect behind the held leave
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let join = Task { [s2, c2, p1] in
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a reconnect beside the held leave
                 playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s1, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
+                clientID: c2, sessionID: s2, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
         }
-        let s1ID = s1
-        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[s1ID]?.queue.count == 1 },
-                     "control: the reconnect's join didn't queue behind the leave")
-        #expect(await f.keeper.currentState().joins == 1, "the reconnect's join ran before the leave")
         leave.open()
         await disconnect.value
         #expect(try await join.value != nil, "the reconnect's join was refused")
-        #expect(await f.keeper.currentState().leaves == 1)
-        #expect(await f.keeper.currentState().joins == 2)
-        #expect(await f.adapter.membershipSessionIDs(for: p1) == [s1], "the player isn't bound to s1 after the reconnect")
-        #expect(await f.entrySessionID(of: p1) == s1, "the old leave took the reconnect's entry")
+        #expect(await f.adapter.membershipSessionIDs(for: p1) == [s2], "the player isn't bound to s2 alone")
+        #expect(await f.entrySessionID(of: p1) == s2, "the old leave took the reconnect's entry")
+        #expect(await f.adapter.isJoined(sessionID: s2))
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
@@ -1453,7 +1450,7 @@ struct DisconnectFlowRowsTests {
         #expect(wrong.map { if case .applied(false) = $0 { true } else { false } } == true, "a wrong ticket completed: \(String(describing: wrong))")
         #expect(await f.adapter.membershipLanesForTesting().land.owner == .leaving(ticket), "a wrong ticket freed the leave's lanes")
         leave.open()
-        await first.value
+        #expect(await withinHangBound { await first.value }, "the first disconnect never returned")
         // A replacement owner: s2's disconnect, held at its own keeper leave.
         let second = TestGate()
         defer { second.open() }
@@ -1465,11 +1462,12 @@ struct DisconnectFlowRowsTests {
         #expect(duplicate.map { if case .applied(false) = $0 { true } else { false } } == true, "a duplicate completion applied")
         #expect(await f.adapter.membershipLanesForTesting().land.owner == owner, "a duplicate completion released the replacement's owner")
         second.open()
-        await replacement.value
+        #expect(await withinHangBound { await replacement.value }, "the replacement's disconnect never returned")
         #expect(await f.keeper.currentState().leaves == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
+    #if DEBUG
     /// D19: the disconnect's commit ends the join waiter's flip timer key (#1679 `endingKeys`),
     /// before its deadline; a later attempt under the same session ID arms its own, which lives.
     /// Mutant: don't end the arm in `detachApply` (the old key stays live).
@@ -1487,15 +1485,21 @@ struct DisconnectFlowRowsTests {
             await f.adapter.waitForJoinAnswerOwedIdleForTesting()
             return try #require(await f.adapter.flipArmForTesting(s1), "control: no flip arm")
         }
+        // A reused session ID joins again only once the ended-session set evicted it.
+        await f.adapter.setEndedSessionCapacityForTesting(1)
         let old = try await admit(c1)
         #expect(await f.adapter.isLiveKey(.flipTimer(old)), "control: the arm's key isn't live")
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         #expect(await !f.adapter.isLiveKey(.flipTimer(old)), "the disconnect left the old flip timer live")
+        // Another session's end evicts s1's tombstone.
+        await f.adapter.onConnect(sessionID: SessionID("evict"), clientID: ClientID("evict"))
+        await f.adapter.onDisconnect(sessionID: SessionID("evict"), clientID: ClientID("evict"))
         let new = try await admit(c2)
         #expect(new != old)
         #expect(await f.adapter.isLiveKey(.flipTimer(new)), "the reused ID's new arm isn't live")
         #expect(await !f.adapter.isLiveKey(.flipTimer(old)))
         await f.adapter.setJoinFlipHeldForTesting(false)
     }
+    #endif
 }
 
