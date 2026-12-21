@@ -952,9 +952,12 @@ package struct FlowRules: OptionSet, Sendable, Hashable {
 
 /// Per rule, one other plausible wrong implementation besides the switch's rev 0.3.3 one. Each is
 /// off by default; a mutation run turns one on in a debug build and must go red.
+///
+/// 128 bits (#1736): the 64 of `UInt64` were taken (bits 60–63 by #1679's mutants). `UInt128`
+/// needs macOS 15, the package's floor.
 package struct FlowMutations: OptionSet, Sendable, Hashable {
-    package let rawValue: UInt64
-    package init(rawValue: UInt64) { self.rawValue = rawValue }
+    package let rawValue: UInt128
+    package init(rawValue: UInt128) { self.rawValue = rawValue }
 
     /// `liveCallerCancel`: reads the core's cancel flag, which the cancel hop clears.
     package static let flagOnlyCancel = FlowMutations(rawValue: 1 << 0)
