@@ -108,7 +108,7 @@ struct StartReads: FlowValue {
     let item: MembershipItem
     let connectionLive: Bool?
     let attemptEnded: Bool
-    var mappingGeneration: UInt64? = nil
+    var startGeneration: UInt64? = nil
 }
 
 /// The adapter machine's behavior: its flows and what their workers read.
@@ -280,7 +280,7 @@ extension AdapterFlowBehavior {
                 // An absent socket does not refuse a direct start.
                 let generation = item.generation ?? (transport as? WebSocketTransport)?.joinGenerationSnapshot(item.session)
                 return StartReads(item: item, connectionLive: connectionLive, attemptEnded: end?.isEnded == true,
-                                  mappingGeneration: generation)
+                                  startGeneration: generation)
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, reads, _ in reads }
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, reads in
                 model.sessions.validateStart(reads)

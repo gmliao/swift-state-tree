@@ -49,23 +49,11 @@ extension AdapterMachine {
     }
 }
 
-/// Ledgerless harness transports can observe consumption without implementing a WebSocket index.
-protocol AdapterHarnessMappingSink: Transport {
-    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) async
-}
-
 /// A live adapter's port for a test harness.
 package struct AdapterTestPort: Sendable {
     let adapter: TransportAdapter
 
     package init(adapter: TransportAdapter) { self.adapter = adapter }
-
-    /// Exercise the real handoff, including a nested send from a keeper sync step.
-    static func decideMapping(
-        on adapter: isolated TransportAdapter, session: SessionID, player: PlayerID, generation: UInt64?
-    ) -> Bool {
-        adapter.checkedSend(.registerMappingForHarness(session, player, generation), in: adapter.domain)
-    }
 
     static func onNextSync(
         on adapter: isolated TransportAdapter, _ probe: @escaping @Sendable (isolated TransportAdapter) -> Void
@@ -164,7 +152,7 @@ package struct AdapterTestPort: Sendable {
 
     /// Runs a test hold's `body` parked: while `isHeld` is true, the work stopped at the hold is
     /// at rest for a settle. A row that holds the join answer's work (`.keeperJoinOutcome`,
-    /// `.registrationBound`) wraps its hold in this (`parked(on:)` for a `TestGate`); a hook that
+    /// `.joinFollowUpStarted`) wraps its hold in this (`parked(on:)` for a `TestGate`); a hook that
     /// only passes through doesn't, so it never counts as at rest (Review S2 on #1640).
     /// `isHeld` is read at each settle's busy count, synchronously: it must turn false in the
     /// segment that releases the hold (a gate's `open()`), so a settle after the release waits

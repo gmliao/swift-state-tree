@@ -67,7 +67,7 @@ enum SiteShapeLint {
         "onLandDestroyed": 2, // TransportAdapter+LandKeeperTransport.swift:131
         "performJoin": 2, // TransportAdapter.swift:3200
         "queueBehindDrain": 2, // TransportAdapter.swift:3984
-        "runJoinAnswerOwed/Task@13": 2, // TransportAdapter.swift:3745
+        "runJoinAnswerOwed/Task@7": 2, // TransportAdapter.swift:3739
         "runSyncLagTimerPass": 2, // TransportAdapter.swift:5196
         "startJoinWaiter": 2, // TransportAdapter.swift:2236
         "startSyncLagTracking": 2, // TransportAdapter.swift:5039

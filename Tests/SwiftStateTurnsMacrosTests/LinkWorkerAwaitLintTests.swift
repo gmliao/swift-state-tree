@@ -420,7 +420,7 @@ extension LinkWorkerAwaitLint {
         /// Calls from an arm, by the callee's base name, before the launcher names are known.
         var calls: [(launcher: Launcher, base: String, line: Int)] = []
         /// Names of functions that launch a task (`Task`, `Task.detached`, `addTask`, `async let`).
-        var launching: Set<String> = ["makeJoin", "enqueueMapping", "enqueue", "enqueueClose"]
+        var launching: Set<String> = ["makeJoin", "enqueue", "enqueueClose"]
         var problems: [String] = []
     }
 
@@ -666,8 +666,6 @@ extension LinkWorkerAwaitLint {
                          why: "#1703 waits for one keeper outcome and submits the keyed answer even on a lost advance"),
         CommandKey(path: adapterPath, command: "flipTimedOut"):
             CommandTasks(tasks: [[]], why: "One actor job logs both the event loss and timeout after handoff so user handlers cannot re-enter under C5"),
-        CommandKey(path: adapterPath, command: "registerMapping"):
-            CommandTasks(tasks: [], why: "Only submit a marker to the writer"),
         CommandKey(path: adapterPath, command: "supersedeClose"):
             CommandTasks(tasks: [[]],
                          why: "After handoff the actor logs and launches the close without waiting for the transport"),
@@ -697,8 +695,6 @@ extension LinkWorkerAwaitLint {
         Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
             "Reaches attemptEnd.endFlip → the router's own Task (LandRouter:1255). "
             + "The explicit listing covers the callback that a one-hop scan can miss.",
-        Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
-            "Feed the marker to the existing FIFO consumer",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "self.launchSupersedeClose"):
             "Close only the captured generation and update tracking through a weak adapter reference",
         Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueue"):
@@ -770,8 +766,8 @@ struct CommandTaskAwaitLintTests {
         func runOwed(_ commands: [AdapterMachine.Owed]) {
             for command in commands {
                 switch command {
-                case .registerMapping(let session, let player, let generation):
-                    outboundWriter.enqueueMapping(session, for: player, generation: generation)
+                case .finalClose(let session, let player, let generation):
+                    outboundWriter.enqueueClose(session, for: player, generation: generation)
                 case .supersedeClose(let session, let generation, let refused):
                     if hasDenial { outboundWriter.enqueue(frames) } else { outboundWriter.enqueueClose(closing) }
                     if refused {
@@ -783,7 +779,7 @@ struct CommandTaskAwaitLintTests {
                         continue
                     }
                     let handle = keeper.makeJoin(key)
-                    outboundWriter.enqueueMapping(key.session, for: player, generation: generation)
+                    outboundWriter.enqueueClose(key.session, for: player, generation: generation)
                     Task {
                         let outcome = await joinOutcomeWithoutThrowing(handle)
                         await adapter.joinAnswered(key, outcome)
@@ -816,8 +812,8 @@ struct CommandTaskAwaitLintTests {
     """
 
     static let sanctioned: [Lint.CommandKey: Lint.CommandTasks] = [
-        Lint.CommandKey(path: path, command: "registerMapping"):
-            Lint.CommandTasks(tasks: [], why: "Mapping uses the writer"),
+        Lint.CommandKey(path: path, command: "finalClose"):
+            Lint.CommandTasks(tasks: [], why: "Final close uses the writer"),
         Lint.CommandKey(path: path, command: "supersedeClose"):
             Lint.CommandTasks(tasks: [["transport.closeWithoutThrowing"]], why: "the one port the close exists for, wrapped so it can't throw"),
         Lint.CommandKey(path: path, command: "startJoin"):
@@ -832,10 +828,11 @@ struct CommandTaskAwaitLintTests {
     // only two of the repository's commands (its other arms are its own), so a launcher listed for
     // a repository-only command isn't stale here.
     static let launchers: [Lint.Launcher: String] = Lint.commandLaunchers.filter {
-        ["registerMapping", "supersedeClose"].contains($0.key.command) && $0.key.callee != "self.launchSupersedeClose"
+        ["supersedeClose"].contains($0.key.command) && $0.key.callee != "self.launchSupersedeClose"
     }.merging([
-        Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
-            "Publish mapping only after a successful advance",
+        Lint.Launcher(path: path, command: "finalClose", callee: "outboundWriter.enqueueClose"): "Queue the final close",
+        Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueClose"):
+            "Publish close only after a successful advance",
         Lint.Launcher(path: path, command: "startJoin", callee: "keeper.makeJoin"):
             "the keeper join's own work, launched by the keeper; its outcome is awaited through the handle",
     ]) { _, value in value }
@@ -857,7 +854,7 @@ struct CommandTaskAwaitLintTests {
     func fixturePasses() {
         #expect(Self.check() == [])
         let scan = Lint.scanCommands([(Self.path, Self.arms), (Self.keeperPath, Self.keeper)])
-        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "registerMapping")] == [])
+        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "finalClose")] == [])
         #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "keeperLeave")] == [["core.disconnectEnds", "leaveWithoutThrowing", "core.leaveCompleted"]])
         #expect(scan.launching.contains("makeJoin") && scan.launching.contains("enqueue"))
     }
@@ -912,11 +909,11 @@ struct CommandTaskAwaitLintTests {
     func movedToAnotherArm() {
         let task = "                    if refused {\n                        Task { await transport.closeWithoutThrowing(session, generation) }\n                    }\n"
         var source = Self.edited(task, "")
-        let mapping = "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n"
+        let mapping = "outboundWriter.enqueueClose(session, for: player, generation: generation)\n"
         source = source.replacingOccurrences(of: mapping, with: mapping + task)
         let findings = Self.check(source)
         #expect(findings.count == 2, "\(findings)")
-        #expect(findings.contains { $0.contains("[registerMapping]") && $0.contains("its entry lists") }, "\(findings)")
+        #expect(findings.contains { $0.contains("[finalClose]") && $0.contains("its entry lists") }, "\(findings)")
         #expect(findings.contains { $0.contains("its entry lists") && $0.contains("[supersedeClose]") }, "\(findings)")
     }
 
@@ -975,8 +972,8 @@ struct CommandTaskAwaitLintTests {
          "await core.leaveCompleted(ticket, outcome)\n", "await core.leaveCompleted(ticket, outcome)\n                    Task { await extra() }\n",
          "inside a task"),
         ("an async closure outside a task",
-         "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n",
-         "outboundWriter.enqueueMapping(session, for: player, generation: generation)\n                    writer.onDrained { await extra() }\n",
+         "outboundWriter.enqueueClose(session, for: player, generation: generation)\n",
+         "outboundWriter.enqueueClose(session, for: player, generation: generation)\n                    writer.onDrained { await extra() }\n",
          "outside a task"),
     ] as [(String, String, String, String)])
     func escapingSpawns(_ name: String, _ old: String, _ new: String, _ fragment: String) {
@@ -986,9 +983,9 @@ struct CommandTaskAwaitLintTests {
 
     @Test("Arms that name no single case fail", arguments: [
         ("a default arm", "                case .keeperLeave(let plan, let ticket):", "                default:\n                    break\n                case .keeperLeave(let plan, let ticket):", "`default:`"),
-        ("two patterns", "                case .registerMapping(let session, let player, let generation):",
-         "                case .registerMapping(let session, let player, let generation), .other(let session, let player, let generation):", "2 patterns"),
-        ("no case name", "                case .registerMapping(let session, let player, let generation):",
+        ("two patterns", "                case .finalClose(let session, let player, let generation):",
+         "                case .finalClose(let session, let player, let generation), .other(let session, let player, let generation):", "2 patterns"),
+        ("no case name", "                case .finalClose(let session, let player, let generation):",
          "                case let value where value.isMapping:", "names no command case"),
     ] as [(String, String, String, String)])
     func unattributedArms(_ name: String, _ old: String, _ new: String, _ fragment: String) {
@@ -1012,9 +1009,9 @@ struct CommandTaskAwaitLintTests {
         let hidden = Self.check(source + "\n" + helper)
         #expect(hidden.contains { $0.contains(Self.path) && $0.contains("[startJoin]") && $0.contains("hidden") })
         var entries = Self.sanctioned
-        let key = Lint.CommandKey(path: Self.path, command: "registerMapping")
+        let key = Lint.CommandKey(path: Self.path, command: "finalClose")
         entries[key] = Lint.CommandTasks(tasks: [], why: " ")
-        #expect(Self.check(sanctioned: entries).contains { $0.contains(Self.path) && $0.contains("[registerMapping]: missing command reason") })
+        #expect(Self.check(sanctioned: entries).contains { $0.contains(Self.path) && $0.contains("[finalClose]: missing command reason") })
         var launchers = Self.launchers
         let launcher = Lint.Launcher(path: Self.path, command: "startJoin", callee: "keeper.makeJoin")
         launchers[launcher] = ""

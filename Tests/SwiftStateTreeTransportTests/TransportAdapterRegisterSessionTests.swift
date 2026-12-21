@@ -1274,7 +1274,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await disconnect.value })
         let decided = await port.disconnectsDecided
         // The production input again (plan D18c's explicit duplicate).
-        await f.adapter.endMembershipForLand()
+        await f.adapter.endSessionTicketsForTeardown(permanent: true)
         #expect(await port.membershipEnded)
         #expect(await port.disconnectsDecided == decided)
         #expect(await f.adapter.membershipLanesForTesting().allFree)

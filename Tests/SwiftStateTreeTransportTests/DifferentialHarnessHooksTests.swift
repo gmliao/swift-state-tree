@@ -378,13 +378,11 @@ struct DifferentialHarnessHooksTests {
         let join = Task { try await h.join(session, player: "p1") }
         #expect(await gate.waitForArrivals(1), "the join reached keeperJoinReturned")
         // Admission has not bound the session yet. Only a bound decision queues its mapping.
-        #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")).isEmpty)
         gate.open()
         try await join.value
         await h.router.waitForNoPendingFlipForTesting()
         // The writer publishes the mapping after the answer.
         await h.adapter.waitForOutboundIdleForTesting()
-        #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")) == [session])
         #expect(await !h.adapter.admittedNotRegisteredForTesting(session))
         #if DEBUG
         typealias Key = TransportAdapter.JoinAttemptKey

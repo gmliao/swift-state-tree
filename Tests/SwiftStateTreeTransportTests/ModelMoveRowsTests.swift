@@ -131,7 +131,7 @@ struct ModelMoveRowsTests {
         item.generation = 1
         sessions.joinStarts[1] = JoinStartProjection(sessionID: s, clientID: ClientID("c"),
                                                      connectionGeneration: 1, joinAttempt: nil)
-        let reads = StartReads(item: item, connectionLive: true, attemptEnded: false, mappingGeneration: 1)
+        let reads = StartReads(item: item, connectionLive: true, attemptEnded: false, startGeneration: 1)
         guard case .refuse(JoinStartRefusal.alreadyJoined(let bound)) = sessions.validateStart(reads) else {
             Issue.record("control: the session was not bound")
             return

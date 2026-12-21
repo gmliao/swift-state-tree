@@ -16,7 +16,6 @@ package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
         case startJoin(StartJoin)
-        case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case flipTimedOut(session: SessionID, ticket: SessionTicket)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
         /// A final frame and its close, one writer element (`frame` nil: the close behind the
@@ -38,8 +37,7 @@ package struct AdapterMachine: FlowHost {
     }
 
     package enum Input: Sendable {
-        /// A decision without competing output. Production joins register only after binding.
-        case registerMappingForHarness(SessionID, PlayerID, UInt64?)
+        case supersedeCloseForHarness(SessionID)
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -76,11 +74,6 @@ package struct AdapterMachine: FlowHost {
         /// answered at the chain's commit (`detach`) or its refusal; a committed end's caller then
         /// waits on its answer slot until the owed work finished (plan D5).
         case disconnect(MembershipItem)
-        /// The adapter's land was destroyed (#546 B3-1c PR 4, plan D6 and rev 0.4.1): the
-        /// membership ends for good. Every outstanding disconnect is decided `.ended` once, its
-        /// parked flow ends, and no lane is granted from here on. Sent before the teardown's
-        /// ticket sweep; a second one does nothing.
-        case landEnded
         /// A join answer's owed leave of a closed admission's entry returned (#546 B3-3d 1c-2c,
         /// §R5.5 terminal): the player's last-session clear is its completion, made by the flush
         /// in a segment that reads the player's sessions then.
@@ -266,8 +259,11 @@ package struct AdapterMachine: FlowHost {
         case closeEnds([SessionID]?)
         /// The land's teardown, one step (#546 B3-1c PR 1 commit 4d): every ticket, the
         /// membership epoch, every lag record and inbound queue, and the failed marks of the
-        /// joins in `failing`. `.count` of the inbound frames dropped.
-        case teardownEnds(failing: [SessionID])
+        /// joins in `failing`. `.count` of the inbound frames dropped. `permanent`: the adapter's
+        /// land was destroyed (#546 B3-1c PR 4, plan D6): the step first ends the membership for
+        /// good (`endMembershipForLand`: every outstanding disconnect decided `.ended` once, its
+        /// parked flow ended, no lane granted from here on); a second one does nothing more.
+        case teardownEnds(failing: [SessionID], permanent: Bool)
         /// A terminal lag close (4010, 4011) and the session's close end, one step (#1711 r1):
         /// the lag record's close, then `AdapterSessions.closeEnd` and the inbound queue's end.
         /// `.closeEnds`, empty when the lag close didn't apply (untracked, or closing already).
@@ -502,8 +498,8 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
-        case let .registerMappingForHarness(session, player, generation):
-            turn.owe(.registerMapping(session, player, generation: generation))
+        case .supersedeCloseForHarness(let session):
+            turn.owe(.supersedeClose(session, generation: nil, denial: nil))
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).
@@ -550,8 +546,6 @@ package struct AdapterMachine: FlowHost {
             flowRoute(input, &turn)
         case .membership(let item), .disconnect(let item):
             beginMembership(item, &turn)
-        case .landEnded:
-            endMembershipForLand(&turn)
         case let .joinAnswerLeaveCompleted(session, player):
             if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
             turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
@@ -742,7 +736,8 @@ package struct AdapterMachine: FlowHost {
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
-        case .teardownEnds(let failing):
+        case let .teardownEnds(failing, permanent):
+            if permanent { endMembershipForLand(&turn) }
             _ = sessions.apply(.endAllTickets)
             endMembershipEpoch(&turn)
             lag.removeAll()

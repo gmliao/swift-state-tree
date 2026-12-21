@@ -659,7 +659,6 @@ extension TakeoverRetiresOldSessionTests {
         case .success(let outcome): Issue.record("the join's end answered \(String(describing: outcome)) for an admission a teardown ended")
         case .failure(let error): #expect(error as? JoinFlipError == .landClosed, "\(error)")
         }
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
         // The in-step bind's generation is undone at the end's ticket-ended exit (the not-flipped
         // branch; mini's M-2b-undo survivor on #1564): the teardown ends no session state.
         #expect(await adapter.knownConnectionGeneration(of: id) == nil, "the in-step bind's generation outlived the ended admission")
@@ -757,7 +756,6 @@ extension TakeoverRetiresOldSessionTests {
         // The close was the join's answer: the router reads this mark and sends nothing more.
         #expect(attemptEnd.isAnsweredByClose, "a join ended by its session's close wasn't marked as answered by it")
         #expect(await adapter.joinEndStateForTesting(id).ended)
-        #expect(await !transport.playerSessionsForTesting(player).contains(id))
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
         // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
         try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
@@ -927,7 +925,7 @@ extension TakeoverRetiresOldSessionTests {
     /// - The teardown before the decision (`.joinAnswerStep`): the ticket is ended and the
     ///   teardown failed the waiter, so the join is answered the land's closing, nothing is
     ///   registered on the transport and the entry is left.
-    /// - After a bound decision, before its owed commit (`.registrationBound`): the join was
+    /// - After a bound decision, before its owed commit (`.joinFollowUpStarted`): the join was
     ///   answered bound, the commit registers the mapping, and the waiter carries the land's
     ///   closing; the session stays bound, consistently with the adapter's membership, until
     ///   the land's removal closes it.
@@ -940,27 +938,24 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the tickless join flips in its OnJoin turn's sync
         // phase otherwise, before the teardown.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(beforeTheDecision ? .joinAnswerStep : .registrationBound) { await held.arrive() })
+        await adapter.installHolds(HoldRegistry.at(beforeTheDecision ? .joinAnswerStep : .joinFollowUpStarted) { await held.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
                 joinAttempt: 1)
         }
         try #require(await held.waitForArrivals(1))
-        try #require(await transport.playerSessionsForTesting(player).isEmpty)
         await adapter.endSessionTicketsForTeardown()
         #expect(await adapter.sessionTicketForTesting(id) == nil)
         held.open()
         if beforeTheDecision {
             await #expect(throws: JoinFlipError.landClosed) { _ = try await join.value }
             await adapter.waitForJoinAnswerOwedIdleForTesting()
-            #expect(await transport.playerSessionsForTesting(player).isEmpty, "a join answered landClosed was registered")
             #expect(await keeper.entrySession(for: player) == nil, "the closed join's entry stayed")
         } else {
             #expect(try await join.value?.playerID == player)
             await adapter.waitForJoinAnswerOwedIdleForTesting()
             await adapter.waitForOutboundIdleForTesting()
-            #expect(await transport.playerSessionsForTesting(player) == [id])
             await #expect(throws: JoinFlipError.landClosed) { try await adapter.awaitJoined(sessionID: id) }
         }
         await keeper.forceShutdown()
@@ -1074,7 +1069,6 @@ extension TakeoverRetiresOldSessionTests {
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
         try await stepper?.step()
         try #require(await gate.waitForArrivals(1))
-        try #require(await transport.playerSessionsForTesting(player).isEmpty)
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         gate.open()

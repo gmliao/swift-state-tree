@@ -23,34 +23,34 @@ Status: open · rev 0.1 (Review's rulings on Q1–Q4 folded in; see Rev 0.1) · 
   - The adapter's own expansion (it moves to a package `OutboundTarget`, D1, and keeps its behavior) of player and broadcast targets through its membership (`TransportAdapter+Outbound.swift` `sessionIDs(for:)`, `EventSendingPipeline`). That is the land's route and it stays.
   - The ledger (`liveConnections`, `isLiveConnection`, `joinGenerationSnapshot`, `connectionGeneration(for:)`), and the frame generation stamp.
 
-## 2. Census (P1, at `db669e1ac`)
+## 2. Census (P1, at `5cb39bdcc`)
 
-Line numbers are at `db669e1ac`; §6 reruns them at PR 3's merge commit.
+Rev 0.2. P1 at the PR 3 merge changes only line numbers in production. The marker still has exactly the two control outcomes in D3.
 
 ### 2.1 Requirements and their callers
 
 | Deleted requirement or symbol | Definition | Production callers | Notes |
 |---|---|---|---|
 | `Transport.send(_:to:)` / `sendBatch(_:)` with `.player`, `.broadcast`, `.broadcastExcept` | `Transport.swift:42/48`; WST `send` :481, arms :493/:502/:507; `dispatchBatch` :520, arms :530/:538/:542 | **none** (A3: the only production `send` is `Tools/AutobahnEcho/main.swift:35`, `.session`) | The requirements stay, with the session-only enum: `Transport`'s default `sendSessionFrames` (`Transport.swift:160`) forwards `.session` frames through `sendBatch`. The three cases leave the enum (D1), so WST's arms and every match on them go at compile time (A6) |
-| `WebSocketTransport.playerSessions` | WST:248 | readers: WST:494, :531 (the two arms above); writers: :391 (`stop`), :639–643 (disconnect removal), :687 (`registerSession`) | test hook `playerSessionsForTesting` WST:708, also read by `admittedNotRegisteredForTesting` TA:5074 |
+| `WebSocketTransport.playerSessions` | WST:248 | readers: WST:494, :531 (the two arms above); writers: :391 (`stop`), :639–643 (disconnect removal), :687 (`registerSession`) | test hook `playerSessionsForTesting` WST:708, also read by `admittedNotRegisteredForTesting` TA:5125 |
 | `WebSocketTransport.registerSession(_:for:)` (**public**) and `registerSession(_:for:connectionGeneration:)` (package) | WST:672, :680 | the writer's consumer OW:219 (package form); **no** Sources, Examples or Tools caller of the public form | `CountingTransport.registerSession` (Benchmarks :36) is that type's own method, uncalled (§2.3) |
 | counters `mappingAttempts`, `lateMappingCommits`; `mappingRecordCountForTesting` | WST:255, :257, :693 | none in production; tests only (§3) | |
 | `lastMissingPlayerLogAt`, `logDropMissingPlayer` | WST:259, :1067–1078; reset at :688 | the `.player` arms only | |
 | `mapSession` / `commitMapping` / owner-keyed `unregisterSession` | gone at `db669e1ac` (PR 3 D5 deletes the hold API) | — | If PR 3's merge commit still has any of them, they go here too |
-| 0b's owed `.registerMapping(SessionID, PlayerID, generation:)` and `.registerMappingForHarness` | `AdapterMachine.swift:19`, :31; harness step :466–467 | `runOwed` arm TA:310–311; option B's marker TA:3700–3701 | 0b merges as it is; this PR removes both cases and the arm |
-| `OutboundElement.mapping`, `enqueueMapping`, the consumer arm, `mappingHolds:` | OW:69, :320–321, :216–221, :200; passed at TA:1546 | TA:311, TA:3701 | The consumer arm holds `.registrationBound` (OW:217): see §4 D2 |
+| 0b's owed `.registerMapping(SessionID, PlayerID, generation:)` and `.registerMappingForHarness` | `AdapterMachine.swift:19`, :31; harness step :470–471 | `runOwed` arm TA:310–311; option B's marker TA:3739–3740 | 0b merges as it is; this PR removes both cases and the arm |
+| `OutboundElement.mapping`, `enqueueMapping`, the consumer arm, `mappingHolds:` | OW:69, :320–321, :216–221, :200; passed at TA:1555 | TA:311, TA:3740 | The consumer arm holds `.registrationBound` (OW:217): see §4 D2 |
 | `AdapterHarnessMappingSink` / `recordMapping` / `AdapterTestPort.decideMapping` | `AdapterTestPort.swift:50–51`, :61–65 | OW:220–221; tests (§3) | |
-| option B's marker | TA:3694–3702 (`runJoinAnswerOwed` enqueues the mapping for a bound decision) | its result feeds TA:3482–3483 (`droppedAfterFinish` → `landClosed`) | The landClosed answer stays, from another source: §4 D3 |
+| option B's marker | TA:3733–3741 (`runJoinAnswerOwed` enqueues the mapping for a bound decision) | its result feeds TA:3521–3522 (`droppedAfterFinish` → `landClosed`) | The landClosed answer stays, from another source: §4 D3 |
 | `TransportAdapterHoldPoint.registrationBound` | TA:96 | OW:217 | §4 D2 |
 
 ### 2.2 Kept, renamed or re-pointed (not deleted)
 
 | Symbol | Where | Why it stays | Change |
 |---|---|---|---|
-| `mappingRequested: UInt64??` | `AdapterMachine+Sessions.swift:99`, `+Membership.swift:84`; written at `+Sessions.swift:362` | It holds the start's ledger generation: the outer nil means not asked, the inner nil a ledgerless direct join. `connectionGenerations` (TA:2921, :2946) and `ledgerEnded` (TA:3442, :3559, :1949) read it through `mappedGeneration` | Rename to `startGeneration` (and `mappedGeneration` → `startConnectionGeneration`) in the same PR: the name no longer describes a mapping (Q4) |
+| `mappingRequested: UInt64??` | `AdapterMachine+Sessions.swift:99`, `+Membership.swift:84`; written at `+Sessions.swift:358` | It holds the start's ledger generation: the outer nil means not asked, the inner nil a ledgerless direct join. `connectionGenerations` (TA:2950, :2975) and `ledgerEnded` (TA:3481, :3598, :1961) read it through `mappedGeneration` | Rename to `startGeneration` (and `mappedGeneration` → `startConnectionGeneration`) in the same PR: the name no longer describes a mapping (Q4) |
 | `StartReads.mappingGeneration` | `TransportAdapter+Flows.swift:122`, :301–303 | the same value at the ledger read | Rename with the above |
 | `InTurnJoinDecision.transportRegistered`, `.markJoinRegistered` | `+Sessions.swift:173`, :237, :441–443; TA:3643 | It means "the bind ran", the flip's readiness | Keep the semantics; renaming is optional (Q4) |
-| `admittedNotRegisteredForTesting` | TA:5071–5077 | It is used by rows that stay (§3, group K) | Drop the `playerSessionsForTesting` read; answer from the model alone |
+| `admittedNotRegisteredForTesting` | TA:5122–5128 | It is used by rows that stay (§3, group K) | Drop the `playerSessionsForTesting` read; answer from the model alone |
 | `JoinTimeout` lifecycle `.mapping` | `JoinTimeout.swift:146` | It is the pre-keeper stage, now the ledger read | Rename to `.ledgerRead` (Q4) |
 
 ### 2.3 Conformers to update
@@ -62,11 +62,11 @@ Line numbers are at `db669e1ac`; §6 reruns them at PR 3's merge commit.
 | `Examples/GameDemo/.../EncodingBenchmark/CountingTransport` + `ViewCapture.target(_:)` | counts and captures any target; `ViewCapture` switches on all four cases (:40–43) | `ViewCapture` keeps the `.session` arm only (:42–43 go) |
 | `KeeperStepBench/StepWorkload` | `send` is a no-op | none |
 | about 60 test transports (Tests, Demo, GameDemo) | count, record `"\(target)"`, or nothing; they only ever get `.session`, through the default `sendSessionFrames` | Most need no change. A6 lists the ones that match the deleted cases, which drop those arms: `AtomicPatternIndexAdapterTests:70`, `EventFramePackBytesTests:57`, `TransportAdapterDebugFreezeTests:141–142`, `TransportAdapterMergedBroadcastTests:125–126`. `SupersedeCloseOrderTests`' `OrderedCloseRecordingTransport` drops its `AdapterHarnessMappingSink` conformance (§3) |
-| the adapter (not a conformer) | `EventSendingPipeline.swift:103–146` builds a transport `EventTarget`; `TransportAdapter+Outbound.swift` `sessionIDs(for:)` (:224–226) expands it; TA:4542, :4566, :4607 consume it | All move to the package `OutboundTarget` (D1). `TransportAdapterJoiningAdmissionTests:238–244` calls `sessionIDs(for:)` with the new type |
+| the adapter (not a conformer) | `EventSendingPipeline.swift:103–146` builds a transport `EventTarget`; `TransportAdapter+Outbound.swift` `sessionIDs(for:)` (:224–226) expands it; TA:4592, :4617, :4658 consume it | All move to the package `OutboundTarget` (D1). `TransportAdapterJoiningAdmissionTests:238–244` calls `sessionIDs(for:)` with the new type |
 
 ## 3. Test rows
 
-The rows come from P1 part B, 68 lines over 17 files. Each row has one disposition:
+The rows come from P1 part B, 69 lines over 17 files. Each row has one disposition:
 - **R, retired:** the row guards the map itself, so its property can't occur any more. Its lineage says what it guarded.
 - **K, kept:** the row guards a binding, keeper or ledger property, and the map was only one of its observations. The mapping assertion goes and the rest stays.
 - **S, re-seated:** the row holds `.registrationBound` to sit "after the bound decision". The hold moves to D2's new seam, and what the row asserts about the map goes.
@@ -82,13 +82,12 @@ The rows come from P1 part B, 68 lines over 17 files. Each row has one dispositi
 | `BindFenceTests:442` "r7b: public registration immediately activates the mapping" | the public `registerSession` contract | The API is removed |
 | `BindFenceTests:452` "r7c: a late mapping cannot attach to a replacement connection" | the mapping's generation fence (#549, B3-4 row e) | No mapping. The frame stamp and the ledger keep fencing frames and binds |
 | `BindFenceTests:461` "stop drops every active mapping" | `stop`'s cleanup of the map | No map |
-| `AdapterLateRegistrationTests:102` "…leaves no mapping of its own, and the newer one stays" | #1274: an undo spares a newer connection's mapping | No mapping to undo |
 | `JoinEndChainTests:338` "A bind refused after the transport mapped the player leaves no mapping of the session" | A refused bind's mapping kept routing player sends to a dropped session | No transport routing by player |
 | `JoinEndChainTests:496` "r18: only the bound end registers a mapping" (×3 args) | option B: only a bound decision queues the marker | No marker |
 | `JoinEndChainTests:545` "r18: a denied join never registers or receives a player send" | r18/F1 and #1710: a public send during `CanJoin` must not reach a denied joiner | The public player route is gone |
 | `JoinEndChainTests:1192` "A public WebSocket player send can reach the old socket before its takeover close" | #1710's bypass, pinned to turn red once ordered | The bypass is deleted, which resolves #1710 |
 | `SupersedeCloseOrderTests:734` "FIFO: public player routing changes only at marker consumption" (×2) | option B: the routing change happens at the marker's FIFO position | No marker, no routing |
-| `SupersedeCloseOrderTests:999` "A ledgerless transport observes the nil-generation mapping only at FIFO consumption" | the harness sink's view of the marker | No marker, no sink |
+| `SupersedeCloseOrderTests:1006` "A ledgerless transport observes the nil-generation mapping only at FIFO consumption" | the harness sink's view of the marker | No marker, no sink |
 | `BindFenceTests:378` r2b direct, **second arm** (`.registrationBound`; rev 0.1, Q2) | the marker registered only the decision's connection, never a replacement socket | With no transport map there is no registration to fence |
 | `WebSocketTransportRegisterSessionTests` (whole suite: :32, :42, :56, :65, :90, :97, :104) | `registerSession`'s contract: connected only (#549), the generation (B3-4 row e), the disconnect race | The API is removed. The connected/generation facts the suite also shows are the ledger's, which `isLiveConnection` rows pin |
 
@@ -98,11 +97,17 @@ The rows come from P1 part B, 68 lines over 17 files. Each row has one dispositi
 
 ### 3.2 Kept (K): the mapping assertion goes
 
+- **For Review: rows the census missed.** `JoinAnswerWindowLeakTests:78` now parks the deliberate hold because D2 moved it from the writer to `.joinFollowUp`.
+- **For Review: rows the census missed.** `TransportAdapterMembershipTests:297` accepts only sessionB. `JoinFlipBeforeCommitTests` checks the first action reply on the bound connection instead of the two-element marker backlog. Its F1 row still holds arrival 1 without parking and expects the busy owner to be join answer work.
+- **For Review: rows the census missed.** `SupersedeCloseOrderTests:979` retains the direct ledgerless join and checks the returned session and player. The sink observations go.
+
+- `AdapterLateRegistrationTests:102–138` moves from R to K because #1711 F2 also guards the undo mailbox takes, flipped success, ledger refusal and empty membership. Remove the s2 registration and map observations including `mappingAttempts == 1` at :136.
+
 - `BindFenceTests:378` r2b direct, **first arm** (`beforeDecision`, `.joinAnswerStep`): it keeps the bind's own fence (`endedConnectionBindsRefused == 1`, the empty membership) and drops its `playerSessionsForTesting`/`mappingAttempts` lines (rev 0.1, Q2).
 - `BindFenceTests:146` r2; :210 r1s; :262 r1t control (`lateMappingCommits == 0`); :346 r3 (`mappingRecordCountForTesting() == 0`); :369 r2b on the join's end; :404 r2c.
-- `JoinEndChainTests:173` E1; :208 E2; :428 r19; :450 r19b; :576 r18 refused concurrent start (`mappingAttempts == 0`); :647 X2 (×2); :706 x2; :740 x2c; :765 d1; :816 d1b; :878 x3; :1075 Cell 6; :1247 J9/J12/J13 (×3); :1313 J15 (rewritten with D3, which keeps its `landClosed` answer).
+- `JoinEndChainTests:173` E1; :208 E2; :428 r19; :450 r19b; :576 r18 refused concurrent start (`mappingAttempts == 0`); :647 X2 (×2); :706 x2; :740 x2c; :765 d1; :816 d1b; :878 x3; :1075 Cell 6; :1247 J9/J12/J13 (×3); :1382 J15 (rewritten with D3, which keeps its `landClosed` answer).
 - `JoinFlipBeforeCommitTests:203` (×2).
-- `RoutedJoinSupersededTests:1860`.
+- `RoutedJoinSupersededTests:1865`.
 - `TakeoverRetiresOldSessionTests:662` (×2), :761, :1078.
 - `DifferentialHarnessHooksTests:383`.
 - `DiffLeaveTurnTests:85` (NIO) and `TransportAdapterJoinFlipTests:825` use `admittedNotRegisteredForTesting`: unchanged rows, through the hook's model-only answer (§2.2).
@@ -121,7 +126,12 @@ Each of these states its property in its name without the map: the join binds no
 
 ### 3.4 Rewritten (W) and unchanged (U)
 
-- **W, `SupersedeCloseOrderTests:921`** "Refusal uses the keeper note credit even with a full ordinary mailbox": `refusedOwed([.registerMapping(…)])` (DEBUG) and `decideMapping` (release) use the mapping as an arbitrary owed command. They take another `AdapterMachine.Owed` case (`.supersedeClose`), or a harness step that owes one.
+- `scripts/fortesting-baseline.txt`: mechanical update for the two removed WebSocketTransport test hooks.
+
+- **W, ModelMoveRowsTests.swift:134** — mechanical rename of `mappingGeneration` to `startGeneration`.
+- **W, JoinAttemptLifecycleTests.swift** — mechanical rename of `.mapping` to `.ledgerRead`.
+
+- **W, `SupersedeCloseOrderTests:926`** "Refusal uses the keeper note credit even with a full ordinary mailbox": `refusedOwed([.registerMapping(…)])` (DEBUG) and `decideMapping` (release) use the mapping as an arbitrary owed command. They take another `AdapterMachine.Owed` case (`.supersedeClose`), or a harness step that owes one.
 - **W, `SupersedeCloseOrderTests:107`:** `OrderedCloseRecordingTransport` drops `AdapterHarnessMappingSink`.
 - **W, `LinkWorkerAwaitLintTests`:** the scanner's seed `launching` set (:428) drops `"enqueueMapping"`. The fixtures :770 / :912 / :975 / :986–988 swap the `.registerMapping` arm and the `enqueueMapping` text for another command (`.supersedeClose` / `enqueueClose`). They test the lint, not the mapping. If the lint's real-source pins count the `.registerMapping` arm, they go down by one.
 - **U, `MachinePortLintTests:490`:** `"transport.send(Data(), to: .broadcast)"` is a string fixture for the port lint, never compiled; the lint matches the call, not the target.
@@ -135,12 +145,12 @@ Each of these states its property in its name without the map: the join binds no
   - The adapter's internal target becomes a package `OutboundTarget` (`.session`, `.player`, `.broadcast`, `.broadcastExcept`), so the land's route keeps its behavior. It covers the three files A6 lists:
     - `EventSendingPipeline` (`SendDecision.immediate`'s target, the conversion at :103–146);
     - `TransportAdapter+Outbound.swift` (`sessionIDs(for:)`);
-    - `TransportAdapter.swift` (:4542–4607).
+    - `TransportAdapter.swift` (:4592–4658).
   - `ViewCapture` and the test transports that matched the deleted cases (A6) drop those arms.
   - `Transport.send`'s documentation and `EventTarget`'s case docs (`Transport.swift:220–236`) say a transport delivers sessions, and a land's player and broadcast targets go through its adapter.
   - No runtime drop and no counter: the compiler is the guard.
 - **D2. The seam after a bound decision.** `.registrationBound` sat in the writer's consumer, at the marker. Its users (§3.3) need "after the bound decision, before the owed follow-up runs". The seam is the start of `runJoinAnswerOwed`'s task (TA:3694–3720), named `.joinFollowUpStarted` (its HostWork category is `.joinFollowUp`, TA:3705). It is a hold point, so a row parks there as it parked at `.registrationBound`. #1640 F1's busy-while-held property (`:390`) still holds, because the task's HostWork is open across the hold.
-- **D3. `landClosed` without the marker.** Today a bound decision's answer is `landClosed` when the marker's enqueue returns `.droppedAfterFinish` (TA:3482–3483; PR 3 D11: `finish`'s only caller is `onLandDestroyed`). Without the marker, the same branch reads the writer's finished flag (`OutboundWriter.isFinished`, OW:360, which says whether `finish(timeout:)` was called) in the same segment. J15 (`JoinEndChainTests:1313`) keeps its answer and loses only `mappingAttempts == 0`.
+- **D3. `landClosed` without the marker.** Today a bound decision's answer is `landClosed` when the marker's enqueue returns `.droppedAfterFinish` (TA:3521–3522; PR 3 D11: `finish`'s only caller is `onLandDestroyed`). Without the marker, the same branch reads the writer's finished flag (`OutboundWriter.isFinished`, OW:360, which says whether `finish(timeout:)` was called) in the same segment. J15 (`JoinEndChainTests:1382`) keeps its answer and loses only `mappingAttempts == 0`.
   - **What the marker's enqueue could return at `db669e1ac`** (A5, rev 0.1, Q3). The marker goes through `enqueueControl` (OW:330–345), which has two results:
     - `.accepted`: the decision's answer stands;
     - `.droppedAfterFinish` when `continuation` is nil: the answer becomes `landClosed`.
@@ -187,6 +197,8 @@ This is a source break for code that names the three cases or calls `registerSes
 Pull requests: none yet — this is the spec; the code PR opens after PR 3 merges, carrying D1–D5 and §3.
 
 ## Probes
+
+Probes: `Notes/plans/probes/2026-12-18-delete-transport-player-route/P1-census.sh` at `5cb39bdcc` adds one mapping counter observation to the ledger refusal row.
 
 Probes: P1 — `Notes/plans/probes/2026-12-18-delete-transport-player-route/P1-census.sh`, output `P1-census.out` (git grep at `wip/b31c-pr3` `db669e1ac`, no build; rev 0.1 adds parts A5 and A6).
 
