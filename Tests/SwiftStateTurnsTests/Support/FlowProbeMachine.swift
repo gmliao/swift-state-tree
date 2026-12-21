@@ -101,6 +101,8 @@ struct FlowProbeMachine: FlowHost {
         case emitThenBegin(output: Int, definition: Int, value: Int)
         /// A flow with no caller (a trigger): nobody is answered.
         case trigger(definition: Int, value: Int)
+        /// #1736: a conversation's request: a flow with no caller that owes the reply for `token`.
+        case converse(definition: Int, value: Int, token: UInt64)
         /// Arms a timer on the land key whose input is a trigger of definition 0 with 7, due at
         /// 1 s: a trigger begun from a timer's step, which no host intake check sees (#1208).
         case armTrigger
@@ -215,6 +217,9 @@ struct FlowProbeMachine: FlowHost {
         case .trigger(let definition, let value):
             flowBegin(definition, caller: nil, value: value, &turn)
             turn.behavior.board.event("triggered")
+        case .converse(let definition, let value, let token):
+            flowBegin(definition, replyToken: token, value: value, &turn)
+            turn.behavior.board.event("conversed")
         case .armTrigger:
             turn.start(.land)
             turn.timer(at: TurnInstant(nanoseconds: 1_000_000_000), for: .land, .trigger(definition: 0, value: 7))
@@ -327,6 +332,16 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.fail(reason)
         }
     }
+
+    /// #1736: an owed "reply <token> <what>" is a conversation's reply.
+    static func flowReplyToken(of command: String) -> UInt64? {
+        let words = command.split(separator: " ")
+        guard words.count >= 2, words[0] == "reply" else { return nil }
+        return UInt64(words[1])
+    }
+
+    /// #1736: the terminal reply, "reply <token> <end>".
+    static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> String? { "reply \(token) \(end)" }
 
     /// #1266: the begin inputs name their definition, so the core stamps them at admission.
     func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {

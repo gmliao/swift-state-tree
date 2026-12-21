@@ -8,6 +8,15 @@ import Foundation
 
 /// Why a replier ended a conversation without deciding: the reply a credit's backstop posts.
 public enum ConversationEnd: Sendable, Equatable {
+    /// The replier's flow finished without replying (§5.4 tier 1, the engine's exit).
+    case unanswered
+    /// The replier's flow was drained (tier 1).
+    case drained
+    /// The replier's flow failed: a refusal, a worker's failure, `onFailure` (tier 1).
+    case failed
+    /// The replier's flow was ended otherwise: superseded, cancelled, `flowEnd(where:)`, a
+    /// framework exit (tier 1).
+    case ended
     /// The replier host's teardown answered for the credit (§5.4 tier 2).
     case teardown
     /// The credit was released unspent (§5.4 tier 3, the backstop): a bug in tiers 1 or 2.

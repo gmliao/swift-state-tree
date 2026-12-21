@@ -1106,6 +1106,13 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let endingKeysOutsideCommitStaged = FlowMutations(rawValue: 1 << 62)
     /// #1679: an ended key the engine owns passes the engine's check.
     package static let endingKeysEngineKeyStaged = FlowMutations(rawValue: 1 << 63)
+    /// #1736 §5.4 (Review's must): `replySpent` set when a round stages the reply, not when the
+    /// step commits it, so a round whose staged reply is dropped (a refusal, a framework exit)
+    /// still reads spent and its exit owes no terminal reply.
+    package static let replySpentAtStaging = FlowMutations(rawValue: 1 << 64)
+    /// #1736 §5.4 tier 1: an engine-made exit of a callerless instance with an unspent reply
+    /// token owes no terminal reply.
+    package static let exitSkipsTerminalReply = FlowMutations(rawValue: 1 << 65)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1170,6 +1177,13 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     package var signals: [any FlowValue] = []
     /// #1637 PR 1b: the instance's signal group, from its definition's `signalGroup` at the begin.
     package var signalGroup: String?
+    /// #1736: the conversation reply a callerless instance owes, by the request's plain token
+    /// (the credit itself is in the replier host's `ReplyCreditTable`).
+    package var replyToken: UInt64?
+    /// #1736: a committed step's owes held the reply for `replyToken`. Written only in the
+    /// commit, from the owes it commits (Review's must): a round's staged reply that a refusal
+    /// or a settlement drops leaves it false.
+    package var replySpent = false
     /// Where the instance is (`FlowPlace`), read from what it waits for (#1278 F-b).
     package var place: FlowPlace {
         let phase: FlowPlace.Phase =
@@ -1405,6 +1419,12 @@ package struct FlowNoFrame: Sendable {
 package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait> {
     /// What the host's own barrier waits hold; `Never` when every wait is a flow's.
     associatedtype HostWait: Sendable = Never
+    /// #1736 §5.4: the conversation reply token `command` carries, when it is a reply the host
+    /// posts through its `ReplyCreditTable`. Default: nil (a host that replies to no one).
+    static func flowReplyToken(of command: Owed) -> UInt64?
+    /// #1736 §5.4 tier 1: the owed terminal reply for `token`, which the engine owes when a
+    /// callerless instance carrying the token ends with no reply committed. Default: nil.
+    static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed?
     /// What a worker's value act gets from the host's actor (`FlowFenceHost.Access`, D64): a
     /// non-`Sendable` value with the operations the host allows a worker. `Never` for a host
     /// whose workers only use the plain act.
@@ -1541,6 +1561,9 @@ package struct FlowStaging<M: FlowHost> {
     var owes: [M.Owed] = []
     /// #1679: the core keys this step's commits end, ended with its owes (`Turn.end`).
     var endingKeys: [M.Key] = []
+    /// #1736 §5.4 tier 1: the callerless instances with an unspent reply token this step ended,
+    /// each with why. The commit owes a terminal reply for each whose token its owes don't reply to.
+    var terminalReplies: [(token: UInt64, end: ConversationEnd)] = []
     /// #1637 D2: each touched instance's caller as it stood when the step first touched it (the
     /// begin's caller for a begun one). A settled step answers these, whatever a dropped round
     /// staged.
@@ -1640,6 +1663,15 @@ enum FlowExitKind {
 
 extension FlowHost {
     package func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? { nil }
+
+    package static func flowReplyToken(of command: Owed) -> UInt64? { nil }
+
+    package static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed? { nil }
+
+    /// #1736: the reply tokens `owes` carries; empty for a host without conversations.
+    static func flowReplyTokens(_ owes: [Owed]) -> Set<UInt64> {
+        owes.isEmpty ? [] : Set(owes.compactMap(flowReplyToken(of:)))
+    }
 
     package static func flowTakeBeforeFinalCheck(_ turn: inout Turn<Self>) {}
 
@@ -1760,6 +1792,14 @@ extension FlowHost {
         beginInstance(definition, caller: caller, value: value, teardown: false, &frame, &turn)
     }
 
+    /// Begins `definition` with no caller for a conversation's request (#1736 §5.4): the
+    /// instance owes the reply for `replyToken`. Its own commit's owes reply; any other exit the
+    /// engine makes owes `flowTerminalReply(token:end:)` instead, once.
+    @discardableResult
+    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        beginInstance(definition, caller: nil, value: value, teardown: false, replyToken: replyToken, &frame, &turn)
+    }
+
     /// Begins the host's teardown (F5-core): `definition` must be the host's one `.teardown()`
     /// flow, and no teardown instance may be live. It has no caller, so only the host begins it.
     /// Unlike `flowBegin`, a recorded land failure doesn't halt it: on a failed land it begins
@@ -1777,6 +1817,7 @@ extension FlowHost {
     }
 
     private mutating func beginInstance(_ definition: Int, caller: InputID?, value: any FlowValue, teardown: Bool,
+                                        replyToken: UInt64? = nil,
                                         _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
         var staging = FlowStaging<Self>()
@@ -1784,6 +1825,7 @@ extension FlowHost {
         flows.nextInstance += 1
         let id = FlowInstanceID(raw: flows.nextInstance)
         var record = FlowRecord<Self>(definition: definition, link: 0, caller: caller, value: value, call: value)
+        record.replyToken = replyToken
         staging.begun.append(id)
         if let caller { staging.callersAtStart[id] = caller }
         // The input's own begin is the step's first begin of the stamped definition: it takes the
@@ -2661,6 +2703,12 @@ extension FlowHost {
         }
     }
 
+    /// The `replySpentAtStaging` mutant's mark: the record reads spent as soon as a round's
+    /// owes name its token.
+    func markReplySpent(_ record: inout FlowRecord<Self>, _ owes: [Owed]) {
+        if let token = record.replyToken, Self.flowReplyTokens(owes).contains(token) { record.replySpent = true }
+    }
+
     /// #546 B3-1c: why `applied`'s owes can't be staged, or nil. Only the commit link owes: the
     /// typed builder enforces it, and this check holds it for a hand-built definition
     /// (`FlowDefinition(…)`, `FlowApplied(_:owes:)`), which bypasses the builder. A link that owes
@@ -2726,6 +2774,7 @@ extension FlowHost {
         #endif
         switch decided {
         case .success(let applied):
+            if mutant(.replySpentAtStaging) { markReplySpent(&record, applied.owes) }
             // Nothing is staged for a non-commit link that owes: `refuse` ends it with the
             // framework's answer.
             if let misplaced = owesOutsideCommit(applied, record, staging, turn.behavior) { return misplaced }
@@ -2769,6 +2818,7 @@ extension FlowHost {
             case .apply(_, let apply):
                 FlowTripwire.userCode("an apply link's body")
                 let applied = apply(&self, &frame, record.value)
+                if mutant(.replySpentAtStaging) { markReplySpent(&record, applied.owes) }
                 if let misplaced = owesOutsideCommit(applied, record, staging, turn.behavior) {
                     exit(record, id, .framework(misplaced), &staging, &turn)
                     return
@@ -3297,8 +3347,23 @@ extension FlowHost {
             case .refused(let error), .failed(let error): staging.replies.append((caller, .failure(error)))
             }
         }
+        // #1736 §5.4 tier 1: a callerless instance owing a reply that no committed step has
+        // sent. Whether this step's own owes reply to it is the commit's to read (Review's must).
+        if record.caller == nil, let token = record.replyToken, !record.replySpent, !mutant(.exitSkipsTerminalReply) {
+            staging.terminalReplies.append((token, Self.conversationEnd(kind)))
+        }
         staging.writes.removeValue(forKey: id)
         staging.remove(id, record)
+    }
+
+    /// Why an exit ended a conversation's replier without its reply.
+    static func conversationEnd(_ kind: FlowExitKind) -> ConversationEnd {
+        switch kind {
+        case .done: .unanswered
+        case .drain: .drained
+        case .failure: .failed
+        case .superseded, .cancelled, .framework: .ended
+        }
     }
 
     /// The supersede walk's part 1 (Q-5b-1, plan rev 0.5.3 §4.3): for each claim this step
@@ -3601,6 +3666,12 @@ extension FlowHost {
         flows.records.removeValue(forKey: id)
         witness(.exitLog, "\(id) framework(landClosed)")
         if let caller = record.caller { staging.replies.append((caller, .failure(FlowError.landClosed(at: record.place)))) }
+        // #1736 §5.4 tier 1: this runs in the commit, after its owes went to the core, and the
+        // record is the committed one, so its `replySpent` already counts this step's replies.
+        if record.caller == nil, let token = record.replyToken, !record.replySpent, !mutant(.exitSkipsTerminalReply),
+           let owe = Self.flowTerminalReply(token: token, end: .ended) {
+            turn.owe(owe)
+        }
     }
 
     /// Files a gate's wait with `limit`, through the core's path that reports nothing (D27: the
@@ -3652,9 +3723,18 @@ extension FlowHost {
         for id in staging.begun where rule(.stageUntilCommit) {
             turn.start(Self.flowKey(id))
         }
+        // #1736: the replies this step commits (Review's must: `replySpent` is written here,
+        // from what commits, never from what a round staged).
+        let repliedTokens = Self.flowReplyTokens(staging.owes)
         for (id, var record) in staging.writes {
             if record.generation == nil { record.generation = turn.generation(of: Self.flowKey(id)) }
+            if let token = record.replyToken, repliedTokens.contains(token) { record.replySpent = true }
             staging.writes[id] = record
+        }
+        // #1736 §5.4 tier 1: the ended instances whose reply this step doesn't commit owe the
+        // terminal one, after the step's own owes.
+        for (token, end) in staging.terminalReplies where !repliedTokens.contains(token) {
+            if let owe = Self.flowTerminalReply(token: token, end: end) { staging.owes.append(owe) }
         }
         for (scope, id) in staging.claims { flows.latest[scope] = id }
         for (id, hold, _) in staging.provisionalAcquires where staging.writes[id] != nil {
@@ -4179,6 +4259,13 @@ extension FlowHost where Frame == FlowNoFrame {
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
         return flowBegin(definition, caller: caller, value: value, &frame, &turn)
+    }
+
+    /// `flowBegin(_:replyToken:value:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowBegin(_ definition: Int, replyToken: UInt64, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowBegin(definition, replyToken: replyToken, value: value, &frame, &turn)
     }
 
     @discardableResult

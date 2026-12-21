@@ -1123,6 +1123,17 @@ extension FlowHost {
         return flowBegin(start.index, caller: nil, value: value, &frame, &turn)
     }
 
+    /// Begins a trigger's flow for a conversation's request (#1736 §5.4), in the host's frame:
+    /// the instance owes the reply for `replyToken`, from its commit or, on any other exit the
+    /// engine makes, as the terminal reply.
+    @discardableResult
+    package mutating func flowBegin<Call>(
+        _ start: FlowStart<Self, FlowTrigger, Call>, replyToken: UInt64, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
+        return flowBegin(start.index, replyToken: replyToken, value: value, &frame, &turn)
+    }
+
     /// A start from another set is the host's own wiring, not a value a worker sent: it stops
     /// the process, naming both flows, in a release build too (`fatalError` prints its message
     /// there; `preconditionFailure` doesn't).
@@ -1192,6 +1203,13 @@ extension FlowHost where Frame == FlowNoFrame {
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
         return flowBegin(start, value: value, &frame, &turn)
+    }
+
+    /// `flowBegin(_:replyToken:value:_:_:)` for a frameless host.
+    @discardableResult
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, replyToken: UInt64, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowBegin(start, replyToken: replyToken, value: value, &frame, &turn)
     }
 }
 
