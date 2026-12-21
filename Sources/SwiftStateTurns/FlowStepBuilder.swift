@@ -37,6 +37,13 @@ package struct FlowStepTo<M: FlowHost, Ask: Sendable, Next: FlowValue, Waits: Fl
     package static func exit(_ end: FlowStepEnd, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) -> Self {
         Self(.exit(end, answer: answer, owes: owes))
     }
+
+    /// #1679: the core keys this round ends in its commit's step, after the final check (the
+    /// commit link's rounds only; a key the engine owns is refused). `.idle(answer: …).ending([k])`.
+    package consuming func ending(_ keys: [M.Key]) -> Self {
+        erased.endingKeys = keys
+        return self
+    }
 }
 
 extension FlowStepTo where Waits == FlowCallerWaits<M> {
