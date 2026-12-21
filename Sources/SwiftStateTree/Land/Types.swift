@@ -27,6 +27,13 @@ public struct ClientID: Hashable, Codable, Sendable, CustomStringConvertible {
     }
 }
 
+/// Ordered by `rawValue` (#546 B3-1c PR 1): the order every deterministic loop over these IDs
+/// already used (`.sorted { $0.rawValue < $1.rawValue }`), so a sorted map keyed by the ID
+/// (`SortedMap`) iterates in it.
+extension ClientID: Comparable {
+    public static func < (lhs: ClientID, rhs: ClientID) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
 extension ClientID: CodingKeyRepresentable {
     /// A `[ClientID: X]` encodes as an object keyed by the string, not as a key/value array (#154).
     public var codingKey: any CodingKey { IdentifierCodingKey(rawValue) }
@@ -75,6 +82,13 @@ public struct SessionID: Hashable, Codable, Sendable, CustomStringConvertible {
         var container = encoder.singleValueContainer()
         try container.encode(rawValue)
     }
+}
+
+/// Ordered by `rawValue` (#546 B3-1c PR 1): the order every deterministic loop over these IDs
+/// already used (`.sorted { $0.rawValue < $1.rawValue }`), so a sorted map keyed by the ID
+/// (`SortedMap`) iterates in it.
+extension SessionID: Comparable {
+    public static func < (lhs: SessionID, rhs: SessionID) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 extension SessionID: CodingKeyRepresentable {

@@ -99,6 +99,20 @@ struct FlipTimeoutCoreClockTests {
         await f.keeper.forceShutdown()
     }
 
+    @Test("Preparing a supersede transfers the flip arm exactly once")
+    func supersedeDetachesFlipArm() throws {
+        var tickets = GenerationTable<SessionLifeKey>()
+        let ticket = tickets.issue(SessionLifeKey(SessionID("old")))
+        let waiter = TransportAdapter.JoinWaiter(ticket: ticket, attemptEnd: nil)
+        waiter.timeoutArm = 7
+
+        let delivery = try #require(waiter.prepare(.failure(.superseded)))
+        #expect(delivery.arm == 7)
+        #expect(waiter.timeoutArm == nil)
+        #expect(waiter.prepare(.failure(.timeout)) == nil)
+        delivery.notify()
+    }
+
     /// Review on K2 (2): a newer session of the player supersedes the joining one (one session per
     /// player, #92), which resolves its waiter (its timer dropped), and arms its own, so one timer
     /// remains. The core's sleeper still wakes at the first's due instant (a later deadline doesn't
@@ -122,8 +136,8 @@ struct FlipTimeoutCoreClockTests {
         }
         await #expect(throws: JoinFlipError.superseded) { try await first.reply }
         #expect(await f.adapter.pendingWork(.timers) == 1, "the superseded join's timer outlived its waiter")
-        // The superseded join's due instant: a stale wake.
-        f.clock.advance(to: start + f.flipTimeout)
+        // Wake past the old deadline, while the replacement's deadline is still ahead.
+        f.clock.advance(to: start + f.flipTimeout + .seconds(1))
         #expect(await f.clock.waitForSleep(until: start + .seconds(10) + f.flipTimeout), "the core's sleeper didn't move on to the newer join's timer")
         #expect(await f.adapter.inTurnJoinFailures[.timeout] == nil, "the superseded join's due instant fired a timeout")
         f.clock.advance(to: start + .seconds(10) + f.flipTimeout)

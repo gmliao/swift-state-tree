@@ -1,0 +1,13 @@
+# commit 1a9e8634e9355e66d1e2d546ffd77e566bf42b54 · Python 3.13.18
+none False False refuse []
+none False True refuse []
+none True False refuse []
+none True True refuse []
+unknown False False no credit []
+unknown False True no credit []
+unknown True False release credit []
+unknown True True commit ['start', ('map', None)]
+7 False False no credit []
+7 False True no credit []
+7 True False release credit []
+7 True True commit ['start', ('map', 7)]

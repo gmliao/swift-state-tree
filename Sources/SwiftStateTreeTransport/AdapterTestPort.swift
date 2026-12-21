@@ -46,11 +46,48 @@ extension AdapterMachine {
     }
 }
 
+/// Ledgerless harness transports can observe consumption without implementing a WebSocket index.
+protocol AdapterHarnessMappingSink: Transport {
+    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) async
+}
+
 /// A live adapter's port for a test harness.
 package struct AdapterTestPort: Sendable {
     let adapter: TransportAdapter
 
     package init(adapter: TransportAdapter) { self.adapter = adapter }
+
+    /// Exercise the real handoff, including a nested send from a keeper sync step.
+    static func decideMapping(
+        on adapter: isolated TransportAdapter, session: SessionID, player: PlayerID, generation: UInt64?
+    ) -> Bool {
+        adapter.checkedSend(.registerMappingForHarness(session, player, generation), in: adapter.domain)
+    }
+
+    static func onNextSync(
+        on adapter: isolated TransportAdapter, _ probe: @escaping @Sendable (isolated TransportAdapter) -> Void
+    ) {
+        adapter.beforeSyncPhaseForHarness = probe
+    }
+
+    /// Insert synchronously so a competing enqueue cannot slip in across an actor hop.
+    static func holdWriter(_ writer: OutboundWriter, _ hold: @escaping @Sendable () async -> Void) {
+        writer.barrierForHarness(hold)
+    }
+
+    /// Scope both injections to one retirement on the adapter's executor (both configurations).
+    static func withSupersedeProbes(
+        on adapter: isolated TransportAdapter, refusal: TransportAdapter.SupersedeRefusal?,
+        afterPreflight: (@Sendable () -> Void)?, _ body: (isolated TransportAdapter) -> Void
+    ) {
+        adapter.supersedeRefusalForHarness = refusal
+        adapter.afterSupersedePreflightForHarness = afterPreflight
+        defer {
+            adapter.supersedeRefusalForHarness = nil
+            adapter.afterSupersedePreflightForHarness = nil
+        }
+        body(adapter)
+    }
 
     /// Waits until the adapter's core is settled (`AdapterMachine.harnessSettle`), answered in the
     /// segment that leaves it so. `hung`: `bound` ran out first.
@@ -66,15 +103,12 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle(AdapterMachine.harnessSettle)
     }
 
-    /// The join answers' work outside both cores, not parked: the owed calls (2e: they run after
-    /// the answer) and the outcomes not yet posted as `.joinAnswered`.
-    package var joinAnswerWorkBusy: Int {
-        get async { await adapter.joinAnswerWorkBusy }
+    package var joinWork: HostWorkSnapshot {
+        get async { await adapter.hostWork }
     }
 
-    /// Returns once that work is done or parked.
     package func waitForJoinAnswerWorkAtRest() async {
-        await adapter.waitForJoinAnswerWorkAtRest()
+        _ = await adapter.waitForSettle { $0.hostWork.isAtRest ? true : nil }
     }
 
     /// Runs a test hold's `body` parked: while `isHeld` is true, the work stopped at the hold is
@@ -85,9 +119,12 @@ package struct AdapterTestPort: Sendable {
     /// segment that releases the hold (a gate's `open()`), so a settle after the release waits
     /// for the work the hold let go, not only for the body's return (Review-2 on #1654).
     package func parked(while isHeld: @escaping @Sendable () -> Bool, _ body: @Sendable () async -> Void) async {
-        let id = await adapter.parkTestHold(while: isHeld)
+        guard let work = JoinWorkContext.current,
+              let park = await adapter.parkHostWork(work, owner: 0, while: isHeld) else {
+            preconditionFailure("a parked join hold must identify its outstanding work")
+        }
         await body()
-        await adapter.unparkTestHold(id)
+        await adapter.releaseHostWorkPark(park)
     }
 
     /// Detached closes (`closeSessionDetached`) not yet returned from the transport.
@@ -107,4 +144,13 @@ package struct AdapterTestPort: Sendable {
     package func waitForOutboundIdle() async {
         await adapter.waitForOutboundIdleForTesting()
     }
+}
+
+extension HostWorkCategory {
+    static let joinAnswer = HostWorkCategory()
+    static let joinFollowUp = HostWorkCategory()
+}
+
+enum JoinWorkContext {
+    @TaskLocal static var current: HostWork?
 }

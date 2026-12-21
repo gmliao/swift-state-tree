@@ -690,26 +690,45 @@ struct JoinPendingInboundTests {
                 function = String(name)
             }
             bodies[function, default: ""] += line + "\n"
-            for kind in ["renew", "issue", "end"] {
-                let count = line.components(separatedBy: "sessionTickets.\(kind)(").count - 1
+            // The ticket's writes are `sessions` queries since #546 B3-1c PR 1 (commit 4a).
+            for (pattern, kind) in [(".issueTicket(", "issue"), (".abandonJoin(", "end"), (".endSession(", "end")] {
+                let count = line.components(separatedBy: pattern).count - 1
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
         }
         // `admitJoining` replaces a live ticket and ends the
         // session's inbound queue there (`endInboundQueue`).
-        // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
-        // supersede, a retire) end a member's ticket and its inbound queue with it.
+        // Disconnect and host retirement end the queue directly.
         // `abandonJoining` before the join's flip: neither session has a flipped queue (the
         // abandon discards the deferred frames, `discardDeferredInbound`).
+        // `endSupersededSession`'s ticket ends in `.endSuperseded`'s step (AdapterMachine), which
+        // ends the session's inbound queue in the same step.
         #expect(sites == [
-            "endSessionOwnState end",
+            "disconnectDetach end",
             "admitJoining issue",
-            "endServerClosedSession end", "abandonJoining end",
+            "endServerClosedSession end", "abandonJoining end", "joinEndUndoClosed end",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
         #expect(bodies["admitJoining"]?.contains("endInboundQueue(sessionID)") == true, "admission does not end the inbound queue")
-        #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
-        #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
-        #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")
+        // A session's end is one step since #546 B3-1c PR 1 commit 4c (`.endSession`,
+        // `.endSuperseded`): its ticket and its inbound queue end in it together.
+        let machine = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/AdapterMachine.swift"), encoding: .utf8)
+        // Each arm, cut from its `case` to the next one (#1711 r1): a string elsewhere in the file
+        // doesn't count.
+        func arm(_ head: String) -> String {
+            guard let start = machine.range(of: head) else { return "" }
+            let rest = machine[start.upperBound...]
+            let end = rest.range(of: "\n        case ")?.lowerBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+        let endSession = arm("case let .endSession("), endSuperseded = arm("case let .endSuperseded(")
+        #expect(endSession.contains("sessions.endSession(s, generation: generation") && endSession.contains("facts.inboundDropped = endInboundQueue(s)"),
+                "the session end's step doesn't end the ticket and the inbound queue together")
+        #expect(endSuperseded.contains("sessions.endSession(session, generation: nil") && endSuperseded.contains("facts.inboundDropped = endInboundQueue(session)"),
+                "the supersede's step doesn't end the ticket and the inbound queue together")
+        #expect(bodies["endSupersededSession"]?.contains("AdapterMachine.Query.endSuperseded(old,") == true,
+                "supersession doesn't request inbound queue cleanup")
+        #expect(bodies["endServerClosedSession"]?.contains(".endSession(old,") == true, "host retirement doesn't end the session in one step")
+        #expect(bodies["abandonJoining"]?.contains("inboundDroppedForJoiningSessions += deferredDropped") == true, "the abandon doesn't discard the deferred frames")
     }
 
     // `setCommitSeamForTesting` is a debug build's hook.

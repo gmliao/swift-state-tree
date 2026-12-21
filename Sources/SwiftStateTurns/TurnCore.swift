@@ -487,6 +487,11 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onMailTaken: ((MailRecordKey, [M.Mail], TurnInstant?) -> Void)?
+    #if DEBUG
+    /// Tests only (#546 B3-1c PR 1, a test seam): every entry that reaches its mailbox take,
+    /// counted even when the mailbox is empty, so a row can count the takes a site makes.
+    @usableFromInline package var entryTakesForTesting: UInt64 = 0
+    #endif
     /// Replay: called with a divergence, which fails the adopter's replay run. With none set, a
     /// divergence stops the process.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

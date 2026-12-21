@@ -136,6 +136,7 @@ All in `Tests/SwiftStateTreeTransportTests/`; the flip-timeout rows of `Transpor
 | T2 stale ticket | `flipTimeoutForTesting` captured before a newer admission of the same session, run after it: the round refuses, nothing is owed, the newer join flips | validate skips the ticket check → the newer join fails `.timeout` |
 | T3 no record | the timer's chain after the session flipped, and after it disconnected: refused, no command, no count | validate accepts a missing record → a command runs (count 1) |
 | T4 settled | the timeout's commit step whose final check fails (the land failed during the step): nothing reaches `runOwed`, the waiter stays unresolved until the land's end answers it, `failed` isn't committed | stage the apply's owes before the final check (flow-commit-owes O1, at the adapter) → a `.flipTimedOut` reaches `runOwed` |
+| Rev 0.3 | T4 corrected (Review/Code-2): settlement keeps model writes and drops staging (Flow.swift settle doc); the adapter's final check is nil, so the row is dropped, covered by #1701 A3 | — |
 | T5 window | between the commit and the command (a hold at the adapter's `runOwed` hand-off, 0b's seam): a targeted event is dropped and counted, not held; an inbound frame is dropped, not deferred; the session doesn't flip although its join became ready | the apply doesn't write `failed` (the command does) → the event is held, or the join flips |
 | T6 settle | the command makes no core send: `.cancelFlipTimeout` isn't stepped (a recording of the adapter's inputs), and `timeoutArm` is nil after | the command calls `resolve` → 0a's C5 trap (a debug exit test: CI, not on the Mac) |
 | T7 rendezvous | a chain parked on its lanes counts 1 in `pendingChainRendezvousCountForTesting`, 0 after it ends; the adapter has no rendezvous table (a grep row: no `pendingFlipTimeouts` in Sources) | the count ignores the engine's instances → T7 and the 3 files' existing rows red |
@@ -219,4 +220,7 @@ Probes: none — rev 0.2 folds Review's answers to Q1 and Q2; the one source fac
 |---|---|
 | Q1 | Settled: an already-failed record is accepted, as today; idempotent write, empty discards, the waiter guard before the count and the log; T8 unchanged |
 | Q2 | Settled (a should): the rendezvous count is `flows.records` filtered by the flip timeout's definition index, through `core.read`, as `flowInstances` (Flow.swift:1993) does; no dedicated counter. This settles rev 0's unverified assumption |
+| Rev 0.3 | T4 corrected (Review/Code-2): settlement keeps model writes and drops staging (Flow.swift settle doc); the adapter's final check is nil, so the row is dropped, covered by #1701 A3 |
 
+
+Probes: none — rev 0.3 drops an unreachable row under the existing settlement contract tested in #1701 A3.

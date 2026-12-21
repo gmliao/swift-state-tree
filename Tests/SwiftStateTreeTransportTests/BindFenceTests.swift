@@ -204,6 +204,7 @@ struct BindFenceJoinEndTests {
         expectFlippedJoinAnswer(answer, "a flipped join whose connection stop removed")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound a connection stop removed")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
+        await f.adapter.waitForOutboundIdleForTesting()
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
@@ -234,6 +235,7 @@ struct BindFenceJoinEndTests {
         // The commit is an owed call after the answer (#1588): it lands before stop's close is
         // let go, so stop's disconnect comes after it, as the row describes.
         try #require(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        await f.adapter.waitForOutboundIdleForTesting()
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
         #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")
@@ -279,8 +281,8 @@ struct BindFenceJoinEndTests {
         #expect(frames.last == Data("marker".utf8))
         gate.open()
         #expect(try await join.value != nil)
-        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
-        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        // The writer owns the bound marker after the answer.
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
     }
 
@@ -315,7 +317,7 @@ struct BindFenceJoinEndTests {
         let playerSends = [Data("to-player".utf8), Data("to-player-batch".utf8), Data("after".utf8)]
         #expect(!frames.contains(where: playerSends.contains), "a pending or refused mapping took a player send: \(frames.count) frames")
         #expect(frames.contains(Data("marker".utf8)))
-        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused hold leaked")
+        #expect(await f.transport.playerSessionsForTesting(f.player).contains(f.session) == false)
         await delegate.forward()
     }
 
@@ -367,6 +369,32 @@ struct BindFenceJoinEndTests {
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
+    @Test("r2b: a direct join never registers a replacement socket", arguments: [true, false])
+    func directReplacementIsFenced(beforeDecision: Bool) async throws {
+        let f = await BindFenceFixture()
+        await f.connect()
+        let gate = TestGate()
+        defer { gate.open() }
+        let point: TransportAdapterHoldPoint = beforeDecision ? .joinAnswerStep : .registrationBound
+        await f.adapter.installHolds(HoldRegistry.at(point) { await gate.arrive() })
+        let join = f.join(generation: nil)
+        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        // Keep the adapter unaware of both changes. Only the generation check can fence them.
+        await f.transport.setDelegate(nil)
+        await f.transport.handleDisconnection(sessionID: f.session)
+        await f.connect()
+        try #require(await f.transport.isLiveConnection(f.session, generation: 2) == true)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result })
+        expectFlippedJoinAnswer(await join.result, "a direct join flipped before replacement")
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
+        #expect(await f.transport.mappingAttempts == (beforeDecision ? 0 : 1))
+        #expect(await f.adapter.endedConnectionBindsRefused == (beforeDecision ? 1 : 0))
+        if beforeDecision { #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty) }
+        await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+    }
+
     @Test("r2c on the join's end: with no generation on either side, the join binds, unmapped")
     func joinEndBothGenerationsUnknownBinds() async throws {
         let f = await BindFenceFixture()
@@ -395,10 +423,7 @@ private struct RecordingConnection: WebSocketConnection {
     func close() async throws {}
 }
 
-/// #546 B3-4 D2 (#1274), with Review's MF6 split: each player-to-session mapping is a record of
-/// pending holds and an active mark; only an active mapping is routable, and an undo removes
-/// only its own hold.
-@Suite("#546 B3-4 D2 (#1274): mapping records of pending holds and an active mark", .timeLimit(.minutes(2)))
+@Suite("#546 B3-1c: registration and connection generation", .timeLimit(.minutes(2)))
 struct MappingRecordTests {
     let player = PlayerID("p1")
     let session = SessionID("s1")
@@ -409,104 +434,31 @@ struct MappingRecordTests {
         return transport
     }
 
-    /// r5 (#1274's case): A's call mapped the pair, then B's call (a replacement registration)
-    /// mapped it too. B commits, then A's rollback undoes A's hold only: the mapping stays
-    /// active. And with B still holding (no commit), A's undo leaves B's pending hold.
-    @Test("r5: an old call's rollback keeps the replacement's mapping, committed or still held", arguments: [true, false])
-    func oldRollbackPreservesReplacementMapping(replacementCommits: Bool) async throws {
-        let transport = await connected()
-        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        let b = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        if replacementCommits { #expect(await transport.commitMapping(session, for: player, owner: b.owner)) }
-        await transport.unregisterSession(session, for: player, owner: a.owner)
-        let record = await transport.mappingRecordForTesting(session, for: player)
-        if replacementCommits {
-            #expect(record.map { $0.holds == 0 && $0.active } == true, "\(String(describing: record))")
-            #expect(await transport.playerSessionsForTesting(player) == [session])
-        } else {
-            #expect(record.map { $0.holds == 1 && !$0.active } == true, "\(String(describing: record))")
-            #expect(await transport.playerSessionsForTesting(player).isEmpty, "a pending hold is routable")
-            #expect(await transport.commitMapping(session, for: player, owner: b.owner))
-            #expect(await transport.playerSessionsForTesting(player) == [session])
-        }
-    }
-
-    /// r5b (Codex M3): neither call commits; both undo, in either order. The record goes, and
-    /// nothing was ever routable.
-    @Test("r5b: two uncommitted holds undone in either order leave no record", arguments: [true, false])
-    func bothRollbacksRemoveTheRecord(aFirst: Bool) async throws {
-        let transport = await connected()
-        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        let b = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        for owner in aFirst ? [a.owner, b.owner] : [b.owner, a.owner] {
-            await transport.unregisterSession(session, for: player, owner: owner)
-        }
-        #expect(await transport.mappingRecordForTesting(session, for: player) == nil)
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
-    }
-
-    /// r7d (Codex S1 on #1459): the outstanding-owner check, with the record still present. A
-    /// and B hold the pair; A undoes, then A commits: false, B's pending hold stays, nothing is
-    /// active or routable. And a duplicate commit on an active record answers false.
-    @Test("r7d: a commit by an owner no longer outstanding is refused while the record lives")
-    func commitByASettledOwnerIsRefused() async throws {
-        let transport = await connected()
-        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        let b = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        await transport.unregisterSession(session, for: player, owner: a.owner)
-        #expect(await transport.commitMapping(session, for: player, owner: a.owner) == false)
-        let record = await transport.mappingRecordForTesting(session, for: player)
-        #expect(record.map { $0.holds == 1 && !$0.active } == true, "\(String(describing: record))")
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
-        #expect(await transport.commitMapping(session, for: player, owner: b.owner))
-        #expect(await transport.commitMapping(session, for: player, owner: b.owner) == false, "a duplicate commit")
-        #expect(await transport.lateMappingCommits == 2)
-        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
-    }
-
-    /// r7: one hold, undone: the record goes, as the undo did before.
-    @Test("r7: the last uncommitted hold's undo removes the record")
-    func lastUncommittedHoldRemovesTheRecord() async throws {
-        let transport = await connected()
-        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
-        await transport.unregisterSession(session, for: player, owner: a.owner)
-        #expect(await transport.mappingRecordForTesting(session, for: player) == nil)
-        // A second undo of the same token is a no-op.
-        await transport.unregisterSession(session, for: player, owner: a.owner)
-        #expect(await transport.mappingRecordCountForTesting() == 0)
-    }
-
-    /// r7b (Codex M4): the public wrapper isn't part of a bind that can refuse, so it commits
-    /// its own hold: no pending hold is left, and the mapping is active.
-    @Test("r7b: registerSession(_:for:) leaves no pending hold and an active mapping")
-    func directRegistrationLeavesNoPendingHold() async throws {
+    // r5, r5b, r7d and r7 retired. No rejection-undo exists (PR 3 option B).
+    // Only a bound join's decision registers a mapping.
+    @Test("r7b: public registration immediately activates the mapping")
+    func directRegistrationActivatesMapping() async {
         let transport = await connected()
         #expect(await transport.registerSession(session, for: player) == 1)
-        let record = await transport.mappingRecordForTesting(session, for: player)
-        #expect(record.map { $0.holds == 0 && $0.active } == true, "\(String(describing: record))")
         #expect(await transport.playerSessionsForTesting(player) == [session])
     }
 
-    /// r7c (Codex S2) and Review's (2): the disconnect drops a pending record too; a commit
-    /// after it answers false and is counted, and an undo after it is a no-op.
-    @Test("r7c: a commit after the disconnect's cleanup is a no-op, counted")
-    func lateCommitAfterCleanupIsANoOp() async throws {
+    @Test("r7c: a late mapping cannot attach to a replacement connection")
+    func lateCommitAfterCleanupIsANoOp() async {
         let transport = await connected()
-        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
         await transport.handleDisconnection(sessionID: session)
-        #expect(await transport.mappingRecordCountForTesting() == 0, "the disconnect left a pending record")
-        #expect(await transport.commitMapping(session, for: player, owner: a.owner) == false)
+        _ = await transport.handleConnection(sessionID: session, connection: BindFenceConnection())
+        #expect(await transport.isLiveConnection(session, generation: 2) == true)
+        #expect(await transport.registerSession(session, for: player, connectionGeneration: 1) == nil)
         #expect(await transport.lateMappingCommits == 1)
-        await transport.unregisterSession(session, for: player, owner: a.owner)
         #expect(await transport.mappingRecordCountForTesting() == 0)
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
     }
 
-    /// Review's (2) for `stop`: its bulk removal drops pending and active records.
-    @Test("stop drops every record, pending or active")
+    @Test("stop drops every active mapping")
     func stopDropsEveryRecord() async throws {
         let transport = await connected()
-        _ = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
+        _ = try #require(await transport.registerSession(session, for: player))
         _ = await transport.registerSession(session, for: PlayerID("p2"))
         #expect(await transport.mappingRecordCountForTesting() == 2)
         await transport.stop(closingWith: nil)

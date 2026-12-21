@@ -135,11 +135,11 @@ struct JoinAttemptLifecycleTests {
 extension TransportAdapter {
     /// Tests: the lifecycle stage of the session's join attempt, while its record exists.
     func joinAttemptStage(_ sessionID: SessionID) -> JoinAttemptStage? {
-        joinAttempts[sessionID]?.attemptEnd?.stage
+        joinAttempt(of: sessionID)?.attemptEnd?.stage
     }
 
     /// Tests: whether the session's join attempt is marked ended, while its record exists.
     func isJoinAttemptEnded(_ sessionID: SessionID) -> Bool {
-        joinAttempts[sessionID]?.attemptEnd?.isEnded ?? false
+        joinAttempt(of: sessionID)?.attemptEnd?.isEnded ?? false
     }
 }

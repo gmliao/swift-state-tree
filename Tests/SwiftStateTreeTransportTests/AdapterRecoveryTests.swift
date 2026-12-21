@@ -23,7 +23,7 @@ private final class RecoveryTrace: Sendable {
                 return adapter.assumeIsolated { adapter in
                     if adapter.core.isStepping { return "recovered during adapter write" }
                     if adapter.sessionsRemovedByHost != 0 { return "recovered after retirement" }
-                    return adapter.core.read { $0.joinAnswers.isEmpty } ? "recovered" : "recovered before decision"
+                    return adapter.core.read { $0.sessions.joinAttempts.isEmpty } ? "recovered" : "recovered before decision"
                 }
             }
         }
@@ -98,7 +98,12 @@ struct AdapterRecoveryTests {
         let f = try await fixture(trace)
         let dropped = await f.adapter.coreDroppedOutputsForTesting
         if join {
-            await f.adapter.overflowOnNextTake()
+            // The answer is now a query. Post real mail immediately before it so
+            // recovery still has to run while the start awaits its decision.
+            await f.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { [adapter = f.adapter] in
+                await adapter.overflowOnNextTake()
+                adapter.entryNoticeSink.post(.removed(PlayerID("before-answer"), Epoch(rawValue: 1)))
+            })
             _ = try await f.join("p1", session: "s1", client: "c1")
         } else {
             _ = try await f.join("p1", session: "s1", client: "c1")

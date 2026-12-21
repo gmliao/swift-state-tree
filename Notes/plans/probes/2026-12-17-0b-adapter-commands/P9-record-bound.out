@@ -1,0 +1,5 @@
+# commit dcd8af271dfe68934fb8c6b48db383e33d3b3624 · Python 3.13.18
+J4 full refuses. J10 after disconnect: startJoin answer-only mutant: queueFull
+win True commands ['makeJoin', 'enqueueMapping', 'outcome', 'joinAnswered'] pending 0
+win False commands ['joinAnswered'] pending 0
+win False commands [] pending 1

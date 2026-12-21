@@ -266,6 +266,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(probes.events.contains("join-takeovers-driven failed=true"), "premise: \(probes.events)")
         #expect(keeper.failure != nil, "control: the land failed")
         let events = log.events
+        #expect(events.filter { $0.hasPrefix("new ") && !$0.hasPrefix("new says ") } == ["new error JOIN_DENIED"], "\(events)")
         #expect(!events.contains("old close \(SessionClose.Code.superseded)"), "the old session was retired on a failed land: \(events)")
         #expect(await keeper.currentState().players == [PlayerID("p1"): old.rawValue], "the old session's OnLeave ran on a failed land")
     }
@@ -648,7 +649,7 @@ extension TakeoverRetiresOldSessionTests {
         }
         try #require(await returned.waitForArrivals(1))
         try #require(await adapter.isJoining(id), "control: the held flip keeps the join unflipped")
-        try #require(await adapter.connectionGenerations[id] != nil, "control: the in-step bind wrote the connection's generation")
+        try #require(await adapter.knownConnectionGeneration(of: id) != nil, "control: the in-step bind wrote the connection's generation")
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         returned.open()
@@ -661,7 +662,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
         // The in-step bind's generation is undone at the end's ticket-ended exit (the not-flipped
         // branch; mini's M-2b-undo survivor on #1564): the teardown ends no session state.
-        #expect(await adapter.connectionGenerations[id] == nil, "the in-step bind's generation outlived the ended admission")
+        #expect(await adapter.knownConnectionGeneration(of: id) == nil, "the in-step bind's generation outlived the ended admission")
         #expect(await !adapter.joinEndStateForTesting(id).waiter, "the end item read the waiter's failure and left the waiter behind")
         await keeper.forceShutdown()
     }
@@ -959,6 +960,7 @@ extension TakeoverRetiresOldSessionTests {
         } else {
             #expect(try await join.value?.playerID == player)
             await adapter.waitForJoinAnswerOwedIdleForTesting()
+            await adapter.waitForOutboundIdleForTesting()
             #expect(await transport.playerSessionsForTesting(player) == [id])
             await #expect(throws: JoinFlipError.landClosed) { try await adapter.awaitJoined(sessionID: id) }
         }

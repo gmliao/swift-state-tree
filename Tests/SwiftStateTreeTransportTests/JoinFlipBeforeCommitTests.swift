@@ -1,6 +1,6 @@
 // #546 B3-3d 1c-2b, plan `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` D2d (corrected) and
 // §R16.2.4 (#1328): a join registered in its admission's step flips in its commit tick, before
-// the join end's bind commits the start's mapping hold. The joiner then has its JoinResponse,
+// the writer processes the bound registration. The joiner then has its JoinResponse,
 // seed and first sync, which the adapter sends to its session; a transport-level player send
 // reaches it only once the hold is committed (B3-4 MF6). Both sides of that commit are pinned.
 
@@ -71,7 +71,7 @@ struct JoinFlipBeforeCommitTests {
         requested.open()
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             // Parked: the owed commit stopped here is at rest for the fixture's settle.
-            .on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }
+            .on(.registrationBound, arrival: 1) { await bound.arrive() }
             .on(.joinSyncRequested) { await requested.arrive() }
             .hook)
         let replied = HarnessGate()
@@ -79,7 +79,7 @@ struct JoinFlipBeforeCommitTests {
         let landID = await adapter.landIDForOutbound
         let syncTurnsBefore = await keeper.joinSyncTurnsForTesting
         let join = Task {
-            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping marker this row reads
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
         }
@@ -92,17 +92,16 @@ struct JoinFlipBeforeCommitTests {
             let settled = await fixture.settle()
             #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
         }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "the join's end never reached its commit")
 
         // Before the commit.
         #expect(await !adapter.isJoining(session), "the joiner didn't flip in its commit tick")
-        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: the hold is still pending")
-        await adapter.waitForOutboundIdleForTesting()
+        #expect(await transport.playerSessionsForTesting(player).contains(session) == false)
         // The transport's writer hands frames to the connection on its own task: wait for the
         // first sync after the JoinResponse to land.
-        _ = await received.second.waitForArrivals(1)
+        try #require(await received.second.waitForArrivals(1, within: testHangBound))
         let joinFrames = await received.frames
         let slot = try #require(await adapter.getPlayerSlot(for: player))
         let response = try testJoinResponseBuilder(landID: landID)(player, slot)
@@ -121,7 +120,7 @@ struct JoinFlipBeforeCommitTests {
         // settles (the owed calls with the cores and the writer), not after the join's reply.
         let committed = await fixture.settle()
         try #require(committed.isSettled, "the fixture never settled: \(committed)")
-        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
+        #expect(await transport.playerSessionsForTesting(player).contains(session))
         await transport.send(Data("to-player-after".utf8), to: .player(player))
         await transport.send(Data("marker".utf8), to: .session(session))
         try #require(await received.marker.waitForArrivals(2, within: testHangBound), "the second marker never arrived")
@@ -179,7 +178,7 @@ extension JoinFlipBeforeCommitTests {
             let settled = await fixture.settle()
             #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
         }
         try #require(await outcome.waitForArrivals(1, within: testHangBound), "the keeper's outcome never reached the adapter")
         try #require(await !adapter.isJoining(session), "control: the join flipped in its commit tick")
@@ -197,12 +196,11 @@ extension JoinFlipBeforeCommitTests {
         let answered = try await join.value
         #expect(answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
         #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
-        // The hold's settle is an owed call of the join's answer: settle the fixture before
+        // Settle the fixture before
         // reading the transport (the implicit-order sweep's owed-call delay, #1596).
         let ended = await fixture.settle()
         try #require(ended.isSettled, "the fixture never settled: \(ended)")
-        #expect(await transport.mappingHoldsTaken == 1)
-        #expect(await transport.mappingHoldsSettled + transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
+        #expect(await transport.mappingAttempts == 0)
         #expect(await transport.lateMappingCommits == 0)
         await keeper.forceShutdown()
     }
@@ -253,7 +251,7 @@ extension JoinFlipBeforeCommitTests {
             let settled = await fixture.settle()
             #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if requested.arrivalCount > 0 { break }
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
         }
         try #require(await requested.waitForArrivals(1), "the held join's end never requested its sync turn")
         try #require(await adapter.isJoining(session), "control: the held join hadn't flipped")
@@ -261,9 +259,9 @@ extension JoinFlipBeforeCommitTests {
         if requestFirst {
             requested.open()
             try #require(await withinHangBound { _ = await join.result }, "the request's turn never flipped the join")
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
         } else {
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
             #expect(await !adapter.isJoining(session), "the tick's sync phase didn't flip the join")
             requested.open()
             try #require(await withinHangBound { _ = await join.result }, "the join never ended")
@@ -296,13 +294,13 @@ struct AnsweredBeforeCommitAction: ActionPayload {
 
 extension JoinFlipBeforeCommitTests {
     /// #546 B3-3d 1c-2c, a probe of the answer-before-owed-calls order (§R5.4, §R5.5): the
-    /// join's caller is answered at its answer's decision, and the hold's commit is owed after.
-    /// In that window, held at `.registrationBound` (before `commitMapping`), the joiner's first
+    /// join's caller is answered at its answer's decision, and the marker's delivery is owed after.
+    /// In that window, held at `.registrationBound` (before `registration`), the joiner's first
     /// action is handled as the bound player's: the session's binding and its sender ticket are
     /// written in the admission's step, and an action is routed by the session, never by the
     /// transport's player mapping. Intended: the mapping only routes `.player` sends, which the
     /// row above pins to after the commit.
-    @Test("A joiner's first action between its answer and its hold's commit is handled as the bound player's")
+    @Test("A joiner's first action between its answer and its marker's delivery is handled as the bound player's")
     func firstActionBeforeTheHoldsCommit() async throws {
         let definition = Land("answered-before-commit", using: AnsweredBeforeCommitState.self) {
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
@@ -324,12 +322,12 @@ extension JoinFlipBeforeCommitTests {
         let bound = TestGate()
         defer { bound.open() }
         // Parked: the owed commit stopped here is at rest for the fixture's settle.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound
         let join = Task {
-            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping marker this row reads
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
         }
@@ -341,26 +339,28 @@ extension JoinFlipBeforeCommitTests {
             let settled = await fixture.settle()
             #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
-            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping marker
         }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "the answer's owed commit never started")
         // The window: answered, the hold not committed.
-        try #require(await withinHangBound { _ = await join.result }, "the caller wasn't answered before the hold's commit")
+        try #require(await withinHangBound { _ = await join.result }, "the caller wasn't answered before the marker's delivery")
         #expect(try await join.value?.playerID == player)
-        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: the hold is still pending")
+        #expect(await transport.playerSessionsForTesting(player).contains(session) == false)
         // The joiner's first action, in the window.
         let envelope = ActionEnvelope(typeIdentifier: String(describing: AnsweredBeforeCommitAction.self), payload: AnyCodable(AnsweredBeforeCommitAction()))
         await adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "first", action: envelope)), from: session)
-        // The fixture's settle: the action goes through the adapter's core (#1312 M2) before
-        // its turn, so a keeper-only settle could step before it arrived (#1626 b).
+        // The action crosses both cores before its turn (#1312 M2). The writer is
+        // intentionally held at the mapping marker, so waiting for it would deadlock.
         for _ in 0 ..< 8 where (await keeper.currentState().actionsBy[player.rawValue] ?? 0) == 0 {
-            let settled = await fixture.settle()
+            let settled = await fixture.settleCores()
             #expect(settled.isSettled, "the fixture never settled: \(settled)")
             await keeper.stepTickOnce() // keeper-entry: allow steps the action's turn by hand
         }
         #expect(await keeper.currentState().actionsBy == [player.rawValue: 1], "the first action wasn't handled as the bound player's")
-        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: still before the commit")
+        #expect(await transport.playerSessionsForTesting(player).contains(session) == false)
+        #expect(await adapter.outboundBacklog().elements == 2)
         bound.open()
+        try #require(await fixture.settle().isSettled)
         await keeper.forceShutdown()
     }
 }
@@ -391,14 +391,14 @@ extension JoinFlipBeforeCommitTests {
             .hook)
         let landID = await adapter.landIDForOutbound
         let join = Task {
-            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping marker this row reads
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
         }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "the owed commit never reached its hold")
         let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
-        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["outbound writer"]))
         bound.open()
         _ = try await join.value
         let after = await fixture.settle()

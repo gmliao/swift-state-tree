@@ -344,7 +344,7 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         #expect(await disconnect.waitForArrivals(1))
         #expect(await retry.errors.map(\.message) == [JoinTimeoutPhase.admission.message])
-        #expect(await h.adapter.endedSessions.contains(r))
+        #expect(await h.adapter.isEnded(r))
 
         // 3. Another session of the land ends, which evicts R from the ended set.
         await h.router.setJoinTimeoutForTesting(generous)
@@ -357,7 +357,7 @@ struct LandRouterJoinTimeoutTests {
         // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await h.players == ["p1"])
-        #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
+        #expect(!(await h.adapter.isEnded(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
         entry.open()
@@ -409,7 +409,7 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         #expect(await disconnect.waitForArrivals(1))
         #expect(await retry.errors.map(\.message) == [JoinTimeoutPhase.admission.message])
-        #expect(await h.adapter.endedSessions.contains(r))
+        #expect(await h.adapter.isEnded(r))
 
         // 3. Another session of the land ends, which evicts R from the ended set.
         await h.router.setJoinTimeoutForTesting(generous)
@@ -449,7 +449,7 @@ struct LandRouterJoinTimeoutTests {
         let settled = await h.fixture.settle()
         try #require(settled.isSettled, "the fixture never settled: \(settled)")
         #expect(await h.players == ["p1"])
-        #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
+        #expect(!(await h.adapter.isEnded(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
         entry.open()
@@ -489,7 +489,7 @@ struct LandRouterJoinTimeoutTests {
         // The router forwards the disconnect from a Task of its own: wait until the adapter
         // ended R, so B's end below is the later one and evicts it.
         await h.router.waitForDisconnectForwardsForTesting()
-        #expect(await h.adapter.endedSessions.contains(r))
+        #expect(await h.adapter.isEnded(r))
 
         // Another session of the land ends, which evicts R from the ended set.
         await h.adapter.installHolds(nil)
@@ -501,7 +501,7 @@ struct LandRouterJoinTimeoutTests {
         // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await h.players == ["p1"])
-        #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
+        #expect(!(await h.adapter.isEnded(r)), "R was evicted")
 
         entry.open()
         await join.value

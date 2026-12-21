@@ -99,7 +99,7 @@ struct AdapterLateRegistrationTests {
             )
         }
         #expect(await gate.waitForArrivals(1))
-        #expect(await f.transport.mappingRecordForTesting(s1, for: player).map { $0.holds == 1 && !$0.active } == true, "the transport didn't hold the join's mapping")
+        #expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
         #expect(await f.transport.playerSessionsForTesting(player).isEmpty, "a pending mapping is routable")
         // s1's connection ends after the transport's answer, and the newer session's mapping
         // appears.
@@ -117,11 +117,25 @@ struct AdapterLateRegistrationTests {
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
         expectFlippedJoinAnswer(await join.result, "the refused bind of a flipped join")
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
+        #if DEBUG
+        // #1711 r1 F2: the join end's undo, from the core's flush, takes the mailbox nowhere
+        // outside its one step (start to step, and the step's return to its host part's end).
+        let probe = await f.adapter.takeProbeForTesting.filter { $0.hasPrefix("undo ") }
+        func point(_ name: String) -> UInt64? { probe.last { $0.hasPrefix("undo \(name) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") } }
+        print("TAKE-PROBE undo (flush): \(probe)")
+        if let start = point("start"), let step = point("step"), let after = point("after"), let end = point("end") {
+            #expect(step - start == 0 && end - after == 0, "the undo took the mailbox outside its step: \(probe)")
+        } else {
+            Issue.record("control: the undo didn't reach its probe points: \(probe)")
+        }
+        #endif
         delegate.forward.open()
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.transport.mappingAttempts == 1)
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed more than the join's own mapping")
-        #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "the refused join's hold leaked")
+        #expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
     }
 }
 

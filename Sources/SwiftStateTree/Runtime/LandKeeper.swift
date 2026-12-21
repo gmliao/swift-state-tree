@@ -67,6 +67,8 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// and its insert. The actor's join, until K2-3 removes it, fires it after its checks and
     /// before the insert.
     case join
+    /// The keeper has published its reply, before makeJoin can run its fallback.
+    case joinReplyPublished
     /// The start of `leave(playerID:clientID:sessionID:)`.
     case leave
     /// The initialization's starter (the caller that created its task), after the task ended
@@ -1647,11 +1649,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         admitThroughTransport: Bool,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil,
-        routerAttempt: UInt64? = nil
+        routerAttempt: UInt64? = nil,
+        answerWork: HostWork? = nil
     ) -> KeeperJoinHandle {
-        let intake = KeeperJoinIntake()
+        let intake = KeeperJoinIntake(answerWork: answerWork)
         let task = Task {
-            defer { intake.fire() }
+            // A cancellation or refusal before intake has no keeper row to prune.
+            defer {
+                answerWork?.replied()
+                intake.fire()
+            }
             return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted, routerAttempt: routerAttempt)
         }
         var handle = KeeperJoinHandle(task: task, intake: intake)

@@ -44,20 +44,19 @@ struct JoinAnswerSlotTests {
     }
 }
 
-@Suite("#546 B3-3d 1c-2c B9: the adapter's mail credits")
-struct AdapterMailCreditTests {
-    /// Row r21 (plan B9, §R5.2): the adapter's core reserves `LandTurnCoreLimits.queueLimit` mail
-    /// credits, one per join attempt between its intake and its answer's take; the next is nil,
-    /// which the intake answers `queueFull`. At D0's default (0) the first is nil.
-    @Test("The adapter reserves queueLimit mail credits, and no more")
-    func creditsBoundedByQueueLimit() async throws {
-        let definition = Land("adapter-mail-credit", using: JoinAnswerSlotState.self) { Rules {} }
-        let h = try await AdapterTestHarness(definition, initialState: JoinAnswerSlotState(), landID: "adapter-mail-credit")
-        var credits: [MailCredit<AdapterMachine.Mail>] = []
-        while credits.count <= LandTurnCoreLimits.queueLimit, let credit = h.adapter.reserveMail() {
-            credits.append(credit)
+@Suite("#546 B3-1c r21: the adapter's join start bound")
+struct AdapterJoinBoundTests {
+    @Test("J4/J11: a full set refuses at intake and releasing a record frees the slot")
+    func startsBoundedByQueueLimit() async throws {
+        let definition = Land("adapter-bound", using: JoinAnswerSlotState.self) { Rules {} }
+        let h = try await AdapterTestHarness(definition, initialState: JoinAnswerSlotState(), landID: "adapter-bound")
+        #expect(h.adapter.reserveMail() == nil)
+        for n in 0..<LandTurnCoreLimits.queueLimit {
+            var start = JoinStartProjection(sessionID: SessionID("held-\(n)"), clientID: ClientID("held"),
+                                            connectionGeneration: nil, joinAttempt: nil)
+            start.started = true
+            await h.adapter.sessionsQuery("r21", .recordJoinStart(UInt64.max - UInt64(n), start))
         }
-        #expect(credits.count == LandTurnCoreLimits.queueLimit, "the adapter reserved \(credits.count) credits")
         // With none left, a join is refused `queueFull` before its attempt moves or is recorded
         // (Codex C-M7): no member attempt is left behind, and the attempt is still at `mapping`.
         let session = SessionID("s-credit"), attemptEnd = JoinAttemptEnd()
@@ -70,7 +69,8 @@ struct AdapterMailCreditTests {
         }
         #expect(await !h.adapter.joinBookkeepingForTesting(session).memberJoinAttempt, "the refused join left its member attempt")
         #expect(attemptEnd.advance(to: .keeperStarted), "the refused join moved its attempt past mapping")
-        credits.removeAll()
-        #expect(h.adapter.reserveMail() != nil, "a dropped credit gives its slot back")
+        await h.adapter.sessionsQuery("r21", .dropJoinStart(UInt64.max))
+        #expect(try await h.join("p-credit", session: "s-credit", connect: false) != nil)
+        try await h.land.finish()
     }
 }

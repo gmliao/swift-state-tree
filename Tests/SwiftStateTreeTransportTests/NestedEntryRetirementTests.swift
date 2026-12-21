@@ -97,8 +97,8 @@ extension TransportAdapter {
 }
 
 extension TransportAdapter {
-    /// Whether `session`'s end marker is still kept (`endedSessions`).
-    func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { endedSessions.contains(session) }
+    /// Whether `session`'s end marker is still kept (`AdapterSessions.ended`).
+    func endedSessionsContainForRetireTests(_ session: SessionID) -> Bool { sessionsRead { $0.ended.contains(session) } }
 }
 
 @Suite("A removal pending through a keeper step's port call is received after the borrow (#1625 PR C)")
@@ -404,6 +404,8 @@ struct NestedEntryRetirementTests {
         await f.adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "y", action: envelope)), from: SessionID("s2"))
         try #require(await withinHangBound { await f.adapter.waitForActionResponsesFinishedForTesting(finished + 2) })
         await f.adapter.waitForOutboundIdleForTesting()
+        // Writer idle means handed to the transport. Wait for the socket drain too.
+        await f.transport.flushSessionQueues()
         let s2 = Self.answerIDs(await other.sent)
         #expect(s2.answers == ["y"] && s2.errors.isEmpty, "s2's fresh action wasn't answered successfully: \(s2)")
         #expect(trace.ends(of: "s1").count == 1)

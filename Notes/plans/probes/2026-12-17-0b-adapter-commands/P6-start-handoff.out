@@ -1,0 +1,14 @@
+# commit b9a8bfd55a2db6b0f47caa05ed4a296b3077dba6 · Python 3.13.18
+Resolved needs PlainData. MailCredit is a class. Host owns reservation by key.
+Existing completion awaits:
+let outcome = try await handle.outcome()
+await self.holds.at(.keeperJoinOutcomeBeforeReturn)
+await self.holds.at(.keeperJoinOutcome)
+await self.holds.at(.joinAnswerStep)
+return try await withCheckedThrowingContinuation { continuation in
+full [] held 0 pending before disconnect 0 old after 0
+refuse [] held 0 pending before disconnect 0 old after 0
+settle [] held 0 pending before disconnect 0 old after 0
+lost ['startJoin'] held 0 pending before disconnect 1 old after 0
+win ['startJoin', 'makeJoin', 'map', 'outcome', 'post'] held 0 pending before disconnect 0 old after 0
+Independent second command maps after lost advance: mutant rejected

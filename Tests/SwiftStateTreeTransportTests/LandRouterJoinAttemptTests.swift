@@ -276,6 +276,38 @@ struct LandRouterJoinAttemptTests {
         #expect(await connection.messages.count == frames.count)
     }
 
+    /// R3, #1714. The builder marks this attempt before reporting failure.
+    /// Hold the close so it cannot hide a second answer by removing the session.
+    @Test("A failed join emits no router frame while the 4016 close is held")
+    func failedJoinBeforeFailureClose() async throws {
+        enum EncodeError: Error { case failed }
+        let h = try await AttemptHarness.make()
+        let session = SessionID("failed-before-close")
+        let connection = await h.connect(session)
+        let close = TestGate()
+        defer { close.open() }
+        await h.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
+        await h.router.installJoinResponseEncoderForTesting { _ in throw EncodeError.failed }
+        let frame = try h.joinFrame("throw-held", player: "p1")
+        let admission = Task { await h.router.onMessage(frame, from: session) }
+        try #require(await close.waitForArrivals(1, within: testHangBound))
+        try #require(h.adapter.outputGate.isClosed)
+        try #require(await withinHangBound { await admission.value })
+        await h.adapter.waitForOutboundIdleForTesting()
+        await h.transport.flushSessionQueues()
+        #expect(await connection.closeCodes.isEmpty)
+        #expect(await connection.frames.isEmpty)
+        let attempt = await h.router.lastJoinAttempt
+        let retry = try h.joinFrame("retry-held", player: "p2")
+        try #require(await withinHangBound { await h.router.onMessage(retry, from: session) })
+        #expect(await h.router.framesDroppedAfterRefusalForTesting == 1)
+        #expect(await h.router.lastJoinAttempt == attempt)
+        close.open()
+        try #require(await connection.waitUntilClosed())
+        #expect(await connection.closeCodes == [4016])
+        #expect(await connection.errorCodes.isEmpty)
+    }
+
     @Test("A second join during the first is answered JOIN_IN_PROGRESS; the first completes alone")
     func secondJoinInProgress() async throws {
         let h = try await AttemptHarness.make()

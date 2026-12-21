@@ -825,8 +825,8 @@ struct JoinStartEndTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
-    @Test("R1-b: an expiry after the grant keeps the start past its commit, which isEnded refuses: no keeper join")
-    func expiryAfterTheGrantKeepsTheStart() async throws {
+    @Test("R1-b: an expiry after the grant ends the start before the ledger read")
+    func expiryAfterTheGrantEndsTheStart() async throws {
         let f = await RegisterSessionFixture(clock: HeldTurnClock())
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
         let entry = TestGate()
@@ -836,12 +836,14 @@ struct JoinStartEndTests {
         let join = admit(f.adapter, attemptEnd: end)
         #expect(await entry.waitForArrivals(1))
         #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .ended)
-        #expect(await f.adapter.joinStartEndsKeptAfterCommit == 1, "the granted start wasn't reported kept")
-        #expect(await f.adapter.joinStartsEndedByExpiry == 0, "the granted start was ended past its commit")
-        #expect(await f.adapter.membershipLanesForTesting().sessions[s3]?.owner != nil, "the kept start lost its session's lane before its body ended")
+        // The lane grant now precedes the committing run link. Expiry releases it immediately.
+        #expect(await f.adapter.joinStartEndsKeptAfterCommit == 0)
+        #expect(await f.adapter.joinStartsEndedByExpiry == 1)
+        #expect(await f.adapter.membershipLanesForTesting().sessions[s3]?.owner == nil)
         entry.open()
         #expect(try await join.value == nil)
-        #expect(await f.keeper.currentState().joins == 0, "the kept start ran a keeper join after its attempt ended")
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1)
+        #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
