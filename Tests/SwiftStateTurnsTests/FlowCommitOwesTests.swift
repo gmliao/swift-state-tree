@@ -77,7 +77,7 @@ private func commit(_ start: Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCa
             return FlowOwing(value, owes: owes)
         })
     case (.apply, true, let owes?):
-        return ended(start.apply(label, yields: Int.self, commits: .cancelContract) { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int) -> FlowOwing<Int, String> in
+        return ended(start.apply(label, yields: Int.self, commits: .cancelContract) { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int) -> FlowOwing<Int, String, FlowProbeMachine.Key> in
             applied(&model, body, value)
             return FlowOwing(value, owes: owes)
         })
@@ -89,7 +89,7 @@ private func commit(_ start: Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCa
     case (.validate, true, let owes?):
         return ended(start.validate(label, yields: Int.self, commits: .cancelContract) { (_: FlowProbeMachine, _: borrowing FlowNoFrame, value: Int) in
             verdict(body, value)
-        } apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String> in
+        } apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String, FlowProbeMachine.Key> in
             applied(&model, body, value)
             return FlowOwing(value, owes: owes)
         })
@@ -105,7 +105,7 @@ private func commit(_ start: Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCa
         return ended(start.prepare(label, resolving: Int.self, yields: Int.self, commits: .cancelContract) { (_: FlowProbeMachine, _: borrowing FlowNoFrame, value: Int) in request(value) }
             run: { ask, _ in ask.value }
             validate: { (_: FlowProbeMachine, _: borrowing FlowNoFrame, value: Int) in verdict(body, value) }
-            apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String> in
+            apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String, FlowProbeMachine.Key> in
                 applied(&model, body, value)
                 return FlowOwing(value, owes: owes)
             })
@@ -121,7 +121,7 @@ private func commit(_ start: Flow<FlowProbeMachine, FlowCaller, Int, Int, FlowCa
         return ended(start.prepare(label, resolving: Int.self, yields: Int.self, carrying: Int.self, commits: .cancelContract) { (_: FlowProbeMachine, _: borrowing FlowNoFrame, value: Int) in FlowAsk(request(value), payload: value) }
             run: { _, payload, _ in payload }
             validate: { (_: FlowProbeMachine, _: borrowing FlowNoFrame, value: Int) in verdict(body, value) }
-            apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String> in
+            apply: { (model: inout FlowProbeMachine, _: inout FlowNoFrame, value: Int, _: Void) -> FlowOwing<Int, String, FlowProbeMachine.Key> in
                 applied(&model, body, value)
                 return FlowOwing(value, owes: owes)
             })
