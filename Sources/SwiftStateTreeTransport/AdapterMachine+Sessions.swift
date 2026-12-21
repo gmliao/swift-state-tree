@@ -95,7 +95,7 @@ package struct JoinAttemptProjection: Sendable {
     var left: Bool = false
     /// The attempt's connection was closed by the server.
     var closed: Bool = false
-    /// The inner nil denotes a ledgerless direct join. Only a bind queues the mapping.
+    /// The inner nil denotes a ledgerless direct join.
     var startGeneration: UInt64?? = nil
     var startConnectionGeneration: UInt64? { startGeneration ?? nil }
     /// The keeper's in-step admission bound the session (`bindAdmissionInStep`).

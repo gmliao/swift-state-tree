@@ -101,7 +101,7 @@ package struct AdapterTestPort: Sendable {
 
     /// Runs a test hold's `body` parked: while `isHeld` is true, the work stopped at the hold is
     /// at rest for a settle. A row that holds the join answer's work (`.keeperJoinOutcome`,
-    /// `.registrationBound`) wraps its hold in this (`parked(on:)` for a `TestGate`); a hook that
+    /// `.joinFollowUpStarted`) wraps its hold in this (`parked(on:)` for a `TestGate`); a hook that
     /// only passes through doesn't, so it never counts as at rest (Review S2 on #1640).
     /// `isHeld` is read at each settle's busy count, synchronously: it must turn false in the
     /// segment that releases the hold (a gate's `open()`), so a settle after the release waits

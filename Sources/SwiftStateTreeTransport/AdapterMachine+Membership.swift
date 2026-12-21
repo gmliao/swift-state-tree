@@ -80,7 +80,7 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var leaveGeneration: Epoch? = nil
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
-    package var didBind = false
+    package var didBind: Bool = false
 
     package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID

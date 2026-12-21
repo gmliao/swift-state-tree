@@ -97,6 +97,8 @@ The rows come from P1 part B, 69 lines over 17 files. Each row has one dispositi
 
 ### 3.2 Kept (K): the mapping assertion goes
 
+- **For Review: rows the census missed.** `JoinAnswerWindowLeakTests:78` now parks the deliberate hold because D2 moved it from the writer to `.joinFollowUp`.
+- **For Review: rows the census missed.** `TransportAdapterMembershipTests:297` accepts only sessionB. `JoinFlipBeforeCommitTests` checks the first action reply on the bound connection instead of the two-element marker backlog. Its F1 row still holds arrival 1 without parking and expects the busy owner to be join answer work.
 - **For Review: rows the census missed.** `SupersedeCloseOrderTests:979` retains the direct ledgerless join and checks the returned session and player. The sink observations go.
 
 - `AdapterLateRegistrationTests:102–138` moves from R to K because #1711 F2 also guards the undo mailbox takes, flipped success, ledger refusal and empty membership. Remove the s2 registration and map observations including `mappingAttempts == 1` at :136.
@@ -126,6 +128,7 @@ Each of these states its property in its name without the map: the join binds no
 
 - `scripts/fortesting-baseline.txt`: mechanical update for the two removed WebSocketTransport test hooks.
 
+- **W, ModelMoveRowsTests.swift:134** — mechanical rename of `mappingGeneration` to `startGeneration`.
 - **W, JoinAttemptLifecycleTests.swift** — mechanical rename of `.mapping` to `.ledgerRead`.
 
 - **W, `SupersedeCloseOrderTests:926`** "Refusal uses the keeper note credit even with a full ordinary mailbox": `refusedOwed([.registerMapping(…)])` (DEBUG) and `decideMapping` (release) use the mapping as an arbitrary owed command. They take another `AdapterMachine.Owed` case (`.supersedeClose`), or a harness step that owes one.

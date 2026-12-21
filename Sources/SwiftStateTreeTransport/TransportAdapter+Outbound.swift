@@ -206,10 +206,8 @@ extension TransportAdapter {
         sessionFrame(frame.data, kind: frame.kind, to: sessionID)
     }
 
-    /// The sessions of this land a transport target addresses. The writer only carries single
-    /// sessions; group targets are resolved from this adapter's membership, never by the shared
-    /// transport (whose `.broadcast` and player map span every land on it, #84).
     ///
+    /// Resolve group targets through this land’s membership before handing sessions to the writer.
     /// A joining session is left out of targeted events. A join that completes in a turn gets
     /// nothing before its JoinResponse, a frame of its flip (#69): `frame`, the event being
     /// sent, is held for it and sent after its firstSync (`holdOrDropEvent`). Otherwise the

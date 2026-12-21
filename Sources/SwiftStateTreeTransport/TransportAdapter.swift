@@ -1952,8 +1952,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package private(set) var joinStartsUnmapped = 0
 
     /// The ledger read an admission makes (#546 B3-3d D2d step 2): the connection of the
-    /// generation the start mapped, carried on the attempt's record. Without a mapping (a
-    /// transport that doesn't map), nothing is known, and the bind reads the registration.
+    /// generation captured at the start. A ledgerless transport supplies no generation
+    /// and the bind falls back to the connection recorded at admission.
     func mappedConnectionEnded(_ record: JoinAttemptRecord, of sessionID: SessionID) -> Bool {
         connectionEnded(record.startConnectionGeneration, of: sessionID)
     }
@@ -3185,8 +3185,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///   If the builder throws, the land ends with `.responseEncode` at stage `.input` before
     ///   OnJoin runs. The join does not complete. This call throws `LandInputRejection.landClosed`
     ///   on a tickless land or `JoinError.landShuttingDown` on a ticking land.
-    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the writer's registration marker, which can run before or after this call returns.
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
@@ -3242,8 +3240,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// left joins: there is nothing newer to protect.
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
-    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the writer's registration marker, which can run before or after this call returns.
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -4643,8 +4639,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 }
             }
 
-            // Expanded to this land's sessions (#84): the transport is shared by every land
-            // of the type, so its `.broadcast` and player map reach other lands' sessions.
             guard !outputGate.isClosed else { return true }
             let frame = EncodedFrame(data: data, kind: messageEncoder.encoding.frameKind)
             enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: transportTarget, holding: frame)))
@@ -5111,7 +5105,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// The keeper admitted this session and its bind is still pending.
     package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
         joiningSession(of: sessionID)?.inTurn.transportRegistered == false
-        return !registered && joiningSession(of: sessionID)?.inTurn.transportRegistered == false
     }
 
     /// Tests insert a start record before calling the in-step admission directly.

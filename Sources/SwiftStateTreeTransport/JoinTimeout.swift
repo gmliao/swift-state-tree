@@ -142,7 +142,7 @@ public final class JoinTimeoutMetrics: @unchecked Sendable {
 /// can't take a finished join for one never started.
 /// A join attempt's stage (#546 B3-3d 1c): see `JoinAttemptEnd.advance(to:)`.
 enum JoinAttemptStage: Sendable, Hashable {
-    /// The transport ledgerRead is being taken; no keeper join yet.
+    /// The start is reading the transport ledger; no keeper join yet.
     case ledgerRead
     /// The keeper join is about to start, or has (set just before `makeJoin`).
     case keeperStarted
@@ -152,7 +152,7 @@ enum JoinAttemptStage: Sendable, Hashable {
     case outcomeReceived
     /// The answer's step consumed the outcome.
     case answerConsumed
-    /// The budget expired while ledgerRead: the expiry owns the timeout's answer.
+    /// The budget expired during the ledger read: the expiry owns the timeout's answer.
     case timedOut
 
     /// The legal transitions; every exit before the keeper starts reaches `answerConsumed`.

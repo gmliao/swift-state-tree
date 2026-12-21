@@ -294,7 +294,6 @@ func testQueuedTargetedEventNotSubmittedAfterDuplicateLoginKick() async throws {
     #expect(!freshTargets.isEmpty, "The fresh targeted event wasn't submitted")
     for target in freshTargets {
         switch target {
-        case .player(let pid) where pid == player: break
         case .session(let sid) where sid == sessionB: break
         default: Issue.record("The fresh targeted event was submitted to \(target), not to the active session")
         }
