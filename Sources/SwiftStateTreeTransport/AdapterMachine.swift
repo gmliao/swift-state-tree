@@ -16,7 +16,6 @@ package struct AdapterMachine: FlowHost {
     @PlainData
     package enum Owed: Sendable {
         case startJoin(StartJoin)
-        case registerMapping(SessionID, PlayerID, generation: UInt64?)
         case flipTimedOut(session: SessionID, ticket: SessionTicket)
         case supersedeClose(SessionID, generation: UInt64?, denial: Data?)
         /// A final frame and its close, one writer element (`frame` nil: the close behind the
@@ -27,8 +26,7 @@ package struct AdapterMachine: FlowHost {
     }
 
     package enum Input: Sendable {
-        /// A decision without competing output. Production joins register only after binding.
-        case registerMappingForHarness(SessionID, PlayerID, UInt64?)
+        case supersedeCloseForHarness(SessionID)
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -467,8 +465,8 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
-        case let .registerMappingForHarness(session, player, generation):
-            turn.owe(.registerMapping(session, player, generation: generation))
+        case .supersedeCloseForHarness(let session):
+            turn.owe(.supersedeClose(session, generation: nil, denial: nil))
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).

@@ -307,8 +307,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 inTurnJoinFailures[.timeout, default: 0] += 1
                 timedOut = true
                 waiter.settle(.failure(.timeout))
-            case let .registerMapping(session, player, generation):
-                outboundWriter.enqueueMapping(session, for: player, generation: generation)
             case let .finalClose(session, generation, frame, spec):
                 let kind = spec.kind, close = spec.close
                 // A final frame and the close behind it, one writer element; with no frame, the
