@@ -1,6 +1,6 @@
 # The adapter and the keeper talk only through conversations (#546, #1335)
 
-Status: open · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
+Status: open · revision 0.2.1 (Review on §4: cut 1's receiver states, the late post, the lint's match) · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
 
 ## 1. Decision and scope
 
@@ -49,8 +49,8 @@ This is `handler-principles.md` rule 7's table, plus "a command never runs anoth
 
 | Step | From → to | Input | Receiver's possible states | Handling | Correlation | Cancel / teardown |
 |---|---|---|---|---|---|---|
-| 1 | adapter → keeper | `.leaveRequested(who, ticket, reply)`, posted by the owed command of the disconnect's commit step | live; initializing; draining; ended | live: begin the leave flow with no caller. Initializing: the flow's gate waits for the initialization (today's `ensureInitialized`, KO:279, and the `.leave` hold, KO:282, become the gate; no host wait). Draining or ended: reply `.landClosed` (today's closed-intake answer, KO:286–289) | `ticket` = the disconnect item's ticket | The adapter's teardown ends its key. A reply that finds no current ticket is dropped. |
-| 2 | keeper → adapter | `.leaveReplied(ticket, done / landClosed / failed)` through the reply credit | ticket current; superseded; ended | current: PR 4's `leaveCompleted` step; otherwise dropped and counted | `ticket` | An adapter core that ended retires its credits; a post after that is refused and counted. |
+| 1 | adapter → keeper | `.leaveRequested(who, ticket, reply)`, posted by the owed command of the disconnect's commit step | live; initializing; draining, the request taken; draining, the request still in the mailbox when the drain finishes; ended before taking it | live: begin the leave flow with no caller. Initializing: the flow's gate waits for the initialization (today's `ensureInitialized`, KO:279, and the `.leave` hold, KO:282, become the gate; no host wait). Draining, taken: the taking step replies `.landClosed` (today's closed-intake answer, KO:286–289). Still in the mailbox when the drain finishes, or the keeper ends before taking it: an ended keeper steps no mail, so the mail is discarded with its credit, and the credit's drop posts the terminal reply (§5.4) | `ticket` = the disconnect item's ticket | The adapter's teardown ends its key. A reply that finds no current ticket is dropped. |
+| 2 | keeper → adapter | `.leaveReplied(ticket, done / landClosed / failed)` through the reply credit | ticket current; superseded; ended | current: PR 4's `leaveCompleted` step; otherwise dropped and counted | `ticket` | A post is never refused (§5.1). One that lands after the adapter's core ended is stored and never stepped, and an ended issuer's credits leave its settle count. A late reply after PR 4's `.landEnded` changes nothing (as D18e pins today). |
 
 **Invariant:** exactly one reply per request. The adapter acts on a reply only while its ticket is current, and the keeper never awaits the adapter.
 
@@ -78,17 +78,17 @@ Linked from `cross-actor-turn-principles.md` rule 9 and from `handler-principles
 
 ### 4.3 The lint
 
-No Task in the adapter awaits another machine's method, by the same rule as the `ActFreezeLint` style:
+No Task in the adapter awaits another machine's method. **The match:** inside a `Task { }` body in a `TransportAdapter` file, an awaited call of an `AdapterKeeperPort` method or a `KeeperOwner` call, directly or through **one hop** into the adapter's own helpers (as `SiteShapeLint` follows one hop). Without the hop, S4 (`leaveForJoinAnswer`, a callee of `runJoinAnswerOwed`'s Task) isn't counted. In the `ActFreezeLint` style:
 - today's sites are frozen in a list that only shrinks (P1: S1 through PR 4's Task, S2's completion Task, S4's follow-up Task, S5);
 - cut 1 removes S1's entry from the list;
 - other machines join the lint in stage 5.
 
 ### 4.4 Rows (cut 1)
 
-- c1-1 … c1-4: one row per receiver state in step 1 (live, initializing, draining, ended).
-- c1-5, c1-6: step 2's ticket current and ticket superseded (dropped).
-- c1-7: the invariant, one reply per request, including a teardown between the post and the reply.
-- c1-8: the lint refuses a new adapter Task that awaits a keeper method.
+- c1-1 … c1-5: one row per receiver state in step 1: live; initializing; draining with the request taken; draining with the request still in the mailbox when the drain finishes; ended before taking it. The last two drive request mail left in a keeper that ends, and require the terminal reply.
+- c1-6, c1-6b: step 2's ticket current, and ticket superseded (dropped).
+- c1-7: the invariant, one reply per request, including a teardown between the post and the reply, and a late reply after PR 4's `.landEnded` that changes nothing.
+- c1-8: the lint refuses a new adapter Task that awaits a keeper method, directly and through one hop (a fixture with the call in an adapter helper the Task calls).
 - Mutants: post without a ticket check on the reply (c1-6 red); reply twice (c1-7 red); remove the gate (c1-2 red).
 
 ## 5. The keeper's posted-input intake (step 2's pull request)
@@ -178,6 +178,8 @@ The intake pull request builds 5.1–5.5 together, on the turn-core track. No ad
 - **The follow-up leaves** (Turn core): S4, after #1665 cut 3.
 
 ## Probes
+
+Probes: none — revision 0.2.1 folds Review's §4 comments (receiver states, the late post, the lint's one hop) and adds no claim about the code.
 
 Probes: none — revision 0.2 revises §5 by Review's findings (the credit's transfer states, the terminal reply on drop, where the credit lives, one reply enum per pair) and adds no new claim about the code beyond those Review checked.
 
