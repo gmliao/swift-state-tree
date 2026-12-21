@@ -169,11 +169,11 @@ let diffScenarios: [DiffScenario] = [
             .arm(.keeper(.join)),
             .startJoin("A", player: "pa"),
             .reach(.keeper(.join)),
-            // The join's start item holds the session's lane until the keeper's intake, so
-            // the forwarded disconnect queues behind it; the router has already marked the
-            // attempt's end. The lanes' places are the event (#546 B3-1c PR 4 plan D7).
+            // The join's start committed and left its lane; its keeper join (an owed command)
+            // is held. The land lane is free, so the forwarded disconnect decides at once and
+            // voids the join before it lands (#546 B3-1c PR 4 behaviour change 4, plan D7).
             .startDisconnect("A"),
-            lanePlaces(2, "the disconnect never queued behind the join's start"),
+            disconnectsDecided(1, "the disconnect never decided while the keeper join was held"),
             .release(.keeper(.join)),
             .awaitDisconnectForwards,
             .awaitJoin("A"),
@@ -493,28 +493,6 @@ private func staleActionReplyRow(_ name: String, answerFirst: Bool) -> DiffScena
         lifecycle: ["pa": [.join, .leave, .join, .leave]]
     )
 }
-/// At least `count` membership items hold a lane place (#546 B3-1c PR 4 plan D7: the lanes'
-/// snapshot replaces the flows' `queued` hold as the event).
-private func lanePlaces(_ count: Int, _ failure: String) -> DiffStep {
-    .check("\(count) lane place(s)") { run in
-        let port = AdapterTestPort(adapter: run.adapter)
-        let reached = await withinHangBound {
-            await port.waitForLanes { lanes in
-                var ids = Set<UInt64>()
-                for lane in lanes.sessions.values + [lanes.land] { // unordered: into-set-or-dict
-                    switch lane.owner {
-                    case .item(let id)?, .leaving(let id)?: ids.insert(id)
-                    case nil: break
-                    }
-                    ids.formUnion(lane.queue)
-                }
-                return ids.count >= count
-            }
-        }
-        try expect(reached, failure)
-    }
-}
-
 /// At least `count` disconnects decided (`AdapterTestPort.disconnectsDecided`).
 private func disconnectsDecided(_ count: Int, _ failure: String) -> DiffStep {
     .check("\(count) disconnect(s) decided") { run in

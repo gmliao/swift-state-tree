@@ -1773,7 +1773,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// begun in this segment, so its place on the session's lane and `.membership` is taken
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
     /// was cleared, or the chain ended first (the core's end).
-    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+    /// Returns false when the land's permanent end answered the caller `.ended` (plan D6): its
+    /// leave was cut, not run to its result. A shutdown's progress counts only the others.
+    @discardableResult
+    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async -> Bool {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
@@ -1791,23 +1794,25 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
         } catch is DisconnectIgnored {
             // An older connection's disconnect, or one without a client: nothing ended.
-            return
+            return true
         } catch where slot.result != nil {
             // The land's permanent end answered it `.ended` (plan D6): that answer wins over the
             // refused exit's.
-            return
+            return false
         } catch {
             logger.error("❌ The disconnect's chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string(String(describing: error))
             ])
-            return
+            return true
         }
         // Committed: the commit's owed work took the slot in its handoff, before this resumed,
         // and answers it once its last entry ran and its logs are out (plan D5, D14).
         if slot.result == nil {
             _ = try? await withCheckedThrowingContinuation { slot.waiter = $0 }
         }
+        if case .failure? = slot.result { return false }
+        return true
     }
 
     /// What a session's end removes that is the session's own, before any keeper call: its
