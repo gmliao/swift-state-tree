@@ -1,0 +1,103 @@
+# label|ref|path|start-end (plan rev 0.4 citations)
+D1 F|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift|260-282
+D1 optB|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3427-3427
+D1 optB|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3592-3592
+D1 optB|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3642-3646
+D2 M|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|264-287
+D2 S pred|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift|640-647
+D3.1 S endSession|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift|640-675
+D3.1 AM lag|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|676-681
+D3.2 A|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift|48-104
+D3.3 TA|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1755-1774
+D3.3 PEM|70a667ed0|Sources/SwiftStateTreeTransport/PendingEventManager.swift|44-55
+D4 TA|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1791-1811
+D5 slot|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3296-3308
+D5 slot2|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3638-3654
+D5 M key|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|33-34
+D5 M key2|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|158-163
+D5 AM329|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|329-329
+D5 AM760|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|760-765
+D5 TA cancel|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1692-1706
+D5 S naming|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift|487-490
+D5 TA clear|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1721-1730
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|3013-3024
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|2640-2740
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|2754-2946
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|1615-1722
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|3244-3285
+M4b Flow|70a667ed0|Sources/SwiftStateTurns/Flow.swift|3633-3699
+M4b TurnActor|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|329-350
+M4b TurnActor|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|592-615
+M4b AM teardown|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|665-674
+M4b TA340|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|340-345
+D6 M|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|120-300
+D6 JEC|70a667ed0|Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift|641-643
+D6 AM477|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|477-477
+D6b TA disc|b94159e4d|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1586-1603
+D6b F|b94159e4d|Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift|245-265
+D6b LKT|b94159e4d|Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift|131-139
+D6b TA teardown|b94159e4d|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1954-1971
+D6b AM|b94159e4d|Sources/SwiftStateTreeTransport/AdapterMachine.swift|448-449
+D6b M|b94159e4d|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|176-200
+D6 KO|b94159e4d|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|276-295
+D6 NIOLS|b94159e4d|Sources/SwiftStateTreeNIO/NIOLandServer.swift|240-329
+D6 LR|b94159e4d|Sources/SwiftStateTreeTransport/LandRouter.swift|404-664
+D6 LR|b94159e4d|Sources/SwiftStateTreeTransport/LandRouter.swift|1213-1213
+D6 LR|b94159e4d|Sources/SwiftStateTreeTransport/LandRouter.swift|1712-1712
+D6 KM|b94159e4d|Sources/SwiftStateTree/Runtime/KeeperMachine.swift|3271-3303
+D6 KDF|b94159e4d|Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift|120-166
+D6 LM|b94159e4d|Sources/SwiftStateTreeTransport/LandManager.swift|709-795
+D7 F|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift|290-385
+D7 FB|70a667ed0|Sources/SwiftStateTurns/FlowBuilder.swift|1329-1346
+D8 TATA|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift|57-57
+D9 ATP|70a667ed0|Sources/SwiftStateTreeTransport/AdapterTestPort.swift|27-151
+D9 SW|70a667ed0|Sources/SwiftStateTurns/SettleWait.swift|17-136
+D9 TurnActor|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|1310-1324
+D9 AM548|70a667ed0|Sources/SwiftStateTreeTransport/AdapterMachine.swift|548-548
+P5|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1721-1730
+P5|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|3673-3678
+P5|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter.swift|5600-5623
+P5|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift|40-43
+P5|70a667ed0|Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift|55-60
+P5|70a667ed0|Sources/SwiftStateTurns/TurnCore.swift|751-756
+P5|70a667ed0|Sources/SwiftStateTurns/TurnCore.swift|770-774
+P5|70a667ed0|Sources/SwiftStateTurns/TurnDomain.swift|189-208
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|80-83
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|169-185
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|237-245
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|282-286
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|345-349
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|595-606
+P5|70a667ed0|Sources/SwiftStateTurns/TurnActor.swift|1358-1384
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|48-56
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|276-301
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|757-764
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|847-853
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/LiveLandTurns.swift|390-394
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperMachine.swift|1105-1113
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/KeeperMachine.swift|3798-3830
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/LandKeeper.swift|2794-2806
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/LandKeeper.swift|5442-5451
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/LandKeeper.swift|5466-5484
+P5|70a667ed0|Sources/SwiftStateTree/Runtime/LandKeeper.swift|5807-5818
+P5|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1643-1653
+P5|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|5613-5626
+P5|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift|258-265
+P5|c38d982bc|Sources/SwiftStateTree/Runtime/LandKeeper.swift|5437-5446
+P5|c38d982bc|Sources/SwiftStateTree/Runtime/LandKeeper.swift|5461-5479
+P5|c38d982bc|Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift|306-318
+P5|c38d982bc|Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift|334-349
+P5|c38d982bc|Tests/SwiftStateTreeTransportTests/RecordTurnBoundaryLiveTests.swift|171-178
+P7|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1586-1604
+P7|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1752-1768
+P7|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1779-1784
+P7|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter.swift|1954-1971
+P7|c38d982bc|Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift|119-140
+P7|c38d982bc|Sources/SwiftStateTreeTransport/AdapterMachine.swift|445-452
+P7|c38d982bc|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|176-181
+P7|c38d982bc|Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift|197-200
+P7|c38d982bc|Sources/SwiftStateTree/Runtime/KeeperOwner.swift|276-301
+P7|c38d982bc|Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift|484-502
+P7|c38d982bc|Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift|557-593
+P7|c38d982bc|Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift|600-623
+P7|c38d982bc|Tests/SwiftStateTurnsTests/MembershipModelTests.swift|504-527
