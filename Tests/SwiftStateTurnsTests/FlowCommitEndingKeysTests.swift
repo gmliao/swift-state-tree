@@ -34,6 +34,19 @@ private func endingLandFlow(fails: ProbeBoard? = nil, owes: [String] = ["ended"]
         })
 }
 
+/// A step flow whose answering round ends `.land` and owes "ended" (a step round's ends, like
+/// its owes, commit with its step; a step link is no commit link); `fails` fails the land in
+/// that round, so the step's final check fails (#1733: the step-round path of rows a and c).
+private func endingLandStep(fails: ProbeBoard? = nil) -> FlowDefinition<FlowProbeMachine> {
+    ended(FlowProbeMachine.flow("StepEndsLand", call: Int.self)
+        .step("answer", yields: Int.self) { model, _, step, _, answer in
+            guard let token = consume answer else { return .exit(.done(0)) }
+            model.log.append("round \(step.call as! Int)")
+            fails?.fail("failed in the step's round")
+            return .idle(answer: token.reply(step.call as! Int), owes: ["ended"]).ending([.land])
+        })
+}
+
 /// `definition` hand-built again with no commit link, so its ending link is an ordinary one.
 private func withoutCommitLink(_ definition: FlowDefinition<FlowProbeMachine>) -> FlowDefinition<FlowProbeMachine> {
     FlowDefinition(
@@ -170,6 +183,35 @@ struct FlowCommitEndingKeysTests {
         #expect(await answer(first) == "success 1")
     }
 
+    /// Review probe (#1733 Q1-A): a validate commit link (the `decide` path) whose ends name an
+    /// engine-owned key. `.endingKeysEngineKey` is the framework's answer, so the caller gets it
+    /// as is, not mapped through the flow's `onFailure`.
+    @Test("Q1-A probe: decide's engine-key refusal is the framework's answer, not onFailure's")
+    func decideEngineKeyIsFrameworkAnswer() async {
+        let fixture = Fixture()
+        let parked = ended(FlowProbeMachine.flow("Parked", call: Int.self)
+            .gate("park", yields: Int.self, maxRuns: 2) { _, value, wake in wake.isFirst ? .wait("k") : .open(value) }
+            .apply("commit", yields: Int.self, commits: .cancelContract) { _, gated in gated.value })
+        let ending = FlowProbeMachine.flow("ValidateEndsAFlowKey", call: Int.self)
+            .validate("commit", yields: Int.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, value, _ in
+                let other = model.flows.records.keys.sorted().first
+                return FlowOwing(value, owes: [], endingKeys: other.map { [.flow($0)] } ?? [])
+            }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            // Distinguishable: a refusal routed through onFailure answers `.superseded`.
+            .onFailure { _, _, _ in .refused(ProbeRefusal.superseded) }
+            .end().definition
+        let actor = FlowProbeActor([parked, ending], fixture: fixture)
+        let first = call(actor, 1, definition: 0)
+        guard await fixture.reach("barrier wait #1") else { return }
+        let result = await answer(call(actor, 2, definition: 1))
+        #expect(result == outcome(.failure(FlowError.endingKeysEngineKey(link: 0))), "\(result)")
+        await actor.send(.release("k"))
+        #expect(await answer(first) == "success 1")
+    }
+
     /// Row A2: the ends run before the commit's own filings, so the commit ends `.land` and the
     /// next link files its request on its own flow key in the same step; the filing stands.
     @Test("A2: a commit that ends a key still files its next link's request")
@@ -208,6 +250,30 @@ struct FlowCommitEndingKeysTests {
         fixture.open("g")
     }
 
+    /// #1733 nit: one commit names `.land` twice, in one commit's loop: one key ended, its
+    /// in-flight request abandoned once, the caller answered, no trap. The loop's `isLive` skip
+    /// is not observable here: a second `Turn.end` of a key already ended in the same step
+    /// changes nothing (its mutant is equivalent).
+    @Test("One commit naming the same key twice ends it once")
+    func sameKeyTwiceInOneCommit() async {
+        let fixture = Fixture()
+        let flow = ended(FlowProbeMachine.flow("EndsTwice", call: Int.self)
+            .apply("commit", yields: Int.self, commits: .cancelContract) { _, value in
+                FlowOwing(value, owes: [], endingKeys: [.land, .land])
+            })
+        let actor = FlowProbeActor([flow], fixture: fixture)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        let liveBefore = await actor.turnStats.liveKeys
+        #expect(await answer(call(actor, 4)) == "success 4")
+        #expect(await !landIsLive(actor))
+        #expect(await actor.turnStats.liveKeys == liveBefore - 1, "control: the commit didn't end .land alone")
+        #expect(fixture.count(of: "abandoned") <= 1, "the key's request was abandoned more than once")
+        fixture.open("g")
+        #expect(await fixture.reach("late #1"))
+        #expect(fixture.count(of: "late") == 1, "the key's request was closed more than once")
+    }
+
     /// Main's row: two commits in one step both end `.land` (one release wakes both). The second
     /// finds it ended and skips it: one end, no trap, and both callers are answered.
     @Test("Two commits ending the same key in one step end it once")
@@ -234,5 +300,35 @@ struct FlowCommitEndingKeysTests {
         fixture.open("g")
         #expect(await fixture.reach("late #1"))
         #expect(fixture.count(of: "late") == 1, "the key's request was closed more than once")
+    }
+
+    /// Row a on a step round (#1733; `endingKeysOneStepLate` kills it): a step round that
+    /// answers and ends `.land` ends it in its own step.
+    @Test("a (step round): the round's step ends the staged key")
+    func stepRoundEndsInItsStep() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([endingLandStep()], fixture: fixture)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        #expect(await answer(call(actor, 5)) == "success 5")
+        #expect(await !landIsLive(actor), "the round's step left .land live")
+        #expect(await actor.owedRun == ["ended"])
+        fixture.open("g")
+    }
+
+    /// Row c on a step round (#1733; `endingKeysBeforeFinalCheck` kills it): the round fails the
+    /// land, the step settles and its staged ends are dropped with its owes.
+    @Test("c (step round): a settled round drops its staged ends")
+    func stepRoundSettledDropsTheEnds() async {
+        let fixture = Fixture()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([endingLandStep(fails: board)], fixture: fixture, board: board)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        let result = await answer(call(actor, 5))
+        #expect(result.contains("landFailed"), "\(result)")
+        #expect(await landIsLive(actor), "a settled round ended its staged key")
+        #expect(await actor.owedRun == [])
+        fixture.open("g")
     }
 }

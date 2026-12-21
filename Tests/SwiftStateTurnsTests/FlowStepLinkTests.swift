@@ -257,6 +257,20 @@ struct FlowStepLinkTests {
         #expect(await actor.owedRun == ["committed owe"])
     }
 
+    /// Review probe (#1733 Q3): a step round whose endingKeys name its own flow key is refused
+    /// with `.endingKeysEngineKey`; its answer and owes must be dropped with it.
+    @Test("Q3 probe: an engine-key refusal on a step round drops the round's answer")
+    func engineKeyRefusalDropsAnswer() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([ended(FlowProbeMachine.flow("EngineKeyRound", call: Int.self)
+            .step("answer", yields: Int.self) { _, _, step, _, answer in
+                guard let token = consume answer else { return .exit(.done(0)) }
+                return .idle(answer: token.reply(9), owes: ["refused owe"]).ending([.flow(step.instance)])
+            })], fixture: fixture)
+        #expect(await answer(call(actor, 1)) == outcome(.failure(FlowError.endingKeysEngineKey(link: 0))))
+        #expect(await actor.owedRun == [])
+    }
+
     /// 0a R3 (#546 B3-1c): one release frees N parked instances. Each resume is its own step,
     /// in caller order. Within the release budget they all run in the release entry's segment,
     /// so that entry's ONE hand-off carries all N owes, in commit order. With budget 1 the rest
