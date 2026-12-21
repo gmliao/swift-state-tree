@@ -56,6 +56,12 @@ extension AdapterMachine {
         let (end, endingKeys) = detachApply(item)
         for key in endingKeys where turn.isLive(key) { turn.end(key) }
         turn.owe(.endSessionKeys(end))
+        // No keeper leave and no completion to emit it later: the player's clear is emitted now
+        // when no other session of the player is left (#1740 s1), as for a leave in flight.
+        if let player = end.facts.player, sessions.sessionIDs(for: player).isEmpty {
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.clearPlayerAfterDisconnect(item.session, player), for: .joinAnswers)
+        }
     }
 
     /// `.disconnectEnds`' step: the owed work's first answered entry acknowledges the transfer

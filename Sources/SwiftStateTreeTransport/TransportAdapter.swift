@@ -1872,11 +1872,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let end: DisconnectEnd
         let work: HostWork
         let plan: LeavePlan
-        /// The join waiter's prepared failure and its flip arm (plan D3.4, Q2): notified once, by
-        /// `disconnectEnds` (its only caller, once per run), after the first entry, whatever the
-        /// transfer's fate: `notify` resumes the waiter's continuation, so a second call would
-        /// resume it twice. nil when no waiter was left to fail.
-        let failed: (arm: UInt64?, notify: () -> Void)?
+        /// The join waiter's prepared failure (plan D3.4, Q2): notified once, by `disconnectEnds`
+        /// (its only caller, once per run), after the first entry, whatever the transfer's fate:
+        /// it resumes the waiter's continuation, so a second call would resume it twice. nil
+        /// when no waiter was left to fail.
+        let failed: (() -> Void)?
+        /// The joining session's targeted events the handoff dropped and counted, with the total
+        /// after them: logged by `disconnectEnds`, outside the handoff (#1740 MF3, C5).
+        let droppedEvents: (count: Int, total: Int)
         /// The caller's answer slot, owned by this run from the handoff (plan D5).
         let slot: AnswerSlot<Void>?
     }
@@ -1896,11 +1899,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 player == playerID ? facts.playerVersion == version : sessionsRead({ $0.isPlayerCurrent(player, expected: version) })
             }
         } ?? 0
-        let failed = finishSessionEndHost(end.session, facts, failingJoinWith: .disconnected)
+        let host = finishSessionEndHost(end.session, facts, failingJoinWith: .disconnected, deferringDropLog: true)
         let plan = LeavePlan(sessionID: end.session, clientID: end.clientID, playerID: facts.player,
                              memberEntry: facts.memberEntry, attemptInFlight: facts.attemptInFlight,
                              droppedPlayerEvents: droppedPlayerEvents)
-        return DisconnectRun(end: end, work: work, plan: plan, failed: failed,
+        return DisconnectRun(end: end, work: work, plan: plan, failed: host.failed?.notify,
+                             droppedEvents: (host.droppedEvents, eventsDroppedForJoiningSessions),
                              slot: end.key.flatMap { disconnectSlots[$0] })
     }
 
@@ -1914,8 +1918,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             let acked = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket))
             // The join waiter the host part prepared is the session's own: it is answered
             // whatever became of the transfer, or a routed join's flip waits for good.
+            if run.droppedEvents.count > 0 { logJoiningEventDrop(run.droppedEvents.count, total: run.droppedEvents.total) }
             if let failed = run.failed {
-                failed.notify()
+                failed()
                 logFailedJoin(end.session, reason: .disconnected)
             }
             // A transfer the land's permanent end took (plan D6): its caller has `.ended`; no
@@ -2838,7 +2843,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// authentication, the inbound count, and the join waiter's failure (`reason`), whose log
     /// runs here, after the query (#1705).
     private func finishSessionEnd(_ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?) {
-        guard let failed = finishSessionEndHost(sessionID, facts, failingJoinWith: reason), let reason else { return }
+        guard let failed = finishSessionEndHost(sessionID, facts, failingJoinWith: reason).failed, let reason else { return }
         failed.notify()
         logFailedJoin(sessionID, reason: reason)
     }
@@ -2846,9 +2851,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// `finishSessionEnd`'s host parts without the waiter's notify and its log: the join waiter's
     /// failure is prepared and counted, and returned with its flip arm, for a caller that notifies
     /// and logs after its handoff (the disconnect's task, plan D3.4).
+    /// `deferringDropLog` (the disconnect's owed handoff, #1740 MF3): the dropped targeted events
+    /// are counted here and returned for the caller's task to log: a user log handler can enter
+    /// a core, so no line is emitted in a handoff (C5). Otherwise they're logged here.
     private func finishSessionEndHost(
-        _ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?
-    ) -> (arm: UInt64?, notify: () -> Void)? {
+        _ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?,
+        deferringDropLog: Bool = false
+    ) -> (failed: (arm: UInt64?, notify: () -> Void)?, droppedEvents: Int) {
+        var droppedEvents = 0
         if let key = facts.startedAttemptKey { joinAttemptHosts[key]?.handle?.cancel() }
         if let host = joiningHosts.removeValue(forKey: sessionID), let decision = facts.joining, decision.ticket == host.ticket {
             var count = host.heldEvents.count
@@ -2858,16 +2868,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     endingBefore: pendingEventManager.targetedEventCount, before: facts
                 ).count
             }
-            if count > 0 { noteEventsDroppedForJoiningSessions(count) }
+            if deferringDropLog {
+                eventsDroppedForJoiningSessions += count
+                droppedEvents = count
+            } else if count > 0 {
+                noteEventsDroppedForJoiningSessions(count)
+            }
             inboundDroppedForJoiningSessions += host.deferredInbound.count
         }
         dropRouterAnswerHost(facts.owedKey)
         authInfoBySession.removeValue(forKey: sessionID)
         inboundDroppedForJoiningSessions += facts.inboundDropped
         guard let reason, let waiter = joinWaiters[sessionID], waiter.result == nil,
-              let delivery = waiter.prepare(.failure(reason)) else { return nil }
+              let delivery = waiter.prepare(.failure(reason)) else { return (nil, droppedEvents) }
         inTurnJoinFailures[reason, default: 0] += 1
-        return delivery
+        return (delivery, droppedEvents)
     }
 
     /// A close decided outside the membership queue (a land failure, a lag close, the outbound

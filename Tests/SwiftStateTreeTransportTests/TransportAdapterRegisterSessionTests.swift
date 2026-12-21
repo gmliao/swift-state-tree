@@ -1329,6 +1329,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await !f.adapter.isJoined(sessionID: s1), "the late disconnect left the session joined")
         #expect(await f.adapter.membershipSessionIDs(for: p1).isEmpty, "the late disconnect left the player's session map")
+        #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the late disconnect left the player's state (#1740 s1)")
         #expect(await f.keeper.currentState().leaves == 0, "a disconnect after the permanent end called the keeper")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }

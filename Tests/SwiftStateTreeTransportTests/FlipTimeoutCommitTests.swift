@@ -100,6 +100,37 @@ struct FlipTimeoutCommitTests {
         let adapter = f.adapter
         let fire = try #require(await adapter.flipTimeoutForTesting(f.session))
         await adapter.holdOrDropEvent(EncodedFrame(data: Data([1]), kind: .text), for: f.session)
+        probeHandoff(f)
+        await fire()
+        try #require(await f.lines.log.waitFor("drop"))
+        try #require(await f.lines.log.waitFor("timeout"))
+        let events = f.lines.log.events
+        #expect(!events.contains("inside drop"))
+        #expect(!events.contains("inside timeout"))
+        await f.harness.keeper.forceShutdown()
+    }
+
+    /// #1740 MF3: a joining session with a held targeted event disconnects. The handoff counts
+    /// the dropped event; its log line is the owed task's, after the handoff (C5): a user log
+    /// handler can enter a core. Mutant: log in `finishSessionEndHost` (the handoff).
+    @Test("The disconnect's dropped-event log line runs after the owed handoff")
+    func disconnectDropLogAfterHandoff() async throws {
+        let f = try await TimeoutFixture()
+        _ = try await f.admit()
+        let adapter = f.adapter
+        await adapter.holdOrDropEvent(EncodedFrame(data: Data([1]), kind: .text), for: f.session)
+        probeHandoff(f)
+        let dropsBefore = await adapter.eventsDroppedForJoiningSessions
+        await adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        try #require(await f.lines.log.waitFor("drop"), "the dropped event was never logged")
+        #expect(!f.lines.log.events.contains("inside drop"), "the drop line ran inside the owed handoff")
+        #expect(await adapter.eventsDroppedForJoiningSessions == dropsBefore + 1)
+        await f.harness.keeper.forceShutdown()
+    }
+
+    /// Marks each recorded line that arrives while the adapter's core runs its owed handoff.
+    private func probeHandoff(_ f: TimeoutFixture) {
+        let adapter = f.adapter
         f.lines.inHandoff.withLock { probe in
             probe = { [weak adapter] in
                 guard let adapter else { return false }
@@ -108,13 +139,6 @@ struct FlipTimeoutCommitTests {
                 }
             }
         }
-        await fire()
-        try #require(await f.lines.log.waitFor("drop"))
-        try #require(await f.lines.log.waitFor("timeout"))
-        let events = f.lines.log.events
-        #expect(!events.contains("inside drop"))
-        #expect(!events.contains("inside timeout"))
-        await f.harness.keeper.forceShutdown()
     }
     #endif
 
