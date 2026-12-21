@@ -142,6 +142,39 @@ struct FlipTimeoutCommitTests {
     }
     #endif
 
+    /// #546 B3-1c PR 4 plan D16: each valid disconnect end counts one disconnect and adds
+    /// exactly its own drops. The joining session's end (a keeper leave) drops its one deferred
+    /// frame and its one held event; a connected session that never joined ends with no player
+    /// and no keys (`.endSessionKeys`) and drops nothing. Mutants: drop the disconnect count, or
+    /// the deferred frames' add in `finishSessionEndHost`.
+    @Test("D16: a joining and a playerless disconnect each count once and add exactly their drops")
+    func disconnectCountsAndDrops() async throws {
+        let f = try await TimeoutFixture()
+        _ = try await f.admit()
+        let adapter = f.adapter
+        let counters = TransportProfilerCounters()
+        await AdapterTestPort(adapter: adapter).countDisconnects(into: counters)
+        await adapter.holdOrDropEvent(EncodedFrame(data: Data([1]), kind: .text), for: f.session)
+        await adapter.onMessage(Data([2]), from: f.session)
+        try #require(await adapter.joiningSession(of: f.session)?.deferredInbound.count == 1)
+        let inboundBefore = await adapter.inboundDroppedForJoiningSessions
+        let eventsBefore = await adapter.eventsDroppedForJoiningSessions
+
+        await adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        #expect(counters.takeAndReset().disconnects == 1, "the joining end didn't count one disconnect")
+        #expect(await adapter.inboundDroppedForJoiningSessions == inboundBefore + 1)
+        #expect(await adapter.eventsDroppedForJoiningSessions == eventsBefore + 1)
+
+        let idle = SessionID("idle"), idleClient = ClientID("idle-client")
+        await adapter.onConnect(sessionID: idle, clientID: idleClient)
+        await adapter.onDisconnect(sessionID: idle, clientID: idleClient)
+        #expect(counters.takeAndReset().disconnects == 1, "the playerless end didn't count one disconnect")
+        #expect(await adapter.inboundDroppedForJoiningSessions == inboundBefore + 1, "the playerless end added drops")
+        #expect(await adapter.eventsDroppedForJoiningSessions == eventsBefore + 1)
+
+        await f.harness.keeper.forceShutdown()
+    }
+
     @Test("T1 A current timer fails the waiter once and discards both buffers")
     func currentTimer() async throws {
         let f = try await TimeoutFixture()

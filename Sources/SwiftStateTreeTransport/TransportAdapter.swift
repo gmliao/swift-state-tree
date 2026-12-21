@@ -1305,6 +1305,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     let profilerCounters: TransportProfilerCounters?
     /// Where the sync-lag counts go in the transport profile: `profilerCounters`, or a test's.
     private lazy var syncLagProfilerCounters: TransportProfilerCounters? = profilerCounters
+    /// Where a disconnect's count goes in the transport profile: `profilerCounters`, or a
+    /// test's (plan D16, `AdapterTestPort.countDisconnects`).
+    package lazy var disconnectProfilerCounters: TransportProfilerCounters? = profilerCounters
     /// Sample 1 in N latency measurements to reduce overhead. Used only when profiler is set.
     var latencySampleCounter: UInt64 = 0
 
@@ -1897,16 +1900,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// work is acquired before its task's launch and closed once, when the task exits; the host
     /// parts of the session's end run here. No core entry and no log here: the task makes them,
     /// after the handoff (C5).
+    /// The player's queued targeted events stamped at `version`, the player's version the end's
+    /// apply read before it invalidated the membership (K2, plan D15). Counted at that captured
+    /// version, not the live one: the invalidate moved the player's version on, so a live read
+    /// counts none.
+    static func droppedPlayerEvents(_ events: PendingEventManager, of playerID: PlayerID, at version: UInt64?) -> Int {
+        events.currentPlayerEventCount(for: playerID) { player, stamped in player == playerID && stamped == version }
+    }
+
     private func startDisconnect(_ end: DisconnectEnd) -> DisconnectRun {
         let work = beginHostWork(category: .leave)
         let facts = end.facts
-        profilerCounters?.incrementDisconnects()
+        disconnectProfilerCounters?.incrementDisconnects()
         // The player's queued events its invalidate dropped, counted at the version the apply
         // read before it (K2).
         let droppedPlayerEvents = facts.player.map { playerID in
-            pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
-                player == playerID ? facts.playerVersion == version : sessionsRead({ $0.isPlayerCurrent(player, expected: version) })
-            }
+            Self.droppedPlayerEvents(pendingEventManager, of: playerID, at: facts.playerVersion)
         } ?? 0
         let host = finishSessionEndHost(end.session, facts, failingJoinWith: .disconnected, deferringDropLog: true)
         let plan = LeavePlan(sessionID: end.session, clientID: end.clientID, playerID: facts.player,

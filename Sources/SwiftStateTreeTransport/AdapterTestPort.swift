@@ -139,6 +139,16 @@ package struct AdapterTestPort: Sendable {
         get async { await Self.answers(adapter) }
     }
 
+    /// Counts the adapter's disconnects into `counters`, the test's own, apart from the shared
+    /// profiler's window (plan D16).
+    package func countDisconnects(into counters: TransportProfilerCounters) async {
+        await Self.countDisconnects(adapter, counters)
+    }
+
+    private static func countDisconnects(_ adapter: isolated TransportAdapter, _ counters: TransportProfilerCounters) {
+        adapter.disconnectProfilerCounters = counters
+    }
+
     private static func answers(_ adapter: isolated TransportAdapter) -> [String] {
         adapter.disconnectSlots.keys.sorted().map { key -> String in
             switch adapter.disconnectSlots[key]?.result {

@@ -1564,6 +1564,79 @@ struct DisconnectFlowRowsTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
+    /// #546 B3-1c PR 4 plan D14, the delayed key-only cleanup: a playerless disconnect's owed
+    /// `.endSessionKeys` task held at its first entry. The caller waits for it: its slot stays
+    /// unanswered and its host work outstanding until the entry runs. Mutant: answer the slot in
+    /// the handoff (before the task's entry).
+    @Test("D14: a playerless disconnect's caller waits for its delayed key-only cleanup")
+    func keyOnlyCleanupDelayed() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let entry = TestGate(), returned = TestGate()
+        defer { entry.open() }
+        returned.open()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectEndsEntry, arrival: 1) { await entry.arrive() }.hook)
+        let disconnect = Task { [s1, c1] in
+            await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+            await returned.arrive()
+        }
+        try #require(await entry.waitForArrivals(1), "control: the key-only task never reached its entry")
+        #expect(await port.disconnectAnswers == ["pending"], "the caller was answered before its cleanup")
+        #expect(await port.leaveWork == 1, "the key-only work isn't outstanding")
+        #expect(returned.arrivalCount == 0, "the caller returned before its cleanup")
+        entry.open()
+        #expect(await withinHangBound { await disconnect.value }, "the caller never returned")
+        #expect(await port.leaveWork == 0)
+        #expect(await port.disconnectAnswers.isEmpty)
+    }
+
+    /// #546 B3-1c PR 4 plan D8: the last session's leave, after its keeper leave and the sync it
+    /// triggers, clears the player: sync cache, slot, lanes; its caller returns. Mutant: skip
+    /// the clear in `leaveCompleted` (the player's state outlives its last session).
+    @Test("D8: the last session's leave clears the player's cache, slot and lanes")
+    func lastSessionLeaveClearsThePlayer() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: p1)
+        try #require(await f.adapter.getPlayerSlot(for: p1) != nil, "control: no slot")
+        try #require(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "control: no sync cache")
+        #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: self.s1, clientID: self.c1) }, "the caller never returned")
+        #expect(await f.keeper.currentState().leaves == 1)
+        #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the last session's leave kept the slot")
+        #expect(await !f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "the last session's leave kept the sync cache")
+        let lanes = await f.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions.isEmpty && lanes.land.isFree, "lanes left: \(lanes)")
+    }
+
+    /// D8's protection: a join of the player in flight (its keeper join held) when the last
+    /// session's leave completes keeps the player's slot, which that join is about to use.
+    @Test("D8: a join of the player in flight at the leave's completion keeps the player's slot")
+    func liveJoinKeepsTheSlot() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: p1)
+        let slot = try #require(await f.adapter.getPlayerSlot(for: p1))
+        let leave = TestGate(), keeperJoin = TestGate()
+        defer { leave.open(); keeperJoin.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
+            .on(.leave, arrival: 1) { await leave.arrive() }
+            .on(.join, arrival: 1) { await keeperJoin.arrive() }.hook)
+        let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await leave.waitForArrivals(1), "control: the leave never held")
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let join = Task { [s2, c2, p1] in
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a rejoin in flight at the leave's completion
+                playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c2, sessionID: s2, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
+        }
+        try #require(await keeperJoin.waitForArrivals(1), "control: the rejoin never reached the keeper")
+        leave.open()
+        await disconnect.value
+        #expect(await f.adapter.getPlayerSlot(for: p1) == slot, "the leave's clear released the in-flight join's slot")
+        keeperJoin.open()
+        #expect(try await join.value != nil)
+        #expect(await f.adapter.getPlayerSlot(for: p1) == slot)
+    }
+
     /// #1740 MF2, the contended case of behaviour change 4 (maintainer's option 甲): another
     /// session's leave holds `.membership` (`.leaving`), so a disconnect queued behind a join
     /// start on session B gets B's lane at the start's exit but still waits for the land lane.
