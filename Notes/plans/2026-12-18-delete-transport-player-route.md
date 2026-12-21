@@ -97,6 +97,8 @@ The rows come from P1 part B, 69 lines over 17 files. Each row has one dispositi
 
 ### 3.2 Kept (K): the mapping assertion goes
 
+- **For Review: rows the census missed.** `SupersedeCloseOrderTests:979` retains the direct ledgerless join and checks the returned session and player. The sink observations go.
+
 - `AdapterLateRegistrationTests:102–138` moves from R to K because #1711 F2 also guards the undo mailbox takes, flipped success, ledger refusal and empty membership. Remove the s2 registration and map observations including `mappingAttempts == 1` at :136.
 
 - `BindFenceTests:378` r2b direct, **first arm** (`beforeDecision`, `.joinAnswerStep`): it keeps the bind's own fence (`endedConnectionBindsRefused == 1`, the empty membership) and drops its `playerSessionsForTesting`/`mappingAttempts` lines (rev 0.1, Q2).
@@ -121,6 +123,8 @@ Each of these states its property in its name without the map: the join binds no
 | `TakeoverRetiresOldSessionTests:931`, :944 (×2) | A teardown or ceiling close against a join's answer: before the decision nothing binds; after a bound decision the flip answers `landClosed` | "the commit registers the mapping" |
 
 ### 3.4 Rewritten (W) and unchanged (U)
+
+- `scripts/fortesting-baseline.txt`: mechanical update for the two removed WebSocketTransport test hooks.
 
 - **W, JoinAttemptLifecycleTests.swift** — mechanical rename of `.mapping` to `.ledgerRead`.
 
