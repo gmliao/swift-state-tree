@@ -3800,17 +3800,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         beforeReceive?(self)
         #endif
         _ = receiveAndQuery(.takeMailbox, in: domain)
-        // Hand protection to the failed session in the same segment that drops the mark.
+        // Hand protection from the mark to the failed session (#1732): set `ownLeaveReturned`
+        // first, then drop the mark, so one of them protects the session at every mailbox take.
+        // The query's own entry takes the mailbox first; a removal stepped there still finds the
+        // mark.
         afterDelivery { [sessionID = plan.sessionID] adapter in
+            // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
+            // membership (commit 4c); the failed check already is the step's.
+            adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID, entry: generation))
             let removed = adapter.ownEntryLeaves.remove(own) != nil
             #if DEBUG
             _ = adapter.adapterTraceForTesting?(.ownLeaveMark(own.player, own.generation, byRetire: false, removed: removed))
             #else
             _ = removed
             #endif
-            // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
-            // membership (commit 4c); the failed check already is the step's.
-            adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID, entry: generation))
         }
         guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)
