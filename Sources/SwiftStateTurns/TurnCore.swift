@@ -540,20 +540,24 @@ public final class TurnCore<M: TurnMachine> {
     ///   - mailCreditLimit: how many mail credits (`TurnActor.reserveMail()`) may be outstanding
     ///     at once, each a slot past `mailboxCapacity` (#546 D0); 0, the default, reserves none.
     ///     Ignored for a machine without mail.
+    ///   - replyCreditLimit: how many conversations' reply credits (`TurnActor.reserveReply()`,
+    ///     #1736) may be outstanding at once, each a slot past the other two, with a limit of its
+    ///     own so conversations can't take the standing credits; 0, the default, reserves none.
+    ///     Ignored for a machine without mail.
     ///
     /// Only a `PlainData` machine can be run: `@PlainData` writes that conformance and checks
     /// every stored field, so a machine that stores a class or a closure doesn't compile here.
     /// For a machine with no behavior (`Behavior == Void`); one that has a behavior uses
     /// `init(machine:behavior:…)`.
-    public convenience init(_ machine: M, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8, mailCreditLimit: Int = 0)
+    public convenience init(_ machine: M, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8, mailCreditLimit: Int = 0, replyCreditLimit: Int = 0)
     where M: PlainData, M.Behavior == Void {
         self.init(machine: machine, behavior: (), queueLimit: queueLimit, maxReleasesPerBatch: maxReleasesPerBatch,
-                  clock: clock, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit)
+                  clock: clock, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit, replyCreditLimit: replyCreditLimit)
     }
 
     /// A core for a machine with a behavior (`TurnMachine.Behavior`): what its steps call and
     /// read, fixed for the core's lifetime. The other parameters are `init(_:queueLimit:…)`'s.
-    public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8, mailCreditLimit: Int = 0) where M: PlainData {
+    public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8, mailCreditLimit: Int = 0, replyCreditLimit: Int = 0) where M: PlainData {
         // `fatalError`, not `precondition`: its message prints in release builds too.
         if M.self is AnyClass { fatalError("TurnCore: the machine must be a value type, not \(M.self)") }
         if queueLimit < 0 { fatalError("TurnCore: queueLimit must not be negative") }
@@ -564,7 +568,7 @@ public final class TurnCore<M: TurnMachine> {
         self.maxReleasesPerBatch = maxReleasesPerBatch
         self.clock = clock
         self.incarnation = Incarnation(raw: UInt64.random(in: UInt64.min ... UInt64.max))
-        self.mailbox = Self.usesMailbox ? TurnMailbox(capacity: mailboxCapacity, creditLimit: mailCreditLimit) : nil
+        self.mailbox = Self.usesMailbox ? TurnMailbox(capacity: mailboxCapacity, creditLimit: mailCreditLimit, replyCreditLimit: replyCreditLimit) : nil
         self.cancelledCallers = Self.tracksCancelFlags ? CancelledCallers() : nil
     }
 

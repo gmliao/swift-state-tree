@@ -46,6 +46,10 @@
     /// waits until the caller's timeout: `waitForSettle` has no bound of its own, and the caller
     /// (`KeeperTestPort.settle(within:)`) ends the wait by cancelling it.
     package var hasMail: Bool { core.mailbox.map { !$0.isEmpty } ?? false }
+    /// Conversations' reply credits this core issued that its settle counts (#1736 §5.3): in
+    /// transit, and replies posted and not yet taken. A credit the replier's step accepted is
+    /// the replier's to settle (its live key, or its exemption for a request held for a tick).
+    package var outstandingReplies: Int { core.mailbox?.outstandingReplies ?? 0 }
 }
 
 /// A settle caller. `tryAnswer` runs the caller's check and, when it has an answer, resumes the

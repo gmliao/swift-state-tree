@@ -1618,3 +1618,18 @@ extension TurnActor {
         }
     }
 }
+
+// MARK: - Conversations' reply credits (#1736)
+
+extension TurnActor where M.Mail: RepliesTo {
+    /// Reserves one reply credit on this core's mailbox (#1736 §5.1): the issuer's side of a
+    /// conversation. The replier holds it and posts the contract's reply through it; the reply
+    /// arrives here as `M.Mail(reply:)`, in post order with other mail. Nil when the core's
+    /// `replyCreditLimit` credits are outstanding: the issuer's decision then refuses before its
+    /// commit, and never drops a reply later. While unspent, the credit holds this actor
+    /// strongly through its wake, as `reserveMail()`'s does.
+    public nonisolated func reserveReply() -> ReplyCredit<M.Mail.Reply>? {
+        guard let mailbox else { fatalError("TurnActor: reserveReply on an actor whose machine takes no mail") }
+        return mailbox.reserveReply(wake: { Task { await self.ownJob(.edgeWake) } })
+    }
+}
