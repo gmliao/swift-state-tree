@@ -191,6 +191,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "tokenAfterAnswer": .tokenAfterAnswer, "sequenceReadsSupersede": .sequenceReadsSupersede,
             "stepAfterCommitHostOnly": .stepAfterCommitHostOnly,
             "owesOutsideCommitStaged": .owesOutsideCommitStaged,
+            "endingKeysOneStepLate": .endingKeysOneStepLate, "endingKeysBeforeFinalCheck": .endingKeysBeforeFinalCheck,
+            "endingKeysOutsideCommitStaged": .endingKeysOutsideCommitStaged, "endingKeysEngineKeyStaged": .endingKeysEngineKeyStaged,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -267,7 +269,11 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
     /// Cancelled by the next flush: between the release's step and the resume it queued.
     private var cancelOnFlush: Task<Int, any Error>?
 
+    /// Every output the core flushed, in order (#1679's emit-and-end row).
+    private(set) var flushedOutputs: [Int] = []
+
     func flush(_ outputs: consuming [Int]) {
+        flushedOutputs.append(contentsOf: outputs)
         if let task = cancelOnFlush {
             cancelOnFlush = nil
             task.cancel()

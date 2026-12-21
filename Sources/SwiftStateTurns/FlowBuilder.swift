@@ -356,7 +356,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     /// The owing commit link, as an `.apply`.
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowCommit,
-        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         .init(parts: parts.adding(label, owingApplyLink(label, apply), commits: true))
     }
@@ -366,7 +366,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
         _ label: String, yields: Next.Type, commits: FlowCommit,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         .init(parts: parts.adding(label, owingValidateLink(label, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
     }
@@ -378,7 +378,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         .init(parts: parts.adding(label, owingPrepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
@@ -390,7 +390,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
         run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         .init(parts: parts.adding(label, owingCarryingLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
@@ -658,12 +658,12 @@ extension Flow {
 
     /// An owing commit link's `.apply` (#546 B3-1c): its value goes on, its owes to the engine.
     func owingApplyLink<Next: FlowValue>(
-        _ label: String, _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed>
+        _ label: String, _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
         return .apply(label) { host, frame, erased in
             let owing = apply(&host, &frame, flowCast(erased, mismatch))
-            return FlowApplied(owing.next, owes: owing.owes)
+            return FlowApplied(owing.next, owes: owing.owes, endingKeys: owing.endingKeys)
         }
     }
 
@@ -680,7 +680,7 @@ extension Flow {
     func owingValidateLink<Plan: Sendable, Next: FlowValue>(
         _ label: String, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ acquires: String?,
         _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
-        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> FlowLink<M> {
         validateLink(label, supersedes, acquires,
                      FlowDecision(input: Carried.self, mismatch: parts.mismatch(label, Carried.self), validate: validate, owingApply: apply))
@@ -712,7 +712,7 @@ extension Flow {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         _ validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> FlowLink<M> {
         prepareLink(label, deadline, runsIn, prepare, run,
                     FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, owingApply: apply))
@@ -791,7 +791,7 @@ extension Flow {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
         _ run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
         _ validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> FlowLink<M> {
         carryingLink(label, deadline, runsIn, prepare, run,
                      FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, owingApply: apply))
@@ -1253,7 +1253,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, M.Frame 
 
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowCommit,
-        _ apply: @escaping @Sendable (inout M, Carried) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, Carried) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         self.apply(label, yields: yields, commits: commits) { host, _, carried in apply(&host, carried) }
     }
@@ -1262,7 +1262,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, M.Frame 
         _ label: String, yields: Next.Type, commits: FlowCommit,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Carried, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Carried, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         self.validate(
             label, yields: yields, commits: commits, supersedes: supersedes, acquires: acquires,
@@ -1277,7 +1277,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, M.Frame 
         _ prepare: @escaping @Sendable (M, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         self.prepare(
             label, resolving: resolving, yields: yields, commits: commits, deadline: deadline, runsIn: runsIn,
@@ -1293,7 +1293,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, M.Frame 
         _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<Ask, Payload>,
         run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits, Signals> {
         self.prepare(
             label, resolving: resolving, yields: yields, carrying: carrying, commits: commits, deadline: deadline, runsIn: runsIn,

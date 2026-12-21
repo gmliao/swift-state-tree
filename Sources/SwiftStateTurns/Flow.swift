@@ -142,6 +142,13 @@ package enum FlowError: Error, Equatable, Sendable {
     /// alone). The owes are dropped, the link's model writes stay, and the instance ends with this
     /// failure. The framework's answer.
     case owesOutsideCommit(link: Int)
+    /// #1679: a link that isn't its definition's commit link returned keys to end (only a
+    /// hand-built definition can), dropped with its owes as `owesOutsideCommit`'s are.
+    case endingKeysOutsideCommit(link: Int)
+    /// #1679: a commit's `endingKeys` named a key the engine owns (an instance's flow key):
+    /// `Turn.end` ends the key alone, which would leave its record with no key. Nothing of the
+    /// link is staged, and the instance ends with this failure. The framework's answer.
+    case endingKeysEngineKey(link: Int)
 }
 
 /// What a value the host fills must be at its seam (the value a flow begins with, a request's
@@ -1088,6 +1095,14 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let stepAfterCommitHostOnly = FlowMutations(rawValue: 1 << 58)
     /// #546 B3-1c (Review E3): a non-commit link's owes pass the engine's check and are staged.
     package static let owesOutsideCommitStaged = FlowMutations(rawValue: 1 << 59)
+    /// #1679: a commit's ended keys are applied one step late, at the next commit.
+    package static let endingKeysOneStepLate = FlowMutations(rawValue: 1 << 60)
+    /// #1679: a step's ended keys are applied before its final check (a settled step keeps them).
+    package static let endingKeysBeforeFinalCheck = FlowMutations(rawValue: 1 << 61)
+    /// #1679: a non-commit link's ended keys pass the engine's check and are staged.
+    package static let endingKeysOutsideCommitStaged = FlowMutations(rawValue: 1 << 62)
+    /// #1679: an ended key the engine owns passes the engine's check.
+    package static let endingKeysEngineKeyStaged = FlowMutations(rawValue: 1 << 63)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1170,6 +1185,8 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// The mutation runs' switches: debug builds only (`FlowRules`).
     package var rules: FlowRules = .all
     package var mutations: FlowMutations = []
+    /// The `endingKeysOneStepLate` mutant's carried keys (#1679): empty in every real run.
+    package var lateEndingKeysForMutant: [M.Key] = []
     #endif
     package var nextInstance: UInt64 = 0
     package var nextFiling: UInt64 = 0
@@ -1519,6 +1536,8 @@ package struct FlowStaging<M: FlowHost> {
     var timerClears: [FlowInstanceID] = []
     /// #1637: the host effects this step's rounds owe, committed with it.
     var owes: [M.Owed] = []
+    /// #1679: the core keys this step's commits end, ended with its owes (`Turn.end`).
+    var endingKeys: [M.Key] = []
     /// #1637 D2: each touched instance's caller as it stood when the step first touched it (the
     /// begin's caller for a begun one). A settled step answers these, whatever a dropped round
     /// staged.
@@ -2643,10 +2662,29 @@ extension FlowHost {
     /// typed builder enforces it, and this check holds it for a hand-built definition
     /// (`FlowDefinition(…)`, `FlowApplied(_:owes:)`), which bypasses the builder. A link that owes
     /// nothing pays only the emptiness test.
-    func owesOutsideCommit(_ applied: FlowApplied<Self>, _ record: FlowRecord<Self>, _ behavior: Behavior) -> FlowError? {
-        guard !applied.owes.isEmpty, !mutant(.owesOutsideCommitStaged) else { return nil }
-        guard Self.flowDefinitions(behavior)[record.definition].commitLink != record.link else { return nil }
-        return .owesOutsideCommit(link: record.link)
+    func owesOutsideCommit(_ applied: FlowApplied<Self>, _ record: FlowRecord<Self>, _ staging: FlowStaging<Self>, _ behavior: Behavior) -> FlowError? {
+        if !applied.owes.isEmpty, !mutant(.owesOutsideCommitStaged),
+           Self.flowDefinitions(behavior)[record.definition].commitLink != record.link {
+            return .owesOutsideCommit(link: record.link)
+        }
+        guard !applied.endingKeys.isEmpty else { return nil }
+        if !mutant(.endingKeysOutsideCommitStaged),
+           Self.flowDefinitions(behavior)[record.definition].commitLink != record.link {
+            return .endingKeysOutsideCommit(link: record.link)
+        }
+        return endingEngineKey(applied.endingKeys, record, staging)
+    }
+
+    /// #1679: why `keys` can't be ended by a commit, or nil: one of them is the flow key of a
+    /// live instance or of one begun in this step. The engine owns those; ending one leaves a
+    /// record without its key. A retiring instance's key has ended already (#1733 S3: counting
+    /// it made the refusal depend on when its cancelled worker returns), so ending it is a no-op.
+    func endingEngineKey(_ keys: [Key], _ record: FlowRecord<Self>, _ staging: FlowStaging<Self>) -> FlowError? {
+        guard !keys.isEmpty, !mutant(.endingKeysEngineKeyStaged) else { return nil }
+        var owned = Set(flows.records.keys.map(Self.flowKey)) // unordered: into-set-or-dict
+        owned.formUnion(staging.begun.map(Self.flowKey))
+        guard keys.contains(where: owned.contains) else { return nil }
+        return .endingKeysEngineKey(link: record.link)
     }
 
     /// The one dispatcher for both validated link forms (should 1): the link's `FlowDecision`,
@@ -2687,10 +2725,11 @@ extension FlowHost {
         case .success(let applied):
             // Nothing is staged for a non-commit link that owes: `refuse` ends it with the
             // framework's answer.
-            if let misplaced = owesOutsideCommit(applied, record, turn.behavior) { return misplaced }
+            if let misplaced = owesOutsideCommit(applied, record, staging, turn.behavior) { return misplaced }
             record.value = applied.value
             // An owing commit's commands (#546 B3-1c), staged as the `.apply` case stages them.
             staging.owes.append(contentsOf: applied.owes)
+            staging.endingKeys.append(contentsOf: applied.endingKeys)
             if let claim, !mutant(.claimBeforeDecision) {
                 record.scope = claim
                 staging.claims.append((claim, id))
@@ -2727,7 +2766,7 @@ extension FlowHost {
             case .apply(_, let apply):
                 FlowTripwire.userCode("an apply link's body")
                 let applied = apply(&self, &frame, record.value)
-                if let misplaced = owesOutsideCommit(applied, record, turn.behavior) {
+                if let misplaced = owesOutsideCommit(applied, record, staging, turn.behavior) {
                     exit(record, id, .framework(misplaced), &staging, &turn)
                     return
                 }
@@ -2735,6 +2774,7 @@ extension FlowHost {
                 // An owing commit's commands (#546 B3-1c) are staged with the step, and committed
                 // through `turn.owe` only after the step's final check: a settled step drops them.
                 staging.owes.append(contentsOf: applied.owes)
+                staging.endingKeys.append(contentsOf: applied.endingKeys)
                 record.link += 1
                 wake = .first
             case .validate(_, let supersedes, let acquires, let decision):
@@ -3024,6 +3064,10 @@ extension FlowHost {
             else if shape == .wait, next.hasAnswer, !mutant(.waitAnswerStagedFirst) { .stepWaitWithAnswer(link: link) }
             else if shape == .keep, woke.endsRequest, !mutant(.keepAnswerStagedFirst) { .stepKeepAfterResult(link: link) }
             else if shape == .wait, record.caller == nil, !mutant(.stepWaitWithoutCallerParks) { .stepWaitWithoutCaller(link: link) }
+            // #1679 (#1733 MF1): a key the engine owns refuses the round before its answer is
+            // staged, like the shapes above. A step round's ends, like its owes, aren't tied to a
+            // commit link (a step link is none): they commit with the round's step.
+            else if let engineKey = endingEngineKey(next.endingKeys, record, staging) { engineKey }
             else { nil }
         if let refusal {
             // The answer, the owed effects and `then` are dropped; the model writes stay.
@@ -3056,6 +3100,7 @@ extension FlowHost {
         }
         // Committed only by a round that isn't refused.
         let owes = next.owes
+        let endingKeys = next.endingKeys
         // Retires the request still in flight (its worker cancelled at the commit, its result late).
         func retireInFlight(_ record: inout FlowRecord<Self>, _ staging: inout FlowStaging<Self>) {
             if let request = record.inFlight {
@@ -3082,6 +3127,7 @@ extension FlowHost {
         switch consume next.then {
         case .request(let ask, let payload, let deadline, let timer):
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             retireInFlight(&record, &staging)
             applyTimer(timer, &record, &staging)
             stageRequest(&record, id, ask, payload.value, deadline, &staging, &turn)
@@ -3093,11 +3139,13 @@ extension FlowHost {
                 return .ended
             }
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             applyTimer(timer, &record, &staging)
             staging.writes[id] = record
             return .continues
         case .idle(let timer):
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             retireInFlight(&record, &staging)
             applyTimer(timer, &record, &staging)
             staging.writes[id] = record
@@ -3111,6 +3159,7 @@ extension FlowHost {
                 return .ended
             }
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             // A signal flow's `.wait`: refused before the answer and the owed effects are staged,
             // above; reached here only by `waitInSignalFlowStagedFirst`, after them.
             if signalFlow {
@@ -3123,6 +3172,7 @@ extension FlowHost {
             return .ended
         case .open(let value):
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             retireInFlight(&record, &staging)
             applyTimer(.clear, &record, &staging)
             record.value = (value as? any FlowInstanceStamped)?.stamped(id) ?? value
@@ -3132,10 +3182,12 @@ extension FlowHost {
         case .exit(let end):
             // The removal retires the request in flight with the key (the commit's removed loop).
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             endStep(&record, id, end, &staging, &turn)
             return .ended
         case .exitAbandoning(let end, let ask, let payload, let deadline):
             staging.owes.append(contentsOf: owes)
+            staging.endingKeys.append(contentsOf: endingKeys)
             let declared = Self.flowDefinitions(turn.behavior)[record.definition]
             if deadline != nil, rule(.deadlinesBeforeCheck) { _ = turn.now }
             staging.abandoned.append((id, link, FlowCall(definition: record.definition, link: link, ask: ask, payload: payload.value,
@@ -3162,10 +3214,16 @@ extension FlowHost {
     /// step (at `commitStepStart` or later) is one a `repliesThroughHost` flow hands to its host.
     mutating func refuse(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ refusal: any Error,
                          _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        // `decide`'s check on a non-commit link's owes: the framework's answer, not a refusal.
-        if let framework = refusal as? FlowError, case .owesOutsideCommit = framework {
-            exit(record, id, .framework(framework), &staging, &turn)
-            return
+        // `decide`'s checks on a link's owes and ended keys (#1679, #1733 MF2): the framework's
+        // answer, not a refusal, so neither `onFailure` nor the commit step's refusals see it.
+        if let framework = refusal as? FlowError {
+            switch framework {
+            case .owesOutsideCommit, .endingKeysOutsideCommit, .endingKeysEngineKey:
+                exit(record, id, .framework(framework), &staging, &turn)
+                return
+            default:
+                break
+            }
         }
         if let start = Self.flowDefinitions(turn.behavior)[record.definition].commitStepStart, record.link >= start {
             staging.commitStepRefusals.insert(id)
@@ -3293,6 +3351,9 @@ extension FlowHost {
         // reads now.
         let recordedAfterWalk = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
         if recordedAfterWalk == nil, checks { Self.flowTakeBeforeFinalCheck(&turn) }
+        if mutant(.endingKeysBeforeFinalCheck) {
+            for key in staging.endingKeys where turn.isLive(key) { turn.end(key) }
+        }
         let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
         // D48's one exception (F5-core): on a failed land, a step whose staging touched the
         // host's teardown instance and no other commits instead of settling, whatever its entry
@@ -3662,6 +3723,21 @@ extension FlowHost {
         // #1637, #546 B3-1c 0a: what the committed rounds owe joins the core's owed list, in
         // commit order; the entry's end hands it to the host's `runOwed`. A settled or
         // fail-stopped step never reaches here, so its rounds' commands are dropped.
+        // #1679: the keys the committed rounds end, here with the owes, before this step's own
+        // filings below, so an end can't cancel what the same commit files. A key a walk or
+        // another end already closed is skipped: `Turn.end` on a dead key would still note a
+        // scope end. A settled step never reaches here, so its ends are dropped.
+        #if DEBUG
+        if mutant(.endingKeysOneStepLate) {
+            let late = flows.lateEndingKeysForMutant
+            flows.lateEndingKeysForMutant = staging.endingKeys
+            for key in late where turn.isLive(key) { turn.end(key) }
+        } else if !mutant(.endingKeysBeforeFinalCheck) {
+            for key in staging.endingKeys where turn.isLive(key) { turn.end(key) }
+        }
+        #else
+        for key in staging.endingKeys where turn.isLive(key) { turn.end(key) }
+        #endif
         for command in staging.owes { turn.owe(command) }
         for (id, link, request, deadline) in staging.requests {
             guard var record = flows.records[id] else { continue }
@@ -3903,6 +3979,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             #if DEBUG
             PlainDataCheck.field(table.rules)
             PlainDataCheck.field(table.mutations)
+            PlainDataCheck.field(table.lateEndingKeysForMutant)
             PlainDataCheck.field(table.exitLog)
             PlainDataCheck.field(table.acquiresReleased)
             PlainDataCheck.field(table.retiredBy)

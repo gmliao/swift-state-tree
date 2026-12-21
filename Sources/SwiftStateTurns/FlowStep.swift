@@ -189,6 +189,9 @@ package struct FlowStepNext<M: FlowHost>: ~Copyable {
         }
     }
     package var owes: [M.Owed]
+    /// The core keys the round's commit ends (#1679), staged with its `owes`: ended through
+    /// `Turn.end` in the commit's step, after its final check; a settled step drops them.
+    package var endingKeys: [M.Key] = []
 
     package init(_ then: consuming FlowStepThen<M>, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) {
         self.then = then
@@ -239,12 +242,15 @@ package struct FlowStepSummary<M: FlowHost> {
     /// The value the round answered its caller with, if it answered.
     package let answer: (any FlowValue)?
     package let owes: [M.Owed]
+    /// The core keys the round ends in its commit's step (#1679).
+    package let endingKeys: [M.Key]
 }
 
 extension FlowStepNext {
     package consuming func summary() -> FlowStepSummary<M> {
         let answer = self.answer.take()?.value
         let owes = self.owes
+        let endingKeys = self.endingKeys
         let then: FlowStepSummary<M>.Then = switch consume self.then {
         case .request(let ask, _, let deadline, let timer): .request(ask, deadline: deadline, timer: timer)
         case .keep(let timer): .keep(timer: timer)
@@ -254,7 +260,7 @@ extension FlowStepNext {
         case .exit(let end): .exit(end)
         case .exitAbandoning(let end, let ask, _, _): .exitAbandoning(end, ask: ask)
         }
-        return FlowStepSummary(then: then, answer: answer, owes: owes)
+        return FlowStepSummary(then: then, answer: answer, owes: owes, endingKeys: endingKeys)
     }
 }
 
