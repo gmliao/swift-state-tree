@@ -8,8 +8,8 @@ What it reads: every tracked `.swift` file under the repository root outside `Te
 plan's probe sources run as tests), `.build/`, `node_modules/` and hidden directories, with
 string literals and `//` and `/* */` comments blanked (one pass in source order, so a `//`
 inside a string doesn't hide the rest of its line). It matches the labeled form `registerSession(sessionID:`
-(spaces and newlines allowed between the tokens), which is the adapter's; the transport's
-`registerSession(_:for:)` takes its session unlabeled and doesn't match. The adapter's own
+(spaces and newlines allowed between the tokens). The removed transport method
+`registerSession(_:for:)` took an unlabeled session and was outside this check. The adapter's own
 declarations (`func registerSession(`) are skipped. It can't see an unapplied reference
 (`adapter.registerSession` stored without its labels) or a call built from strings; review
 covers those.
