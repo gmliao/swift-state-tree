@@ -44,7 +44,7 @@ final class BorrowTrace: Sendable {
     var flipTimers: [FlipTimer] { state.withLock { $0.flipTimers } }
     /// Each removal of a join answer's own-leave mark, in order.
     var marks: [Mark] { state.withLock { $0.marks } }
-    /// Each `.actionsEnd` of `session`, with both indexes read right after.
+    /// Each actions end of `session` (an `.endSession` or `.endSuperseded` step), with both indexes read right after.
     func ends(of session: String) -> [End] { state.withLock { $0.ends.filter { $0.session == session } } }
     /// The server's ends of `session` (a retirement or a supersede: `endServerClosedSession`).
     func serverEnds(of session: String) -> [End] { ends(of: session).filter { $0.cause == "serverClosed" } }
@@ -296,7 +296,7 @@ struct NestedEntryRetirementTests {
     }
 
     /// P12, host removal (`keeperRemovalDropsHeldActionAnswer`): with the removal held, x is
-    /// awaiting; the retirement's `.actionsEnd` returns 1 and leaves both indexes empty, once;
+    /// awaiting; the retirement's actions end counts 1 and leaves both indexes empty, once;
     /// after the late answer's release: one 4018 and no answer for x. The connection's own
     /// disconnect after the close ends its actions again and finds nothing.
     /// Mutants: retain x across the end, skip the end, end twice.
@@ -331,7 +331,7 @@ struct NestedEntryRetirementTests {
     }
 
     /// P12, supersede (`serverEndTakeover`): a takeover's kick ends the old session inside the
-    /// keeper's borrow, its removal held through the kick. The kick's `.actionsEnd` returns 1 and
+    /// keeper's borrow, its removal held through the kick. The kick's actions end counts 1 and
     /// leaves both indexes empty while the removal is still pending; after: one 4017, no 4018,
     /// no answer for x, and no second end when the removal is received.
     @Test("P12: a takeover's kick ends the old session's actions once, before its removal is received")
@@ -367,7 +367,7 @@ struct NestedEntryRetirementTests {
     }
 
     /// P6b (stale action): x awaiting on s1, its answer held across s1's disconnect. Right after
-    /// the disconnect's `.actionsEnd`, x is in neither index. With s1's end marker evicted, the
+    /// the disconnect's actions end, x is in neither index. With s1's end marker evicted, the
     /// late answer sends nothing (read at the adapter's outbound input, before the marker's
     /// filter); a fresh action y on s2 gets its answer and no error.
     @Test("P6b: a disconnect drops a held action from both indexes at once; a fresh action still succeeds")

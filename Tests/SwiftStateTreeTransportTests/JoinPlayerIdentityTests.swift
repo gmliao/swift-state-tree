@@ -725,14 +725,14 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
 extension ReusedIDWhileTheOldDisconnectIsInFlightTests {
     /// #1625 PR C (Review on P12): after a server end (a host removal's retire:
     /// `endServerClosedSession` unbinds the session and marks it ended, 4018), that connection's
-    /// own disconnect ends the session's actions again, by ID (`endSessionOwnState`), from the
+    /// own disconnect ends the session's actions again, by ID (its `.endSession` step), from the
     /// router's forward Task. It can't reach a newer session under the ID:
     /// - `evicted == false`: the ended mark stands, and a join on the ID is stale
     ///   (`staleJoinAttempt`: `endedSessions.contains(sessionID)`, TransportAdapter.swift; a
     ///   reconnect takes a fresh ID, #652). Mutant: drop that check; the ID joins.
     /// - `evicted == true` (capacity 1, another session ended): the join is admitted and has an
     ///   action in flight; the old forward carries the old connection's generation, and
-    ///   `disconnectDetach`'s #911 check returns before `endSessionOwnState`. The new session and
+    ///   `disconnectDetach`'s #911 check returns before the `.endSession` step. The new session and
     ///   its action stay live. Mutant: drop the #911 check; the old disconnect ends them.
     /// (A transport that calls the adapter directly holds the ID until its delegate's disconnect
     /// returns, `WebSocketTransport.isHeld`, so no rejoin can come between there.)
