@@ -875,15 +875,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     var writersDroppedDeferred = 0
     /// Deferred writer drops whose task's answered entry ran (row O6).
     var writersDroppedLaterRuns = 0
-    var writersDroppedLaterWaiters: [CheckedContinuation<Void, Never>] = []
     #if DEBUG
     /// Tests (row O6): the drop handler's `checkedQuery` answers nil, as a refused nested entry.
     var writersDroppedRefusedForTesting = false
+    /// Tests (row O6): the deferred writer drops' tasks, so a row can wait for them to end
+    /// whether or not they ran the answered entry.
+    var writersDroppedLaterTasks: [Task<Void, Never>] = []
 
-    /// Tests (row O6): returns once every deferred writer drop's task has run.
+    /// Tests (row O6): returns once every deferred writer drop's task has ended. It never waits
+    /// for a task that wasn't made, so a row reads `writersDroppedLaterRuns` after it and fails
+    /// by assertion when a task skipped the entry (#1105).
     func waitForDeferredWriterDropsForTesting() async {
-        guard writersDroppedLaterRuns < writersDroppedDeferred else { return }
-        await withCheckedContinuation { writersDroppedLaterWaiters.append($0) }
+        while !writersDroppedLaterTasks.isEmpty {
+            await writersDroppedLaterTasks.removeFirst().value
+        }
     }
     #endif
     /// Deferred inbound frames dropped: their join failed, or their session ended first (#69).
