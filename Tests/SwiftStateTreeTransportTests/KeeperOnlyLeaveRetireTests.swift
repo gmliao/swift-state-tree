@@ -586,8 +586,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
     /// act, is `removalPendingInTheDetachGap`.
     /// Codex D3 on #1623: the disconnect's entry has taken the mailbox, and its detach worker is
     /// held before its act; the keeper removes the entry and its removal is appended, its wake
-    /// held. The detach unbinds before its first mailbox-taking query (`endSessionOwnState`'s
-    /// `unbind`), so the removal stepped there finds no binding: the disconnect ends the session,
+    /// held. The detach unbinds before its first mailbox-taking query (its `.endSession`
+    /// step's `unbind`), so the removal stepped there finds no binding: the disconnect ends the session,
     /// and no retire is counted. Red with the unbind after `endInboundQueue` (M13), with H2's
     /// deferral kept: the actor path isn't in a keeper step.
     ///

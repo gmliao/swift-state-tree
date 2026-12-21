@@ -497,9 +497,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         case delivery(AdapterMachine.Output)
         /// A retire found sessions bound to the removed entry, before it ends any (the M11 row).
         case retireMatch(PlayerID, Epoch, [SessionID])
-        /// A session's actions were ended (`.actionsEnd`, the P6b and P12 rows): what the query
-        /// returned (nil when refused), then the session's action index and the action records
-        /// of the session, read right after, before the session's close is enqueued.
+        /// A session's actions were ended (an `.endSession` or `.endSuperseded` step, the P6b and
+        /// P12 rows): the step's count (nil when refused), then the session's action index and
+        /// the action records of the session, read right after, before the session's close is
+        /// enqueued.
         case actionsEnded(SessionID, cause: String, returned: Int?, index: [UInt64], records: [UInt64])
         /// A join answer's own-leave mark at work (the P6c row): its notice's retire found it and
         /// skipped (`byRetire`, `removed` false), or the leave's fallback after delivery removed
