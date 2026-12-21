@@ -92,8 +92,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case membershipQueued
     /// Worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
-    /// The FIFO consumer has reached the bound marker but has not registered the session.
-    case registrationBound
+    /// A successful bind has handed off its follow-up work.
+    case joinFollowUpStarted
 }
 
 /// The session policy applied at admission (#531).
@@ -3479,7 +3479,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         joinAnswerLedgerEnded = ledgerEnded
         defer { joinAnswerLedgerEnded = nil }
         // §R6.3's cell, from the state before any write: it decides the obligations (the leave,
-        // the bound mapping, the last-session clear) and, with §3's one answer function,
+        // the last-session clear) and, with §3's one answer function,
         // the caller's answer (#546 B3-3d 1c-2e).
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = JoinEndPlan(sessionID: sessionID, playerID: record.requestedPlayer)
@@ -3515,8 +3515,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller, answerResult))
         } else {
-            let queued = runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
-            caller.resume(with: queued == .droppedAfterFinish ? .failure(JoinFlipError.landClosed) : answerResult)
+            let closed = plan.didBind && outboundWriter.isFinished
+            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
+            caller.resume(with: closed ? .failure(JoinFlipError.landClosed) : answerResult)
         }
     }
 
@@ -3681,7 +3682,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // #1328 (§R16.2.4): a join its commit step's sync pass flipped (a tick land's commit
         // tick, a tickless land's OnJoin turn) asks for no sync turn. One still joining (a
         // held flip) asks for the turn that flips it.
-        plan.mappingRequested = record.mappingRequested
+        plan.didBind = true
         return (.success(result), JoinEndFollowUp(requestSync: stillJoining))
     }
 
@@ -3724,24 +3725,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     // MARK: - The join answer's decision ends here
 
     /// The calls a join answer's decision owes, in the chain's order, after its segment: the
-    /// leave by generation, the bound mapping, the bind's leave, the closed admission's
+    /// leave by generation, the bind's leave, the closed admission's
     /// leave and its last-session clear, the join's sync. None decides anything.
-    @discardableResult
     private func runJoinAnswerOwed(
         _ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?, clearAfterLeave: Bool,
         answerAfterLeave: (JoinAnswerSlot, Result<JoinResult?, any Error>)?
-    ) -> OutboundEnqueueResult? {
-        // Option B (#546). Only a bound decision queues a marker. FIFO places it after
-        // any join frames the keeper committed before publishing the outcome.
-        let mapping = plan.mappingRequested.map { generation in
-            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
-        }
+    ) {
         let keeper = keeper, holds = holds
         joinAnswerOwedInFlight += 1
         let followUpWork = beginHostWork(category: .joinFollowUp)
         Task {
             defer { self.endHostWork(followUpWork) }
             await JoinWorkContext.$current.withValue(followUpWork) {
+                if plan.didBind { await holds.at(.joinFollowUpStarted) }
                 if let generation = plan.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
                 if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
                 if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
@@ -3761,7 +3757,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             }
             self.joinAnswerOwedEnded()
         }
-        return mapping
     }
 
     /// The flush of `.clearPlayerAfterJoinLeave`: the closed admission's last-session clear.
@@ -5113,14 +5108,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         #endif
     }
 
-    /// Tests: the keeper admitted the session's in-turn join and the adapter holds the
-    /// admission, but the session isn't registered with the transport yet: neither the adapter's
-    /// record nor, over a `WebSocketTransport`, the transport's player table has it.
+    /// The keeper admitted this session and its bind is still pending.
     package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
-        guard let joining = joiningSession(of: sessionID), !joining.inTurn.transportRegistered else { return false }
-        guard let webSocket = transport as? WebSocketTransport else { return true }
-        let registered = await webSocket.playerSessionsForTesting(joining.playerID).contains(sessionID)
-        // Re-read after the await: the join may have registered meanwhile.
+        joiningSession(of: sessionID)?.inTurn.transportRegistered == false
         return !registered && joiningSession(of: sessionID)?.inTurn.transportRegistered == false
     }
 
