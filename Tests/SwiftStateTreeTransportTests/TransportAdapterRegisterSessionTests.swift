@@ -1159,3 +1159,161 @@ struct JoinStartEndTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 }
+
+/// #546 B3-1c PR 4 (plan `Notes/plans/2026-12-18-b3-1c-pr4-disconnect.md`): the land's permanent
+/// end (D6, R4) against held and queued disconnects, and the disconnect's owed work balance
+/// (D9, D13b). The keeper's leave is held at its hold point (`.leave`); destruction is the
+/// adapter's own port callback (`onLandDestroyed`), so the keeper's leave stays held across it.
+@Suite("#546 B3-1c PR 4: the disconnect at the land's permanent end", .timeLimit(.minutes(2)))
+struct DisconnectPermanentEndTests {
+    let p1 = PlayerID("p1"), p2 = PlayerID("p2")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+    let c3 = ClientID("c3")
+
+    /// A joined on s1, its disconnect held at the keeper's leave: `.leaving` owns s1's lane and
+    /// `.membership`.
+    private func heldLeave(_ f: RegisterSessionFixture, also second: Bool = false) async throws -> (leave: TestGate, disconnect: Task<Void, Never>) {
+        try await f.libraryJoin(s1, c1, as: p1)
+        if second { try await f.libraryJoin(s2, c2, as: p2) }
+        let leave = TestGate()
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await leave.waitForArrivals(1), "control: A's leave never reached the keeper's hold")
+        let lanes = await f.adapter.membershipLanesForTesting()
+        guard case .leaving? = lanes.land.owner else {
+            Issue.record("control: A's leave doesn't own .membership: \(lanes)")
+            return (leave, disconnect)
+        }
+        return (leave, disconnect)
+    }
+
+    @Test("D18a: a joined disconnect held at the keeper's leave returns at the permanent end, its lanes free, and its late completion changes nothing")
+    func heldLeaveAnsweredAtThePermanentEnd() async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f)
+        defer { leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        #expect(await port.leaveWork == 1, "control: A's owed work isn't outstanding")
+        await f.adapter.onLandDestroyed()
+        // Answered in `.landEnded`'s handoff while the keeper's leave is still held.
+        #expect(await withinHangBound { await disconnect.value }, "the held disconnect's caller didn't return at the permanent end")
+        #expect(await port.membershipEnded)
+        #expect(await f.adapter.membershipLanesForTesting().allFree, "an owner or a queue outlived the permanent end")
+        #expect(await port.leaveWork == 1, "A's task ended before its leave returned")
+        leave.open()
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "A's owed work never ended")
+        #expect(await f.adapter.membershipLanesForTesting().allFree, "A's late completion took or granted a lane")
+        #expect(await port.disconnectsDecided == 1)
+    }
+
+    @Test("D18b: a disconnect queued behind the held leave and a join start behind its session's lane: both callers return at the permanent end, no start runs")
+    func queuedDisconnectAndStartAtThePermanentEnd() async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f, also: true)
+        defer { leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        let queuedDisconnect = Task { [s2, c2] in await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        await f.adapter.onConnect(sessionID: s1, clientID: c3)
+        let start = Task { [s1, c3] in
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a start behind s1's held leave
+                playerSession: PlayerSession(playerID: "p3", deviceID: "dev", metadata: [:]),
+                clientID: c3, sessionID: s1, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
+        }
+        let s1ID = s1
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 && $0.sessions[s1ID]?.queue.count == 1 },
+                     "control: B's disconnect and the start didn't both queue")
+        let joinsBefore = await f.keeper.currentState().joins
+        await f.adapter.onLandDestroyed()
+        #expect(await withinHangBound { await disconnect.value }, "A's caller didn't return")
+        #expect(await withinHangBound { await queuedDisconnect.value }, "B's queued caller didn't return")
+        #expect(try await start.value == nil, "the start behind the held leave ran")
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        #expect(await port.disconnectsDecided == 1, "B's disconnect decided after the permanent end")
+        leave.open()
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await f.keeper.currentState().joins == joinsBefore, "the start reached the keeper")
+        #expect(await port.disconnectsDecided == 1)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing")
+    func duplicatePermanentEndAndEpochOnlyControl() async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f)
+        defer { leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        await f.adapter.endSessionTicketsForTeardown()
+        #expect(await !port.membershipEnded, "the epoch-only sweep latched the permanent end")
+        if case .leaving? = await f.adapter.membershipLanesForTesting().land.owner {} else {
+            Issue.record("the epoch-only sweep cleared the held leave's owner")
+        }
+        await f.adapter.onLandDestroyed()
+        #expect(await withinHangBound { await disconnect.value })
+        let decided = await port.disconnectsDecided
+        // The production input again (plan D18c's explicit duplicate).
+        await f.adapter.endMembershipForLand()
+        #expect(await port.membershipEnded)
+        #expect(await port.disconnectsDecided == decided)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        leave.open()
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+    }
+
+    @Test("D18e: at the permanent end with .leaving owning .membership, the queued disconnect returns once and the late completion grants nothing")
+    func permanentEndWhileLeavingOwnsMembership() async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f, also: true)
+        defer { leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        let queued = Task { [s2, c2] in await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "control: B never queued")
+        await f.adapter.onLandDestroyed()
+        #expect(await withinHangBound { await queued.value }, "B's caller didn't return at the permanent end")
+        #expect(await withinHangBound { await disconnect.value })
+        leave.open()
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await port.disconnectsDecided == 1, "the late completion granted B's disconnect")
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("D18e control: epoch-only, the queued disconnect runs after the held leave completes")
+    func epochOnlyQueuedDisconnectRunsAfterTheLeave() async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f, also: true)
+        defer { leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        let queued = Task { [s2, c2] in await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "control: B never queued")
+        await f.adapter.endSessionTicketsForTeardown()
+        #expect(await port.disconnectsDecided == 1, "the epoch-only sweep granted B")
+        leave.open()
+        await disconnect.value
+        #expect(await withinHangBound { await port.waitForDisconnectsDecided(2) }, "B didn't run after A's leave")
+        await queued.value
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await f.keeper.currentState().leaves == 2)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("D13b, D17: a joined and a playerless disconnect each decide once and balance their owed work")
+    func ownedWorkBalances() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        try await f.libraryJoin(s1, c1, as: p1)
+        await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "the joined disconnect's work never ended")
+        #expect(await port.disconnectsDecided == 1)
+        #expect(await f.keeper.currentState().leaves == 1)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "the playerless disconnect's work never ended")
+        #expect(await port.disconnectsDecided == 2)
+        #expect(await f.keeper.currentState().leaves == 1, "a playerless disconnect ran OnLeave")
+        // A second disconnect of the ended session: the older connection's (no client left).
+        await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+}
+

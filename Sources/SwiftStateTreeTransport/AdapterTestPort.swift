@@ -129,6 +129,22 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle { view in view.machine.disconnectsDecided >= count ? true : nil }
     }
 
+    /// Whether the land's permanent end latched the membership (`AdapterMachine.membershipEnded`).
+    package var membershipEnded: Bool {
+        get async { await Self.read(adapter) { $0.membershipEnded } }
+    }
+
+    /// Disconnects' owed work outstanding (`HostWorkCategory.leave`, plan D9, D13b).
+    package var leaveWork: Int {
+        get async { await adapter.hostWork[.leave].outstanding }
+    }
+
+    /// Waits until no disconnect's owed work is outstanding, re-checked at each settle
+    /// evaluation (a work's end is one). Bounded by `withinHangBound` at the caller.
+    package func waitForLeaveWorkDone() async {
+        _ = await adapter.waitForSettle { $0.hostWork[.leave].outstanding == 0 ? true : nil }
+    }
+
     /// Disconnects whose `detach` committed (`AdapterMachine.disconnectsDecided`).
     package var disconnectsDecided: Int {
         get async { await Self.read(adapter) { $0.disconnectsDecided } }
