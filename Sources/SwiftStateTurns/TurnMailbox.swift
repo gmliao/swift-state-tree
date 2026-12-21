@@ -12,7 +12,7 @@ import Foundation
 /// `Turn.takeMail()` takes from the same queue, in order.
 public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     @usableFromInline let lock = NSLock()
-    /// A ring of `capacity + creditLimit` slots, guarded by `lock`. Accepted posts, ordinary
+    /// A ring of `capacity + creditLimit + replyCreditLimit` slots, guarded by `lock`. Accepted posts, ordinary
     /// and credited, are numbered one after another and removed in order, so the head's
     /// sequence number is `lastSequence - count + 1` and no slot stores one. Each slot keeps
     /// its mail's class, which a removal reads to decrement the right count (#546 D0). A
@@ -41,6 +41,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyQueued = 0
     /// Reply credits released unspent, whose backstop posted the terminal reply (§5.4 tier 3).
     private var replyBackstops = 0
+    /// Reply credits the issuer withdrew with no reply (#1741 MF3).
+    private var replyCancels = 0
     /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
     /// accept moves a credit out of the issuer's count from the replier's thread, with no input
     /// that would step the issuer, so it notifies. Guarded by `lock`.
@@ -109,7 +111,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
 
     /// Appends under `lock`, held by the caller: the next sequence number, the slot after the
     /// last, and whether this post owns the wake (`append`'s rule).
-    func enqueueLocked(_ mail: Mail, as mailClass: SlotClass) -> Bool {
+    private func enqueueLocked(_ mail: Mail, as mailClass: SlotClass) -> Bool {
         let needsWake = count == 0 && !checking
         lastSequence &+= 1
         slots[(head + count) % slots.count] = Slot(mail: mail, mailClass: mailClass)
@@ -201,6 +203,13 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
 
     /// How many reply credits were released unspent and posted their backstop (§5.4 tier 3): a
     /// diagnostic, as `refusedCount` is; above 0, a replier's tiers 1 and 2 missed a path.
+    /// How many reply credits the issuer withdrew with no reply (#1741 MF3).
+    package var replyCancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return replyCancels
+    }
+
     package var replyBackstopCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -455,8 +464,24 @@ extension TurnMailbox where Mail: RepliesTo {
     func spendReply(_ mail: Mail, by credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
         lock.lock()
         defer { lock.unlock() }
+        // Withdrawn by the issuer (#1741 MF3): the post is dropped, not a double post.
+        if credit.cancelledLocked { return (nil, false) }
         if credit.spentLocked { fatalError("ReplyCredit: posted twice") }
         return spendReplyLocked(mail, by: credit)
+    }
+
+    /// The issuer's withdraw (#1741 MF3): an unspent credit gives its slot back with no post,
+    /// counted in `replyCancels`; after a post, nothing. Returns the wake for the caller to drop
+    /// after the lock (it holds the issuer's actor).
+    func cancelReply(_ credit: MailboxReplyCredit<Mail>) -> (@Sendable () -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !credit.spentLocked else { return nil }
+        credit.spentLocked = true
+        credit.cancelledLocked = true
+        if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
+        replyCancels += 1
+        return credit.wakeLocked.take()
     }
 
     /// A reply credit's release, from its `deinit`: unspent, it posts the terminal reply

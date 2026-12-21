@@ -175,3 +175,72 @@ struct ReplyCreditTableTests {
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(issuerless: 1))
     }
 }
+
+/// MF4 (#1741 r0): an adopter's plain-data reply carries `ConversationEnd`.
+@PlainData
+enum PlainLeaveReply: ConversationReply, Equatable {
+    case done(UInt64)
+    case ended(ConversationEnd)
+
+    static func replierEnded(_ end: ConversationEnd) -> PlainLeaveReply { .ended(end) }
+}
+
+@Suite("#1741 r0: withdrawing a reply credit, and a plain-data reply", .timeLimit(.minutes(2)))
+struct ReplyCreditWithdrawTests {
+    @Test("MF3: a cancelled credit gives its slot back with no post, no backstop, counted apart")
+    func cancelPostsNothing() throws {
+        let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
+        var credit = mailbox.reserveReply(wake: noWake)
+        #expect(mailbox.outstandingReplies == 1)
+        credit?.cancel()
+        #expect(mailbox.outstandingReplies == 0)
+        // Held, then cancelled: a credit dropped unspent would reach the backstop and assert.
+        let second = mailbox.reserveReply(wake: noWake)
+        #expect(second != nil, "the cancelled credit's slot wasn't given back")
+        second?.cancel()
+        credit?.post(.done(1))
+        credit = nil
+        #expect(mailbox.removeAll() == [], "a cancelled credit posted")
+        #expect(mailbox.replyCancelCount == 2)
+        #expect(mailbox.replyBackstopCount == 0, "a cancelled credit reached the backstop")
+    }
+
+    @Test("MF3: a cancel after the post changes nothing")
+    func cancelAfterPostIsANoOp() throws {
+        let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
+        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        credit.post(.done(2))
+        credit.cancel()
+        #expect(mailbox.replyCancelCount == 0)
+        #expect(mailbox.removeAll() == [.reply(.done(2))])
+    }
+
+    @Test("MF3: the table's withdraw cancels and removes the token's credit; an accepted one too")
+    func tableWithdraw() throws {
+        let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 2)
+        let table = ReplyCreditTable<LeaveReply>()
+        table.register(1, try #require(mailbox.reserveReply(wake: noWake)))
+        table.register(2, try #require(mailbox.reserveReply(wake: noWake)))
+        table.accept(2)
+        #expect(table.withdraw(1))
+        #expect(table.withdraw(2))
+        #expect(!table.withdraw(1), "a withdrawn token is gone")
+        #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts())
+        #expect(mailbox.outstandingReplies == 0)
+        #expect(mailbox.replyCancelCount == 2)
+        table.teardown()
+        #expect(mailbox.removeAll() == [], "the teardown answered a withdrawn credit")
+    }
+
+    @Test("MF4: a @PlainData reply enum carries ConversationEnd and posts through a credit")
+    func plainDataReply() throws {
+        let mailbox = TurnMailbox<PlainIssuerMail>(capacity: 1, replyCreditLimit: 1)
+        try #require(mailbox.reserveReply(wake: noWake)).post(.replierEnded(.teardown))
+        #expect(mailbox.removeAll() == [PlainIssuerMail(reply: .ended(.teardown))])
+    }
+}
+
+private struct PlainIssuerMail: RepliesTo, Equatable {
+    let reply: PlainLeaveReply
+    init(reply: PlainLeaveReply) { self.reply = reply }
+}

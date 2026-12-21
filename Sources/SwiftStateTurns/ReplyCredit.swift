@@ -7,6 +7,8 @@ import Foundation
 // the post. No closure converts or posts, and nothing erases the reply type.
 
 /// Why a replier ended a conversation without deciding: the reply a credit's backstop posts.
+/// Plain data (#1741 MF4): an adopter's `@PlainData` reply carries it in an owed command.
+@PlainData
 public enum ConversationEnd: Sendable, Equatable {
     /// The replier's flow finished without replying (§5.4 tier 1, the engine's exit).
     case unanswered
@@ -55,8 +57,14 @@ public class ReplyCredit<Reply: ConversationReply>: @unchecked Sendable {
     public func accept() { fatalError("ReplyCredit: abstract") }
 
     /// Posts `reply` into the issuer's mailbox, as the issuer Mail's `init(reply:)`. A second
-    /// call is a precondition failure.
+    /// call is a precondition failure. After `cancel()` it posts nothing.
     public func post(_ reply: Reply) { fatalError("ReplyCredit: abstract") }
+
+    /// The issuer withdraws the credit with no reply (#1741 MF3): its decision didn't commit
+    /// (a failed final check), or its request's post was refused. The slot goes back, nothing is
+    /// posted, no backstop runs, and it is counted apart (`replyCancelCount`). A no-op after a
+    /// post; a later post posts nothing.
+    public func cancel() { fatalError("ReplyCredit: abstract") }
 }
 
 /// The credit on a concrete issuer mailbox: the conversion's type is fixed here, at the
@@ -77,6 +85,14 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
 
     override func accept() { mailbox.acceptReply(self) }
 
+    /// Guarded by the mailbox's lock: withdrawn by the issuer.
+    var cancelledLocked = false
+
+    override func cancel() {
+        // The wake holds the issuer's actor: dropped here, after the mailbox's lock.
+        _ = mailbox.cancelReply(self)
+    }
+
     override func post(_ reply: Mail.Reply) {
         let spent = mailbox.spendReply(Mail(reply: reply), by: self)
         if spent.owns { spent.wake?() }
@@ -89,7 +105,10 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
 }
 
 /// The replier host's credits, by the request's plain token (#1736 §5.2): the model and the
-/// record hold only the token. The issuer's host registers a credit here, by a synchronous call,
+/// record hold only the token. A credit's wake holds the issuer strongly (as `reserveMail()`'s
+/// does), so two hosts holding each other's tables form a cycle that only a reply or the teardown
+/// breaks: a host's teardown must run on its own, never from a `deinit`. The issuer's host
+/// registers a credit here, by a synchronous call,
 /// **before** it posts the request, so a request the replier takes never lacks its credit. The
 /// replier's step accepts it; the owed reply posts through it and removes it; the replier host's
 /// teardown answers every credit left (§5.4 tier 2) and refuses later registrations the same
@@ -142,6 +161,16 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
         }
         credits[token] = credit
         lock.unlock()
+    }
+
+    /// The issuer withdraws `token`'s credit (#1741 MF3): its decision didn't commit, or its
+    /// request's post was refused after `register`. The credit is cancelled (no reply) and
+    /// removed. False when the table doesn't hold it.
+    @discardableResult public func withdraw(_ token: UInt64) -> Bool {
+        let credit = lock.withLock { credits.removeValue(forKey: token) }
+        guard let credit else { return false }
+        credit.cancel()
+        return true
     }
 
     /// The replier's step took the request: the issuer's settle stops counting it (§5.3).

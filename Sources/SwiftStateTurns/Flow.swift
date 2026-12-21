@@ -1113,6 +1113,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// #1736 §5.4 tier 1: an engine-made exit of a callerless instance with an unspent reply
     /// token owes no terminal reply.
     package static let exitSkipsTerminalReply = FlowMutations(rawValue: 1 << 65)
+    /// #1741 (Review r0): the commit doesn't persist `replySpent`, so an instance that replied
+    /// in one step and ends in a later one owes a second, terminal reply.
+    package static let replySpentNotPersisted = FlowMutations(rawValue: 1 << 66)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -3720,7 +3723,7 @@ extension FlowHost {
         let repliedTokens = Self.flowReplyTokens(staging.owes)
         for (id, var record) in staging.writes {
             if record.generation == nil { record.generation = turn.generation(of: Self.flowKey(id)) }
-            if let token = record.replyToken, repliedTokens.contains(token) { record.replySpent = true }
+            if let token = record.replyToken, repliedTokens.contains(token), !mutant(.replySpentNotPersisted) { record.replySpent = true }
             staging.writes[id] = record
         }
         // #1736 §5.4 tier 1: the ended instances whose reply this step doesn't commit owe the
@@ -4049,6 +4052,8 @@ extension FlowRecord: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(record.awaitingEnd)
             for signal in record.signals { PlainDataCheck.existential(signal) }
             PlainDataCheck.field(record.signalGroup)
+            PlainDataCheck.field(record.replyToken)
+            PlainDataCheck.field(record.replySpent)
         }
     }
 }

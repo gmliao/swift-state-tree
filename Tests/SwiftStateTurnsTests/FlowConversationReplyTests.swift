@@ -13,7 +13,8 @@ import Testing
 // terminal reply is "reply <token> <end>". The repliers are typed trigger flows whose commit
 // owes (`commits: .replies`, §5.2's enabler); c7 alone hand-builds a definition, to test the
 // engine's own refusal of an owing link outside the commit. Mutants (`FLOW_PROBE_MUTANT`):
-// `exitSkipsTerminalReply` reds c2–c6 and c10's refusal; `replySpentAtStaging` reds c7.
+// `exitSkipsTerminalReply` reds c2–c6 and c10's refusal; `replySpentAtStaging` reds c7;
+// `replySpentNotPersisted` reds c11.
 
 private let token: UInt64 = 7
 
@@ -137,6 +138,23 @@ struct FlowConversationReplyTests {
         actor.clock.advance(to: 1)
         guard await actor.fixture.reach("timer #1") else { return }
         #expect(await actor.owedRun == ["reply \(token) done"])
+    }
+
+    @Test("c11: a reply committed in one step and an end in a later step: one reply in total")
+    func replyThenLaterEnd() async {
+        let flow = ended(FlowProbeMachine.flow("ReplyThenPark", trigger: Int.self)
+            .apply("commit", yields: Int.self, commits: .replies) { model, value in
+                model.committed.append(value)
+                return FlowOwing(value, owes: ["reply \(token) done"])
+            }
+            .after("park", delay: .seconds(1)))
+        let actor = FlowProbeActor([flow.definition])
+        let got = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
+        #expect(got == ["reply \(token) done"])
+        #expect(await isParked(actor))
+        let after = await owed(actor, after: .hostStep { model, turn in _ = model.flowEnd(where: { _, _ in true }, &turn) })
+        #expect(after == ["reply \(token) done"], "the later end owed a second, terminal reply")
+        #expect(await actor.flows.isEmpty)
     }
 
     @Test("c7 (Review's must): a reply staged and dropped by a framework exit in the same step: exactly one terminal reply")
