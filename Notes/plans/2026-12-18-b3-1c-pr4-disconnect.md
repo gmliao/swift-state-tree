@@ -1,5 +1,23 @@
 # B3-1c PR 4 · Disconnect ownership through leave completion (#546)
 
+## Rev 0.4.2 · What the code changed (#1679 endingKeys, D6, D1)
+
+The code PR found four places where rev 0.4.1 can't hold as written. Each is pinned by a row, and the row names its mutant.
+
+- **#1679 `endingKeys`.** The maintainer chose to build the engine first. The detach apply now returns the flip arm and the awaiting actions' keys, and the commit ends them in its own step. Consequences for the rows:
+  - D10's post-commit gap no longer exists. Its assertion moves to a D6 row: at the keeper's leave, the old awaiting action keys are already ended.
+  - D11 stays. A submission pending at the decision retires its action when it arrives; the `connectionEnded` mark is kept for submitting actions only.
+  - D19's arm ends through `endingKeys`.
+  - `.disconnectEnds` only acknowledges the transfer.
+- **D6, a disconnect after the latch.** It is refused before any lane and answered `.ended`, but it still ends its session's own state, in the model and through the owed `.endSessionKeys`, with no keeper call. "Reject later admissions" alone leaves a destroyed land's session joined, which breaks the existing contract `destroyBeforeTheForward` / `routerJoinHeldPastDestroy`.
+- **D6, the player clears of leaves in flight.** `.landEnded`'s step emits them for players with no other session left, because a late `.leaveCompleted` is a no-op under the latch. The step's "no start" is narrowed: no lane is released and no membership flow starts, but the `.joinAnswers` key may start to carry the clears.
+- **D3.4, the prepared waiter failure.** It is notified once by `disconnectEnds`, whatever happened to the transfer: the permanent end can take the transfer between the commit and the task's first entry. The hold point `.disconnectEndsEntry` pins that window.
+- **D7, the queued hold is removed.** A disconnect queued behind a join start on the same session now decides in the entry that hands it the lane, so it voids that join (R2-h: one OnJoin where main has two). An observable change; the code PR names it.
+- **D1, the same session ID can't be used.** A reused session ID is refused while its tombstone lives (`EndedSessionSet`, minimum capacity 1). The only way to evict it is another session's end, which needs `.membership` and so waits behind the held leave. D1 is therefore the same player on a new session, while the old session's leave is held. It ends bound to the new session alone, with its entry there (D1/D3). D19's ID reuse evicts the tombstone explicitly before it reconnects.
+- **D18e's mutant is equivalent by construction.** A late `leaveCompleted` is refused three ways: the transfer is gone (the ticket check), the owners were cleared, and `drainLanes` is latched with nothing queued. The code PR names this redundancy rather than retargeting the mutant.
+
+Probes: none — this section records the code PR's rows and mutants, run at the PR head.
+
 ## Rev 0.4.1 · Reconcile at the PR 3 merge (5cb39bdcc) and the teardown step
 
 P9 reran the pins, queued uses, task and launcher lists and every cited anchor at 5cb39bdcc. The pins, the queued uses and option B are unchanged. The code PR body records the anchor and wording updates. This section settles the one design point the rerun found.
