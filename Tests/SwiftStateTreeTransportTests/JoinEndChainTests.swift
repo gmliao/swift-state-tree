@@ -141,7 +141,7 @@ private struct JoinEndChainFixture {
     }
 }
 
-@Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(2)))
+@Suite("#546 B3-2a: the join binds at commit after checking the connection ledger", .timeLimit(.minutes(2)))
 struct JoinEndChainTests {
     /// E1 (Review 6291879680 S; the order forced, Codex r0 (3) on #1320): the connection goes
     /// while the join's end is held before its bind. The transport removes it, with the start's
@@ -320,7 +320,7 @@ struct JoinEndChainTests {
 
 }
 
-@Suite("#546 B3-1c: only a bound join registers a mapping", .timeLimit(.minutes(2)))
+@Suite("#546 B3-1c: join start admission and refusal", .timeLimit(.minutes(2)))
 struct JoinStartMappingTests {
     /// Holds the start at `point`, its first arrival.
     private func hold(_ f: JoinEndChainFixture, at point: TransportAdapterHoldPoint) async -> TestGate {

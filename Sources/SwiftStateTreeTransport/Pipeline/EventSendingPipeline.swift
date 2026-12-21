@@ -26,7 +26,7 @@ struct EventSendingPipeline: Sendable {
         /// Event was queued for later delivery (no await occurred).
         case queued
         
-        /// Event needs immediate delivery (caller should await transport.send).
+        /// The adapter resolves the target into sessions and enqueues the frames for delivery.
         case immediate(data: Data, target: OutboundTarget, description: String)
     }
     
