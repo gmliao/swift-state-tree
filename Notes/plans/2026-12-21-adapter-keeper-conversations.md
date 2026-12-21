@@ -1,6 +1,6 @@
 # The adapter and the keeper talk only through conversations (#546, #1335)
 
-Status: open · revision 0 · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A (§6) is a small flow-core gap (Review, 2026-12-21) and waits on the maintainer's choice.
+Status: open · revision 0.1 (Q-A and Q-B decided) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
 
 ## 1. Decision and scope
 
@@ -101,16 +101,21 @@ No Task in the adapter awaits another machine's method, by the same rule as the 
 
 **What it keeps:** the flows themselves, the drain's and the initialization's handling of a request that arrives in those states, and replay. A recorded run records the request mail and the reply; the replay steps them from the record.
 
-The open part is Q-A: how a flow in `SwiftStateTree` posts through a credit for another core's mailbox without knowing that core's mail type.
+**The core piece, decided (Q-A, Q-B):**
+- **The contract:** the conversation's message types (request and reply) live where both sides see them, in `SwiftStateTree` or lower.
+- **The reply credit:** `SwiftStateTurns` gains a credit typed by the contract's reply. The receiver's `Mail` declares the wrap (for example `init(reply:)`), and the core converts when it posts. There is no erased sink and no closure.
+- **Settle:** the settle counts unspent reply credits as outstanding work on the receiver. Row: as #1666's A1, a request whose reply isn't posted yet keeps the receiver busy.
+
+The intake pull request builds both, on the turn-core track.
 
 ## 6. Open questions
 
-**Q-A (a small flow-core gap; Review, 2026-12-21).** `MailCredit` is typed by the receiver's `Mail`, and owes and records are plain data. So today the only shape is a host table beside the flow plus an erased sink, and the choice is the maintainer's. Options sketched here, none picked:
+**Q-A, decided (maintainer, 2026-12-21): option A1, the reply-typed credit in SwiftStateTurns (§5).** Review found the gap: `MailCredit` is typed by the receiver's `Mail`, and owes and records are plain data, so the only shape today is a host table plus an erased sink. The options that were weighed:
 - **A1. A port-level reply credit in SwiftStateTurns:** a `ReplyCredit<Reply>` that the sender builds from its own `MailCredit<Mail>`, with the mapping from `Reply` to `Mail` fixed at reservation. The receiver holds only `ReplyCredit<Reply>`, with `Reply` defined in the receiver's module, so the keeper knows only its reply type.
 - **A2. A generic owed "post" command:** the receiver's commit step owes `.post(credit, reply)`, and the host runs it after the final check as it runs any owed command. Needs A1's type, or an existential credit.
 - **A3. An engine-level step output:** the flow engine treats "post through this credit" as a first-class output of the final step, ordered with the step's other outputs and recorded.
 
-**Q-B (Review: not as drafted).** The settle ignores reserved credits: `hasMail` counts stored mail only. If `answerWork` is replaced by the credit alone, #1666's gap returns. Two ways out, to be decided with the intake's design:
+**Q-B, decided (maintainer): the first way below. The settle counts unspent reply credits as outstanding work on the receiver (§5).** Review's finding: The settle ignores reserved credits: `hasMail` counts stored mail only. If `answerWork` is replaced by the credit alone, #1666's gap returns. Two ways out, to be decided with the intake's design:
 - the settle counts unspent reply credits as outstanding work;
 - `answerWork` holds until the reply's post, as it does today until `.joinAnswered`.
 
@@ -127,7 +132,11 @@ The open part is Q-A: how a flow in `SwiftStateTree` posts through a credit for 
 
 ## Probes
 
+Probes: none — revision 0.1 records the maintainer's Q-A and Q-B decisions and adds no claim about the code.
+
 Probes: P1-census and P2-cancel-after-intake (main `5cb39bdcc`).
 
 - [`Notes/plans/probes/2026-12-21-adapter-keeper-conversations/P1-census.md`](probes/2026-12-21-adapter-keeper-conversations/P1-census.md) and [output](probes/2026-12-21-adapter-keeper-conversations/P1-census.out) list every adapter→keeper site (S1–S6) and the receiver-side mechanisms the plan uses: `KeeperMail`'s cases, the callerless flow begin, `MailCredit` and `reserveMail`, `flowEnd(where:)`. Source census; no scheduling inferred. Verified.
 - [`Notes/plans/probes/2026-12-21-adapter-keeper-conversations/P2-cancel-after-intake.md`](probes/2026-12-21-adapter-keeper-conversations/P2-cancel-after-intake.md) and [output](probes/2026-12-21-adapter-keeper-conversations/P2-cancel-after-intake.out) record a throwaway test. A join past intake, parked for its tick, with `attemptEnded == nil`, is voided by its caller's cancel at the keeper's next step (`CancellationError`, never inserted). A wake alone doesn't end it. Verified, as executed. That a `.joinCancelled` mail ending the instance by identity also covers the parked case is an **assumption**, pinned by step 4's row j3.
+
+Parked on #1734, out of scope: a mailbox directory, and flows inline in a conversation.
