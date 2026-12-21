@@ -288,6 +288,37 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 2))
     }
 
+    /// #546 B3-1c PR 4 plan D6, D10: the disconnect's commit ends its awaiting actions' keys in
+    /// its own step (#1679 `endingKeys`), so at the keeper's leave, which the commit owes, no key
+    /// of the old connection's actions is live and the model holds none of them: a result that
+    /// comes back now finds its scope ended. (D10's old gap, between the commit and a later
+    /// entry that retired them, no longer exists.) Mutant: end the keys in `.disconnectEnds`'
+    /// step instead (after the leave was launched) or not at all.
+    @Test("D6: at the keeper's leave the disconnected session's awaiting action keys are already ended")
+    func awaitingActionKeysEndedBeforeTheKeeperLeave() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let a = AdapterJobGates.freshKey()
+        try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
+        try await bounded("A's resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
+        let ids = await f.adapter.actionIDs(of: s1)
+        try #require(ids.count == 1, "control: A isn't the session's one action")
+        try #require(await f.adapter.isLiveKey(.action(ids[0])), "control: A's key isn't live before the disconnect")
+        let leave = TestGate()
+        defer { leave.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        let baseline = await f.answers(for: s1)
+        let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try await bounded("the keeper's leave") { _ = await leave.waitForArrivals(1) }
+        #expect(await !f.adapter.isLiveKey(.action(ids[0])), "A's key is live at the keeper's leave")
+        #expect(await f.adapter.actionTablesEmpty(), "A is still in the model at the keeper's leave")
+        leave.open()
+        await disconnect.value
+        AdapterJobGates.gate(a).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        #expect(await f.answers(for: s1) == baseline, "an answer reached the closed session")
+    }
+
     @Test("An old connection's pending answer, held until the player reconnected with a new pending action, is dropped")
     func staleAnswerAfterReconnect() async throws {
         let f = await makeFixture()
@@ -356,6 +387,36 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
     }
 
+    /// #546 B3-1c PR 4 plan D11: an action still submitting at the disconnect's decision keeps
+    /// its key (only awaiting ones end in the commit); its `connectionEnded` mark retires it when
+    /// its pending submission arrives, before the job's answer comes back. The answer is held
+    /// (`.actionResponse`), so the model is read at a fixed point. Mutant: drop the mark's check
+    /// on the pending submission (AdapterMachine+Actions `.actionSubmitted`): the action stays in
+    /// the model until the held answer returns.
+    @Test("D11: a submission pending at the disconnect retires its action on arrival, before its answer returns")
+    func pendingSubmissionRetiredOnArrival() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let a = AdapterJobGates.freshKey()
+        let submitted = HeldGate(), answer = HeldGate()
+        defer { submitted.open(); answer.open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) { await answer.arrive() }.hook)
+        let baseline = await f.answers(for: s1)
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: a), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+        submitted.open()
+        try await bounded("the send") { try await sending.value }
+        try await bounded("A's answer is held") { await answer.waitUntilArrived() }
+        #expect(await f.adapter.actionTablesEmpty(), "the pending submission kept its action past its arrival")
+        answer.open()
+        try await bounded("A's answer finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        #expect(await f.answers(for: s1) == baseline)
+        AdapterJobGates.gate(a).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+    }
+
     @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])
     func staleIntakeAnswer(unregistered: Bool) async throws {
         try await checkStaleIntakeAnswer(unregistered: unregistered, reusingID: false)
@@ -419,6 +480,16 @@ private extension TransportAdapter {
 }
 
 extension TransportAdapter {
+    /// The session's actions in the model, by ID.
+    func actionIDs(of session: SessionID) -> [UInt64] {
+        lagRead("actionIDs") { $0.actionsBySession[session]?.sorted() ?? [] } ?? []
+    }
+
+    /// Whether `key` is live on the adapter's core, read at once (a settle check that answers).
+    func isLiveKey(_ key: AdapterMachine.Key) async -> Bool {
+        await waitForSettle { view in view.isLive(key) } ?? true
+    }
+
     func actionTablesEmpty() -> Bool {
         lagRead("actionTablesEmpty") { $0.actions.isEmpty && $0.actionsBySession.isEmpty } == true
     }

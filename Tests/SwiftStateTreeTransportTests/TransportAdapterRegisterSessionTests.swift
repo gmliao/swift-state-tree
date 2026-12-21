@@ -723,6 +723,16 @@ struct JoinStartEndTests {
         let owner: Task<Int, Never>
         let parks: CoreParks
         let parksObserved: Bool
+        /// Whether the owner's join answered a result (nil: refused), once it returned.
+        let ownerAnswered: OwnerAnswer
+    }
+
+    /// The owner's answer, set once its join returns.
+    final class OwnerAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Bool?
+        func set(_ answered: Bool) { lock.withLock { value = answered } }
+        var answered: Bool? { lock.withLock { value } }
     }
 
     /// The owner is a direct start held on s3's lane. After release s1 and s3 have
@@ -745,12 +755,14 @@ struct JoinStartEndTests {
         let queued = await f.queuedSignal(on: holds)
         let parks = CoreParks()
         let parksObserved = await f.adapter.observeParksForTesting { parked, live in parks.note(parked, live) }
+        let ownerAnswered = OwnerAnswer()
         let owner = Task { [s3, c3, p3] in
             do {
-                _ = try await f.adapter.performJoin( // keeper-entry: allow the fixture's direct session-lane owner
+                let result = try await f.adapter.performJoin( // keeper-entry: allow the fixture's direct session-lane owner
                     playerSession: PlayerSession(playerID: p3.rawValue, deviceID: "dev", metadata: [:]),
                     clientID: c3, sessionID: s3, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse
                 )
+                ownerAnswered.set(result != nil)
             } catch {
                 Issue.record(error)
             }
@@ -758,7 +770,7 @@ struct JoinStartEndTests {
         }
         #expect(await entry.waitForArrivals(1), "s3's owner never took the lane")
         return Scene(f: f, clock: clock, leaveGate: entry, holds: holds, queued: queued,
-                     owner: owner, parks: parks, parksObserved: parksObserved)
+                     owner: owner, parks: parks, parksObserved: parksObserved, ownerAnswered: ownerAnswered)
     }
 
     private func prepareSuccessor(_ sc: Scene) -> EntryNoticeHold {
@@ -1116,7 +1128,9 @@ struct JoinStartEndTests {
         // So only s1's OnJoin ran; the refused start adds none.
         sc.leaveGate.open()
         #expect(await sc.owner.value == 1, "the owner's join passed the disconnect queued behind it")
+        #expect(sc.ownerAnswered.answered == false, "the voided owner's caller wasn't refused")
         await next.value
+        #expect(await sc.f.keeper.currentState().leaves == 0, "s3's voided join ran an OnLeave")
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
         #expect(await sc.f.keeper.currentState().joins == 1, "the refused start reached the keeper")
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
@@ -1294,6 +1308,67 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await f.keeper.currentState().leaves == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("D6 point 1: a joined session's disconnect after the permanent end ends the session's own state, with no keeper call")
+    func joinedDisconnectAfterTheLatch() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        try await f.libraryJoin(s1, c1, as: p1)
+        await f.adapter.onLandDestroyed()
+        #expect(await port.membershipEnded)
+        #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }, "the late disconnect's caller didn't return")
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await !f.adapter.isJoined(sessionID: s1), "the late disconnect left the session joined")
+        #expect(await f.adapter.membershipSessionIDs(for: p1).isEmpty, "the late disconnect left the player's session map")
+        #expect(await f.keeper.currentState().leaves == 0, "a disconnect after the permanent end called the keeper")
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// Point 3: the disconnect committed and prepared the joining session's waiter failure; the
+    /// permanent end then takes its transfer before the task's first entry. The prepared failure
+    /// is still notified, once, with `.disconnected`: the teardown's own waiter sweep can't, the
+    /// waiter is claimed. Mutant: notify only when the transfer was acknowledged (the waiter hangs).
+    @Test("Point 3: a waiter failure prepared by a disconnect is notified once even when the permanent end took the transfer")
+    func preparedWaiterFailureNotifiedAfterThePermanentEnd() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        // A router attempt: its flip's end is recorded on the attempt (`endFlip`), which only the
+        // prepared failure's notify calls.
+        let attempt = JoinAttemptEnd()
+        let flipEnds = FlipEnds()
+        attempt.armFlipEnd { flipEnds.note($0) }
+        let admission = try await f.adapter.admitJoin(
+            playerSession: PlayerSession(playerID: p1.rawValue), clientID: c1, sessionID: s1, authInfo: nil,
+            connectionGeneration: nil, joinResponse: RegisterSessionFixture.joinResponse,
+            joinAttempt: nil, joinDeadline: nil, attemptEnd: attempt)
+        try #require(admission != nil, "control: not admitted")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        try #require(await f.adapter.joinEndStateForTesting(s1).waiter, "control: no join waiter")
+        let entry = TestGate()
+        defer { entry.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectEndsEntry, arrival: 1) { await entry.arrive() }.hook)
+        let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await entry.waitForArrivals(1), "control: the owed task never reached its first entry")
+        #expect(flipEnds.all.isEmpty, "control: the flip ended before the task's first entry")
+        await f.adapter.onLandDestroyed()
+        entry.open()
+        #expect(await withinHangBound { await disconnect.value })
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(flipEnds.all == ["failure(disconnected)"], "the prepared failure wasn't notified once: \(flipEnds.all)")
+        #expect(await f.adapter.inTurnJoinFailures == [.disconnected: 1])
+    }
+
+    /// The flip ends an attempt saw, in order.
+    final class FlipEnds: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ends: [String] = []
+        func note(_ outcome: Result<Void, JoinFlipError>) {
+            lock.withLock { ends.append({ if case .failure(let e) = outcome { "failure(\(e))" } else { "success" } }()) }
+        }
+        var all: [String] { lock.withLock { ends } }
     }
 
     @Test("D13b, D17: a joined and a playerless disconnect each decide once and balance their owed work")

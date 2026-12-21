@@ -87,6 +87,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case joinStartEntry
     /// The FIFO consumer has reached the bound marker but has not registered the session.
     case registrationBound
+    /// A disconnect's owed task, before its first answered entry (`.disconnectEnds`, #546 B3-1c
+    /// PR 4): the commit has prepared the join waiter's failure, and the land's permanent end
+    /// can take the transfer in between.
+    case disconnectEndsEntry
 }
 
 /// The session policy applied at admission (#531).
@@ -1865,8 +1869,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let end: DisconnectEnd
         let work: HostWork
         let plan: LeavePlan
-        /// The join waiter's prepared failure and its flip arm (plan D3.4, Q2): notified once,
-        /// after the first entry; nil when no waiter was left to fail.
+        /// The join waiter's prepared failure and its flip arm (plan D3.4, Q2): notified once, by
+        /// `disconnectEnds` (its only caller, once per run), after the first entry, whatever the
+        /// transfer's fate: `notify` resumes the waiter's continuation, so a second call would
+        /// resume it twice. nil when no waiter was left to fail.
         let failed: (arm: UInt64?, notify: () -> Void)?
         /// The caller's answer slot, owned by this run from the handoff (plan D5).
         let slot: AnswerSlot<Void>?
@@ -1900,6 +1906,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     @discardableResult
     private func disconnectEnds(_ run: DisconnectRun) async -> Bool {
         await JoinWorkContext.$current.withValue(run.work) {
+            await holds.at(.disconnectEndsEntry)
             let end = run.end
             let acked = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket))
             // The join waiter the host part prepared is the session's own: it is answered

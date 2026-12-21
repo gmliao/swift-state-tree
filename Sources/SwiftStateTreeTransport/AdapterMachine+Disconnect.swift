@@ -88,9 +88,11 @@ extension AdapterMachine {
 
     /// `.landEnded`'s step (plan D6, rev 0.4.1): the latch first, then every outstanding
     /// disconnect decided `.ended` (its key owed to the host, in admission order), every parked
-    /// membership flow but a join's start ended through its refused exit, and the lanes, the
-    /// outboxes and the transfers cleared. A join start keeps its place: the teardown's epoch
-    /// ends it. Nothing is released or started here.
+    /// membership flow but a join's start ended through its refused exit, the player clear of
+    /// each leave in flight emitted (its completion will find its transfer gone), and the lanes,
+    /// the outboxes and the transfers cleared. A join start keeps its place: the teardown's epoch
+    /// ends it. No lane is released and no membership flow is started here; the `.joinAnswers`
+    /// key may start, to carry the player clears of leaves in flight.
     mutating func endMembershipForLand(_ turn: inout Turn<AdapterMachine>) {
         guard !membershipEnded else { return }
         membershipEnded = true
