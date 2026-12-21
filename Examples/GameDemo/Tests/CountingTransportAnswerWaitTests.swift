@@ -4,11 +4,14 @@
 // handed over what it queued), the wait returns and `InputCounts` reports the shortfall.
 
 import Foundation
+import SwiftStateTree
 import Testing
 @testable import EncodingBenchmark
 
 @Suite("CountingTransport: the wait for answers is bounded by the inputs settling")
 struct CountingTransportAnswerWaitTests {
+    private static let session = SessionID.mint()
+
     /// An action response frame as the JSON encoding writes it (`ActionResponsePeek` finds it).
     private static let replyFrame = Data(#"{"kind":"actionResponse","payload":{"requestID":"r","response":{}}}"#.utf8)
 
@@ -17,7 +20,7 @@ struct CountingTransportAnswerWaitTests {
         let transport = CountingTransport(countsErrors: true, countsReplies: true)
         let ticket = await transport.beginAnswerWait()
         // Two inputs submitted and accepted; only one is answered.
-        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
+        await transport.send(Self.replyFrame, to: .session(Self.session))
         #expect(await transport.replyFrameCount() == 1)
 
         let waiting = Probe()
@@ -59,7 +62,7 @@ struct CountingTransportAnswerWaitTests {
         await transport.markAnswersFinal(ticket: stale)
         #expect(await waiting.finishes(within: .milliseconds(200)) == false)
         // The reply itself still ends it, as before.
-        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
+        await transport.send(Self.replyFrame, to: .session(Self.session))
         #expect(await waiting.finishes(within: .seconds(10)))
     }
 
@@ -72,8 +75,8 @@ struct CountingTransportAnswerWaitTests {
             await transport.waitForAnswers(atLeast: 2)
             waiting.finish()
         }
-        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
-        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
+        await transport.send(Self.replyFrame, to: .session(Self.session))
+        await transport.send(Self.replyFrame, to: .session(Self.session))
         #expect(await waiting.finishes(within: .seconds(10)))
     }
 }
