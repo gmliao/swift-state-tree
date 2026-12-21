@@ -109,6 +109,8 @@ struct FlowProbeMachine: FlowHost {
         /// A typed flow's begin through its start (`FlowSet.add`): a caller's, and a trigger's.
         case call(FlowStart<FlowProbeMachine, FlowCaller, Int>, value: Int)
         case fire(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int)
+        /// #1736: a typed trigger's begin for a conversation's request, owing the reply for `token`.
+        case fireReply(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int, token: UInt64)
         case resume(FlowInstanceID)
         /// The instance's timer armed for the instant.
         case timer(FlowInstanceID, at: TurnInstant)
@@ -228,6 +230,8 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.event("begun")
         case .fire(let start, let value):
             flowBegin(start, value: value, &turn)
+        case .fireReply(let start, let value, let token):
+            flowBegin(start, replyToken: token, value: value, &turn)
         case .resume(let id):
             #if DEBUG
             // A raw cancellation sets the flag synchronously; only its actor hop clears it.

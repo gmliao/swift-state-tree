@@ -10,35 +10,29 @@ import Testing
 // fail-stop drops the step and owes nothing: the replier host's teardown answers (tier 2).
 //
 // The probe's owed "reply <token> …" is a reply (`FlowProbeMachine.flowReplyToken(of:)`); its
-// terminal reply is "reply <token> <end>". Mutants (`FLOW_PROBE_MUTANT`):
-// `exitSkipsTerminalReply` reds c2–c6; `replySpentAtStaging` reds c7.
+// terminal reply is "reply <token> <end>". The repliers are typed trigger flows whose commit
+// owes (`commits: .replies`, §5.2's enabler); c7 alone hand-builds a definition, to test the
+// engine's own refusal of an owing link outside the commit. Mutants (`FLOW_PROBE_MUTANT`):
+// `exitSkipsTerminalReply` reds c2–c6 and c10's refusal; `replySpentAtStaging` reds c7.
 
 private let token: UInt64 = 7
 
-/// The four exits, each answering plainly: no exit body owes. The definition is hand-built
-/// again as a trigger's (`hasCaller: false`, which a callerless begin needs), keeping its owing
-/// commit link: the typed builder offers an owing commit only on a caller's flow today, so the
-/// engine's rows build the replier this way.
-private func ended<Carried, Waits>(commitLink keep: Bool = true, _ flow: Flow<FlowProbeMachine, FlowCaller, Int, Carried, Waits, FlowNoSignals>
-                                   ) -> FlowDefinition<FlowProbeMachine> {
-    let definition = flow
+/// A trigger flow's exits, each answering plainly: no exit body owes.
+private func ended<Carried, Waits>(_ flow: Flow<FlowProbeMachine, FlowTrigger, Int, Carried, Waits, FlowNoSignals>)
+    -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+    flow
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
-        .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
-        .onCancelled { _, _ in .failed(CancellationError()) }
+        .unsuperseded()
+        .uncancellable()
         .onFailure { _, _, error in .failed(error) }
-        .end().definition
-    return FlowDefinition(
-        name: definition.name, links: definition.links, call: definition.call, hasCaller: false,
-        refusesDuringDrain: definition.refusesDuringDrain, commitLink: keep ? definition.commitLink : nil, kind: definition.kind,
-        onDrain: definition.onDrain, onSuperseded: definition.onSuperseded,
-        onCancelled: definition.onCancelled, onFailure: definition.onFailure)
+        .end()
 }
 
-/// A replier whose commit owes `owes`; `refuses`: its validate refuses; `fails`: its apply
-/// fails the land, so the step's final check fails.
-private func replier(owes: [String], refuses: Bool = false, fails: ProbeBoard? = nil, commitLink: Bool = true) -> FlowDefinition<FlowProbeMachine> {
-    ended(commitLink: commitLink, FlowProbeMachine.flow("Replier", call: Int.self)
-        .validate("commit", yields: Int.self, commits: .cancelContract) { _, value in
+/// A replier whose trigger commit (`commits: .replies`) owes `owes`; `refuses`: its validate
+/// refuses; `fails`: its apply fails the land, so the step's final check fails.
+private func replier(owes: [String], refuses: Bool = false, fails: ProbeBoard? = nil) -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+    ended(FlowProbeMachine.flow("Replier", trigger: Int.self)
+        .validate("commit", yields: Int.self, commits: .replies) { _, value in
             refuses ? .refuse(ProbeRefusal.refused(value)) : .accept(())
         } apply: { model, value, _ in
             model.committed.append(value)
@@ -48,23 +42,30 @@ private func replier(owes: [String], refuses: Bool = false, fails: ProbeBoard? =
 }
 
 /// A replier that parks on a 1 s timer before its commit, which replies. (A gate's wait needs a
-/// caller: a callerless instance that reaches one ends at once.)
-private func parkedReplier() -> FlowDefinition<FlowProbeMachine> {
-    let parked = FlowProbeMachine.flow("ParkedReplier", call: Int.self).after("park", delay: .seconds(1))
-    return ended(parked.apply("commit", yields: Int.self, commits: .cancelContract) { model, value in
-        model.committed.append(value)
-        return FlowOwing(value, owes: ["reply \(token) done"])
-    })
+/// caller, so a trigger has none.)
+private func parkedReplier() -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+    ended(FlowProbeMachine.flow("ParkedReplier", trigger: Int.self)
+        .after("park", delay: .seconds(1))
+        .apply("commit", yields: Int.self, commits: .replies) { model, value in
+            model.committed.append(value)
+            return FlowOwing(value, owes: ["reply \(token) done"])
+        })
+}
+
+/// The engine's own acceptance (c7): `replier`'s definition hand-built again with no commit
+/// link (`FlowDefinition(…)` bypasses the typed builder), so its owing link is an ordinary one
+/// and the engine refuses its owes with a framework exit in the same step.
+private func replyOutsideCommit() -> FlowDefinition<FlowProbeMachine> {
+    let definition = replier(owes: ["reply \(token) done"]).definition
+    return FlowDefinition(
+        name: definition.name, links: definition.links, call: definition.call, hasCaller: definition.hasCaller,
+        refusesDuringDrain: definition.refusesDuringDrain, commitLink: nil, kind: definition.kind,
+        onDrain: definition.onDrain, onSuperseded: definition.onSuperseded,
+        onCancelled: definition.onCancelled, onFailure: definition.onFailure)
 }
 
 /// The instance is parked, on record.
 private func isParked(_ actor: FlowProbeActor) async -> Bool { await actor.flows.records.count == 1 }
-
-/// `replier(owes:)` hand-built again with no commit link, so its owing link is an ordinary one:
-/// the engine refuses its owes with a framework exit in the same step.
-private func replyOutsideCommit() -> FlowDefinition<FlowProbeMachine> {
-    replier(owes: ["reply \(token) done"], commitLink: false)
-}
 
 /// The probe's owed commands, flattened, after `input` and anything it settles.
 private func owed(_ actor: FlowProbeActor, after inputs: FlowProbeMachine.Input...) async -> [String] {
@@ -76,7 +77,7 @@ private func owed(_ actor: FlowProbeActor, after inputs: FlowProbeMachine.Input.
 struct FlowConversationReplyTests {
     @Test("c1: a commit that replies owes that reply alone; the exit after it owes nothing")
     func committedReplyIsTheOnlyOne() async {
-        let actor = FlowProbeActor([replier(owes: ["note", "reply \(token) done"])])
+        let actor = FlowProbeActor([replier(owes: ["note", "reply \(token) done"]).definition])
         let got1 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
         #expect(got1 == ["note", "reply \(token) done"])
         #expect(await actor.flows.isEmpty)
@@ -84,21 +85,21 @@ struct FlowConversationReplyTests {
 
     @Test("c2: a commit that doesn't reply: the done exit owes the terminal reply, after the step's own owes")
     func doneWithoutReply() async {
-        let actor = FlowProbeActor([replier(owes: ["note"])])
+        let actor = FlowProbeActor([replier(owes: ["note"]).definition])
         let got2 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
         #expect(got2 == ["note", "reply \(token) unanswered"])
     }
 
     @Test("c3: a refusal (onFailure) owes the terminal reply once")
     func refusalOwesTerminal() async {
-        let actor = FlowProbeActor([replier(owes: ["reply \(token) done"], refuses: true)])
+        let actor = FlowProbeActor([replier(owes: ["reply \(token) done"], refuses: true).definition])
         let got3 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
         #expect(got3 == ["reply \(token) failed"])
     }
 
     @Test("c4: a parked replier drained owes the terminal reply once")
     func drainOwesTerminal() async {
-        let actor = FlowProbeActor([parkedReplier()])
+        let actor = FlowProbeActor([parkedReplier().definition])
         let got4 = await owed(actor, after: .converse(definition: 0, value: 1, token: token), .drain)
         #expect(got4 == [])
         #expect(await isParked(actor))
@@ -111,7 +112,7 @@ struct FlowConversationReplyTests {
 
     @Test("c5: flowEnd(where:) owes the terminal reply once (a parked instance ends through its drain exit)")
     func flowEndOwesTerminal() async {
-        let actor = FlowProbeActor([parkedReplier()])
+        let actor = FlowProbeActor([parkedReplier().definition])
         await actor.send(.converse(definition: 0, value: 1, token: token))
         #expect(await isParked(actor))
         let after = await owed(actor, after: .hostStep { model, turn in _ = model.flowEnd(where: { _, _ in true }, &turn) })
@@ -121,7 +122,7 @@ struct FlowConversationReplyTests {
 
     @Test("c6: the land's end (flowEndAll) owes the terminal reply once (a parked instance ends through its drain exit)")
     func landEndOwesTerminal() async {
-        let actor = FlowProbeActor([parkedReplier()])
+        let actor = FlowProbeActor([parkedReplier().definition])
         await actor.send(.converse(definition: 0, value: 1, token: token))
         #expect(await isParked(actor))
         let got6 = await owed(actor, after: .end)
@@ -130,7 +131,7 @@ struct FlowConversationReplyTests {
 
     @Test("c6b: a parked replier whose timer commits the reply owes that reply alone")
     func parkedCommitReplies() async {
-        let actor = FlowProbeActor([parkedReplier()])
+        let actor = FlowProbeActor([parkedReplier().definition])
         await actor.send(.converse(definition: 0, value: 1, token: token))
         #expect(await isParked(actor))
         actor.clock.advance(to: 1)
@@ -148,17 +149,31 @@ struct FlowConversationReplyTests {
     @Test("c8: a failed final check owes nothing: the replier host's teardown answers (tier 2)")
     func failedFinalCheckOwesNothing() async {
         let board = ProbeBoard()
-        let actor = FlowProbeActor([replier(owes: ["reply \(token) done"], fails: board)], board: board)
+        let actor = FlowProbeActor([replier(owes: ["reply \(token) done"], fails: board).definition], board: board)
         let got8 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
         #expect(got8 == [])
     }
 
+    @Test("c10: a typed trigger start begun with a token: its commit replies; another token's begin refused by its validate gets its terminal reply")
+    func typedStart() async {
+        var set = FlowSet<FlowProbeMachine>()
+        let start = set.add(replier(owes: ["reply \(token) done"]))
+        let actor = FlowProbeActor(set.definitions)
+        let got = await owed(actor, after: .fireReply(start, value: 1, token: token))
+        #expect(got == ["reply \(token) done"])
+        var refusing = FlowSet<FlowProbeMachine>()
+        let refused = refusing.add(replier(owes: ["reply 8 done"], refuses: true))
+        let other = FlowProbeActor(refusing.definitions)
+        let gotRefused = await owed(other, after: .fireReply(refused, value: 1, token: 8))
+        #expect(gotRefused == ["reply 8 failed"])
+    }
+
     @Test("c9: an instance with no token owes no terminal reply on any exit")
     func noTokenNoTerminal() async {
-        let refusing = FlowProbeActor([replier(owes: [], refuses: true)])
+        let refusing = FlowProbeActor([replier(owes: [], refuses: true).definition])
         let got9 = await owed(refusing, after: .trigger(definition: 0, value: 1))
         #expect(got9 == [])
-        let parked = FlowProbeActor([parkedReplier()])
+        let parked = FlowProbeActor([parkedReplier().definition])
         await parked.send(.trigger(definition: 0, value: 1))
         #expect(await isParked(parked))
         let got10 = await owed(parked, after: .end)

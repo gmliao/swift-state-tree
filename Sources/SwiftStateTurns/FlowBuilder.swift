@@ -35,6 +35,14 @@ package enum FlowCallerWaits<M: FlowHost>: FlowWaitPolicy { package typealias Ke
 /// Past the commit point nothing waits (handler-principles rule 6): the compiler's "has no
 /// member" on a `.wait` key here is that rule.
 package enum FlowNoWaits: FlowWaitPolicy { package typealias Key = Never }
+/// A trigger flow past its commit link (#1736 §5.2): no gate, and no second commit link.
+package enum FlowTriggerCommitted: FlowWaitPolicy { package typealias Key = Never }
+
+/// A trigger flow's commit point (#1736 §5.2, the enabler of a conversation's replier): the link
+/// whose apply owes the conversation's reply. A trigger has no caller, so no cancel contract:
+/// `FlowCommit.cancelContract` is a caller flow's, and this is a trigger's, so neither flow can
+/// spell the other's.
+package enum FlowTriggerCommit: Sendable { case replies }
 
 /// Why a typed gate's body runs: its first run, or the event that woke it. `Resolved` is the
 /// type the gate's requests resolve to (`resolving:`), `Never` for a gate that files none.
@@ -255,8 +263,9 @@ extension FlowHost {
         Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: true))
     }
 
-    /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
-    /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
+    /// A flow started by a trigger, with no caller: nobody is answered and no gate parks a caller.
+    /// Its one commit link, if any, owes (`commits: .replies`, #1736 §5.2): a conversation's
+    /// replier owes its reply there. It declares `.uncancellable()` in place of `onCancelled`.
     package static func flow<Call: FlowValue>(_ name: String, trigger: Call.Type)
         -> Flow<Self, FlowTrigger, Call, Call, FlowNoWaits, FlowNoSignals> {
         Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: false))
@@ -1489,5 +1498,108 @@ extension Flow where M.Frame == FlowNoFrame {
         gate(label, resolving: resolving, yields: yields, maxRuns: maxRuns, run: run) { host, _, carried, wake in
             body(host, carried, wake)
         }
+    }
+}
+
+// #1736 §5.2: a trigger flow's owing commit link, in the four spellings. A conversation's
+// replier (a trigger begun with a reply token) owes its reply here; the engine owes the
+// terminal reply on any other exit (§5.4 tier 1). Only an owing overload exists: a trigger's
+// commit has no caller to answer, so its point is what it owes.
+extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
+    /// The owing commit link, as an `.apply`.
+    package func apply<Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        .init(parts: parts.adding(label, owingApplyLink(label, apply), commits: true))
+    }
+
+    /// The owing commit link, as a `.validate`.
+    package func validate<Plan: Sendable, Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        .init(parts: parts.adding(label, owingValidateLink(label, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
+    }
+
+    /// The owing commit link, as a `.prepare`.
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowTriggerCommit,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        .init(parts: parts.adding(label, owingPrepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
+    }
+
+    /// The owing commit link, as a `.prepare` that carries its worker's input by value.
+    package func prepare<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type, commits: FlowTriggerCommit,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
+        run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        .init(parts: parts.adding(label, owingCarryingLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
+    }
+}
+
+/// A frameless host's trigger commit links (#1736 §5.2): the closures take the model alone.
+extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == FlowNoFrame {
+    package func apply<Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
+        _ apply: @escaping @Sendable (inout M, Carried) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        self.apply(label, yields: yields, commits: commits) { host, _, carried in apply(&host, carried) }
+    }
+
+    package func validate<Plan: Sendable, Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
+        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Carried, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        self.validate(
+            label, yields: yields, commits: commits, supersedes: supersedes, acquires: acquires,
+            { host, _, carried in validate(host, carried) },
+            apply: { host, _, carried, plan in apply(&host, carried, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowTriggerCommit,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, commits: commits, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type, commits: FlowTriggerCommit,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<Ask, Payload>,
+        run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+    ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, carrying: carrying, commits: commits, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
     }
 }
