@@ -1057,7 +1057,10 @@ struct OutboundSplitTests {
         _ = await f.adapter.droppedFrameCountingEntries(a, refusedNested: true)
         #expect(await f.adapter.writersDroppedDeferred == 1, "control: the refusal wasn't simulated")
         // The task's entry first, then its marks, then the close (#1711 r1).
-        #expect(await withinHangBound { await f.adapter.waitForDeferredWriterDropsForTesting() }, "the deferred drop's task never ran")
+        // Read at the task's end, not at a wait for its run: a task that skips the answered
+        // entry (mutant kit entry 5) fails here by assertion, not at the hang bound (#1105).
+        #expect(await withinHangBound { await f.adapter.waitForDeferredWriterDropsForTesting() }, "the deferred drop's task never ended")
+        try #require(await f.adapter.writersDroppedLaterRuns == 1, "the deferred drop's task never ran its answered entry")
         #expect(await f.adapter.endedForTesting(a), "the deferred drop left the session unmarked")
         #expect(await withinHangBound { await connection.closedSignal.waitForArrivals(1) }, "the deferred drop never closed the session")
         await f.adapter.waitForDetachedClosesForTesting()

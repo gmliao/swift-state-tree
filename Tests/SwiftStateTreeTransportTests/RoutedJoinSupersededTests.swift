@@ -1507,7 +1507,7 @@ struct RouterExitSettlesTheObligationTests {
 
 /// B3-3d plan §R6.2 rows r23h, at the close's own decision (Codex T on #1497): a close that ends
 /// an in-flight routed join takes its owed answer itself. The transport's disconnect that the
-/// close causes would also clear it (`endSessionOwnState`), so the forwarded disconnect is held
+/// close causes would also clear it (its `.endSession` step), so the forwarded disconnect is held
 /// before it reaches the adapter, and the obligation is read there.
 @Suite("A close that ends a routed join takes its answer at its decision (#546 B3-3d r23h)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinCloseTakesTheAnswerTests {

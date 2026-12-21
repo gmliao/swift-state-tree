@@ -1,0 +1,35 @@
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · Python 3.14.5
+'joinAnswerOwedInFlight': 5
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3743 joinAnswerOwedInFlight += 1
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3828 private(set) var joinAnswerOwedInFlight = 0
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3831 joinAnswerOwedInFlight -= 1
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3832 guard joinAnswerOwedInFlight == 0 else { return }
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3840 if joinAnswerOwedInFlight == 0 { return }
+'joinAnswerOwedIdleWaiters': 4
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3829 private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3833 let waiters = joinAnswerOwedIdleWaiters
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3834 joinAnswerOwedIdleWaiters = []
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3841 await withCheckedContinuation { joinAnswerOwedIdleWaiters.append($0) }
+'joinAnswerOwedEnded()': 2
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3765 self.joinAnswerOwedEnded()
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3830 private func joinAnswerOwedEnded() {
+'beginHostWork(category: .joinFollowUp)': 1
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3744 let followUpWork = beginHostWork(category: .joinFollowUp)
+'endHostWork(followUpWork)': 1
+  Sources/SwiftStateTreeTransport/TransportAdapter.swift:3746 defer { self.endHostWork(followUpWork) }
+'joinAnswerPostOwed': 0
+'parkTestHold': 0
+'joinAnswerWorkBusy': 0
+caller Sources/SwiftStateTreeTransport/TransportAdapter.swift: 1
+caller Tests/SwiftStateTreeNIOTests/Differential/DiffRunner.swift: 1
+caller Tests/SwiftStateTreeTransportTests/BindFenceTests.swift: 3
+caller Tests/SwiftStateTreeTransportTests/FlipTimeoutCommitTests.swift: 1
+caller Tests/SwiftStateTreeTransportTests/JoinAnswerWindowLeakTests.swift: 1
+caller Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift: 26
+caller Tests/SwiftStateTreeTransportTests/JoinEndFailureTests.swift: 3
+caller Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift: 1
+caller Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift: 3
+caller Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift: 8
+caller Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift: 1
+caller Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift: 1
+callers total: 50 in 12 files

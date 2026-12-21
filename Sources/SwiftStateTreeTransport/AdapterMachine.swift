@@ -62,9 +62,6 @@ package struct AdapterMachine: FlowHost {
         /// Begins a disconnect's leave chain (`AdapterFlows.disconnect`, B3-1b): its caller is
         /// answered once the keeper's leave returned and the player's state was cleared.
         case disconnect(MembershipItem)
-        /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
-        /// started its body ends.
-        case membershipTeardown
         /// A join answer's owed leave of a closed admission's entry returned (#546 B3-3d 1c-2c,
         /// §R5.5 terminal): the player's last-session clear is its completion, made by the flush
         /// in a segment that reads the player's sessions then.
@@ -223,7 +220,6 @@ package struct AdapterMachine: FlowHost {
         /// Nothing but the entry's mailbox take (#1069): the keeper's notices posted before it
         /// are stepped, and their outputs flushed, when it returns. `.done`.
         case takeMailbox
-        case actionsEnd(SessionID)
         /// One site's writes to the adapter's sessions (#546 B3-1c PR 1, plan §2.1, §2.4): the
         /// whole write of the site, in this one step, with its guards.
         /// `endingFlipTimer`: a join waiter's flip timer the same step ends (a session end that
@@ -510,8 +506,6 @@ package struct AdapterMachine: FlowHost {
             flowRoute(input, &turn)
         case .membership(let item), .disconnect(let item):
             beginMembership(item, &turn)
-        case .membershipTeardown:
-            endMembershipEpoch(&turn)
         case let .joinAnswerLeaveCompleted(session, player):
             if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
             turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
@@ -666,8 +660,6 @@ package struct AdapterMachine: FlowHost {
             return .done
         case .takeJoinAnswer(let identity):
             return .joinAnswer(joinAnswers.removeValue(forKey: identity))
-        case .actionsEnd(let sessionID):
-            return .count(endActions(sessionID, &turn))
         case .inboundQueueEnd(let sessionID):
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
@@ -709,8 +701,8 @@ package struct AdapterMachine: FlowHost {
             lag.removeAll()
             let dropped = endAllInboundQueues()
             _ = sessions.apply(.markJoinsFailed(failing))
-            // The epilogue of `.membershipTeardown`'s input step, which this step replaced: the
-            // epoch's end frees lanes, handed off here.
+            // The epoch's end (G1) frees lanes, handed off here: this step runs the epilogue the
+            // teardown's former input step ran.
             drainLanes(&turn)
             releaseSettledWaits(&turn)
             return .count(dropped)
