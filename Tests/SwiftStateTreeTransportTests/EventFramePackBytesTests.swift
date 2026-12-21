@@ -54,7 +54,6 @@ private actor PinFrames: Transport {
         frames.compactMap { frame in
             switch frame.target {
             case .session(let s) where s == sessionID: break
-            case .broadcast: break
             default: return nil
             }
             guard case .array(let array)? = try? unpack(frame.data),

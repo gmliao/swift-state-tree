@@ -214,7 +214,7 @@ extension TransportAdapter {
     /// nothing before its JoinResponse, a frame of its flip (#69): `frame`, the event being
     /// sent, is held for it and sent after its firstSync (`holdOrDropEvent`). Otherwise the
     /// event is counted as dropped for it.
-    func sessionIDs(for target: EventTarget, holding frame: EncodedFrame? = nil) -> [SessionID] {
+    func sessionIDs(for target: OutboundTarget, holding frame: EncodedFrame? = nil) -> [SessionID] {
         switch target {
         case .session(let sessionID):
             guard !isJoiningInTurn(sessionID) else {

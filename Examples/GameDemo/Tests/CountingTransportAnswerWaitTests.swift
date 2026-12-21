@@ -17,7 +17,7 @@ struct CountingTransportAnswerWaitTests {
         let transport = CountingTransport(countsErrors: true, countsReplies: true)
         let ticket = await transport.beginAnswerWait()
         // Two inputs submitted and accepted; only one is answered.
-        await transport.send(Self.replyFrame, to: .broadcast)
+        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
         #expect(await transport.replyFrameCount() == 1)
 
         let waiting = Probe()
@@ -59,7 +59,7 @@ struct CountingTransportAnswerWaitTests {
         await transport.markAnswersFinal(ticket: stale)
         #expect(await waiting.finishes(within: .milliseconds(200)) == false)
         // The reply itself still ends it, as before.
-        await transport.send(Self.replyFrame, to: .broadcast)
+        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
         #expect(await waiting.finishes(within: .seconds(10)))
     }
 
@@ -72,8 +72,8 @@ struct CountingTransportAnswerWaitTests {
             await transport.waitForAnswers(atLeast: 2)
             waiting.finish()
         }
-        await transport.send(Self.replyFrame, to: .broadcast)
-        await transport.send(Self.replyFrame, to: .broadcast)
+        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
+        await transport.send(Self.replyFrame, to: .session(.init("benchmark")))
         #expect(await waiting.finishes(within: .seconds(10)))
     }
 }

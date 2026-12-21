@@ -38,7 +38,7 @@ public protocol Transport: Actor {
     ///
     /// - Parameters:
     ///   - message: The message payload (already encoded as Data or TransportMessage).
-    ///   - target: The recipients of the message.
+    ///   - target: The destination session. Land adapters expand player and broadcast targets.
     func send(_ message: Data, to target: EventTarget)
 
     /// Enqueues multiple messages in a single actor call. Reduces actor contention when sending many updates.
@@ -216,24 +216,17 @@ public protocol TransportSendQueue: Sendable {
 
 // MARK: - Event Target
 
-/// Specifies the recipients of a message.
+/// A transport delivers to a session. Land adapters resolve player and broadcast targets.
 public enum EventTarget: Sendable {
     /// Send to a specific session/connection.
     case session(SessionID)
-    
-    /// Send to a specific player (could be multiple sessions).
-    ///
-    /// A transport routes it through its own player map, where a session is mapped once its
-    /// join commits the mapping. A joiner flips (gets its JoinResponse, seed and first sync) in
-    /// its commit tick, before that commit (#546 B3-3d 1c-2b, #1328), so a transport-level
-    /// player send reaches it only after the commit. The adapter's own frames don't wait: it
-    /// expands a player target through its membership and sends to sessions.
+}
+
+/// A land target awaiting expansion through adapter membership.
+package enum OutboundTarget: Sendable {
+    case session(SessionID)
     case player(PlayerID)
-    
-    /// Broadcast to all connected clients.
     case broadcast
-    
-    /// Broadcast to all except a specific session (e.g., "everyone else").
     case broadcastExcept(SessionID)
 }
 
