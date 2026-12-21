@@ -1,6 +1,6 @@
 # Count host work in the turn core's settle check (#1665, #1666)
 
-Status: open · revision 1.2 (cut 3 detail, at main `5cb39bdcc`) · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after #1671 (#1625 B) merges. Recheck the entry and flush sites against that base.
+Status: open · revision 1.2 (cut 3 detail, at main `5cb39bdcc`) · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after B3-1c PR 4 merges; recheck the entry and flush sites against that base.
 
 ## Decision and scope
 
@@ -152,7 +152,7 @@ The rows landed under other names. A row is covered when a test makes the plan's
 | A6 `reusedSessionHasIndependentAnswerCredits` | `twoDirectStarts()` | Partial. One order, a denied start then a direct one. The reverse order is not exercised. |
 | A7 `finalReadRejectsAnInterveningTransfer` | `twoDirectStarts()` (`passes > 1`); the #1666c mutant in #1725 | Covered. |
 
-Closing #1666: its window (A1's busy-through-transit) is guarded by `transit(_:)` and the #1666 / #1666b / #1666c mutants killed in #1725. The partial and missing rows become a note on #1666. They don't gate cut 3: the follow-up span that cut 3 covers doesn't overlap the in-transit window.
+Closing #1666: its window (A1's busy-through-transit) is guarded by `transit(_:)` and the #1666 / #1666b / #1666c mutants killed in #1725. The partial and missing rows (A2, A3, A4, A6) are #1730, in the Test framework redesign milestone. They read settle accounting only, and they don't gate cut 3: the follow-up span that cut 3 covers doesn't overlap the in-transit window.
 
 ### Cut 3
 
@@ -166,7 +166,7 @@ Closing #1666: its window (A1's busy-through-transit) is guarded by `transit(_:)
 
 | Row | Required observation | Mutant |
 |---|---|---|
-| B1 `owedIdleWaitIgnoresAAndIncludesParkedB` (new) | A held at `.keeperJoinOutcomeBeforeReturn` with no B: the wait returns. Two Bs, one parked at an owed-leave hold that the settle accepts: the wait returns only after both end. | The whole snapshot (`hostWork.isComplete`) instead of the category: red, because A delays the wait. `busy == 0` / `isAtRest` instead of `isComplete`: red, because a parked B is ignored. |
+| B1 `owedIdleWaitIgnoresAAndIncludesParkedB` (new) | A held at `.keeperJoinOutcomeBeforeReturn` with no B: the wait returns within the hang bound (`withinHangBound`), and A is still busy after it returns (`hostWork[.joinAnswer].busy == 1`), before the release. Two Bs, one parked at an owed-leave hold that the settle accepts: the wait returns only after both end. | The whole snapshot (`hostWork.isComplete`) instead of the category: red, because A delays the wait. `busy == 0` / `isAtRest` instead of `isComplete`: red, because a parked B is ignored. |
 | B2 `anOpenedParkedHoldIsBusy` (exists, `FixtureSettleTests`:217) | Unchanged; it reruns. | — |
 | B3 `owedCallsKeepDecisionOrder` (new) | The owed calls' order on success, refusal, reconnect, supersede and teardown, read from the adapter trace under holds. No new post-commit wait. | End the host work before the leave (move the `defer`'s end to the task's start): the wait returns early, and a `JoinEndChainTests` row that reads the leave's effect after it goes red by assertion. |
 
