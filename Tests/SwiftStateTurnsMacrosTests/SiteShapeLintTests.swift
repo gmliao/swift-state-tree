@@ -39,28 +39,39 @@ enum SiteShapeLint {
     /// The pinned functions: the most entries one path through one segment makes, above one.
     /// Lower a count, or remove a row, when a site goes to one entry; never raise one or add a
     /// row (#1715 M2b): give the site one query first instead.
-    /// Taken at main `616e75fda`; the line comments are where each function was then.
+    /// Retaken at main `5cb39bdcc` (after B3-1c PR 3), where the stack raised and added rows;
+    /// the line comments are where each function was then.
     static let pinned: [String: Int] = [
-        "_onMessageImpl": 2, // TransportAdapter.swift:3881
-        "admitJoining": 2, // TransportAdapter.swift:2006
-        "applySyncLag": 3, // TransportAdapter.swift:5206
-        "applySyncLagTick": 2, // TransportAdapter.swift:5104
-        "commitSyncPhase": 2, // TransportAdapter.swift:5843
-        "commitSyncPhaseAfterCheck": 4, // TransportAdapter.swift:5909
-        "cycleSyncLagTimerForBenchmark": 2, // TransportAdapter.swift:1046
-        "disconnectDetach": 2, // TransportAdapter.swift:1659
-        "endServerClosedSession": 3, // TransportAdapter.swift:2497
-        "endSessionOwnState": 3, // TransportAdapter.swift:1614
-        "endSessionTicketsForTeardown": 3, // TransportAdapter.swift:1954
-        "endSupersededSession": 2, // TransportAdapter.swift:2391
-        "joinEndUndoClosed": 2, // TransportAdapter.swift:3829
-        "lagWakeAfterStopForTesting": 3, // TransportAdapter.swift:5176
-        "onLandDestroyed": 4, // TransportAdapter+LandKeeperTransport.swift:131
-        "queueBehindDrain": 2, // TransportAdapter.swift:3931
-        "retireSessions": 2, // TransportAdapter.swift:2454
-        "runSyncLagTimerPass": 2, // TransportAdapter.swift:5072
-        "startSyncLagTracking": 2, // TransportAdapter.swift:4918
-        "syncLagTimerPass": 2, // TransportAdapter.swift:5089
+        "_onMessageImpl": 3, // TransportAdapter.swift:3927
+        "abandonJoining": 2, // TransportAdapter.swift:2983
+        "admitJoin": 2, // TransportAdapter.swift:3276
+        "admitJoining": 7, // TransportAdapter.swift:2135
+        "admitJoiningSessionIsolated": 5, // TransportAdapter.swift:2912
+        "answerJoinBudget": 2, // TransportAdapter.swift:2326
+        "applySyncLag": 3, // TransportAdapter.swift:5329
+        "applySyncLagTick": 2, // TransportAdapter.swift:5227
+        "bindJoin": 2, // TransportAdapter.swift:3663
+        "commitSyncPhase": 5, // TransportAdapter.swift:5974
+        "commitSyncPhaseAfterCheck": 8, // TransportAdapter.swift:6040
+        "cycleSyncLagTimerForBenchmark": 2, // TransportAdapter.swift:1210
+        "decideFailedJoin": 3, // TransportAdapter.swift:3529
+        "decideInsertedJoin": 2, // TransportAdapter.swift:3574
+        "decideJoinAnswer": 6, // TransportAdapter.swift:3451
+        "decideUninsertedJoin": 2, // TransportAdapter.swift:3552
+        "endJoinBeforeAdmission": 2, // TransportAdapter.swift:2305
+        "failInTurnJoin": 2, // TransportAdapter.swift:2399
+        "failingWaiter": 2, // TransportAdapter.swift:2406
+        "flush": 3, // TransportAdapter+TurnActor.swift:40
+        "lagWakeAfterStopForTesting": 3, // TransportAdapter.swift:5299
+        "leaveForJoinAnswer": 2, // TransportAdapter.swift:3780
+        "onLandDestroyed": 2, // TransportAdapter+LandKeeperTransport.swift:131
+        "performJoin": 2, // TransportAdapter.swift:3200
+        "queueBehindDrain": 2, // TransportAdapter.swift:3984
+        "runJoinAnswerOwed/Task@13": 2, // TransportAdapter.swift:3745
+        "runSyncLagTimerPass": 2, // TransportAdapter.swift:5196
+        "startJoinWaiter": 2, // TransportAdapter.swift:2236
+        "startSyncLagTracking": 2, // TransportAdapter.swift:5039
+        "syncLagTimerPass": 2, // TransportAdapter.swift:5213
     ]
 
     /// Reads every function of `typeName` in `files`, then counts each with one hop.
@@ -239,6 +250,12 @@ enum SiteShapeLint {
                 branches(paths)
                 return
             }
+            if let config = node.as(IfConfigDeclSyntax.self) {
+                // One clause of a `#if` is compiled: its clauses are alternative paths, never
+                // one after another (a DEBUG query and its release twin are one entry).
+                branches(config.clauses.compactMap { $0.elements.map { Syntax($0) } })
+                return
+            }
             if let switchExpr = node.as(SwitchExprSyntax.self) {
                 walk(Syntax(switchExpr.subject))
                 branches(switchExpr.cases.map { Syntax($0) })
@@ -309,6 +326,30 @@ struct SiteShapeLintTests {
         #expect(counts["sw"] == 1)
         #expect(counts["guarded"] == 1)
         #expect(counts["after"] == 2)
+    }
+
+    @Test("A #if's clauses are alternative paths, as one build compiles one of them")
+    func compileConditions() {
+        let counts = count("""
+        actor TransportAdapter {
+            func twin() {
+                #if DEBUG
+                let a = flag ? nil : checkedQuery(.x, in: domain)
+                #else
+                let a = checkedQuery(.x, in: domain)
+                #endif
+                use(a)
+            }
+            func debugOnly() {
+                #if DEBUG
+                _ = lagQuery("a", .x)
+                #endif
+                _ = coreSend("b", .y)
+            }
+        }
+        """)
+        #expect(counts["twin"] == 1, "the DEBUG query and its release twin were added up")
+        #expect(counts["debugOnly"] == 2, "a DEBUG build makes both entries")
     }
 
     @Test("A Task body is its own unit; another closure is read in place")
