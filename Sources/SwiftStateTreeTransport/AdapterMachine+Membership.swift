@@ -195,11 +195,15 @@ extension AdapterMachine {
     /// needs no binding).
     mutating func beginMembership(_ intent: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
-        // After the land's permanent end (plan D6): refused before any lane, and a disconnect's
-        // caller is answered `.ended` through its slot.
-        if membershipEnded, !intent.joinStart {
+        // After the land's permanent end (plan D6): every item is refused before any lane, so
+        // none queues behind a grant that never comes (#1740 F1: a join start too; one admitted
+        // before `.landEnded` is the epoch sweep's). A disconnect's caller is answered `.ended`
+        // through its slot, and its session's own state still ends.
+        if membershipEnded {
             if intent.disconnect { disconnectAfterLandEnded(intent, &turn) }
-            turn.reply(to: caller, .failure(MembershipItemRefused.ended))
+            // A join start gets the answer its keeper join would have given on a destroyed land,
+            // so the router still tells the client to retry (`AdapterErrorMapping`).
+            turn.reply(to: caller, .failure(intent.joinStart ? JoinError.landShuttingDown : MembershipItemRefused.ended))
             return
         }
         // The machine stamps the item's lane ticket (#1266 intake): no sender mints it.
@@ -337,6 +341,11 @@ extension AdapterMachine {
         if membershipEnded {
             assert(landLane.queue.isEmpty && sessionLanes.values.allSatisfy { $0.queue.allSatisfy { id in !isLiveNonStart(id) } }, // unordered: count-contains
                    "AdapterMachine: a lane queue outlived the land's permanent end")
+            // A lane an exit emptied (a join start the epoch sweep ended: it freed the lane or
+            // left its queue) is dropped, not left as an empty entry (#1740 F3).
+            for session in sessionLanes.keys.sorted(by: { $0.rawValue < $1.rawValue }) where sessionLanes[session]?.isFree == true {
+                sessionLanes[session] = nil
+            }
             freedSessionLanes.removeAll()
             landLaneFreed = false
             pruneMembershipInstances()

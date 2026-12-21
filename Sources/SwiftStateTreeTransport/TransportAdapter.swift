@@ -3452,6 +3452,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1
             return nil
+        } catch JoinError.landShuttingDown {
+            // Refused before any lane after the land's permanent end (#1740 F1): the keeper's
+            // answer on a destroyed land, so the caller maps it as one.
+            throw JoinError.landShuttingDown
         } catch {}
         let started = flowBehavior.joinStartHosts.withLock { $0[key] }
         guard let completion = started?.completion else {

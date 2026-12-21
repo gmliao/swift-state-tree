@@ -1247,13 +1247,16 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await disconnect.value }, "A's caller didn't return")
         #expect(await withinHangBound { await queuedDisconnect.value }, "B's queued caller didn't return")
         #expect(try await start.value == nil, "the start behind the held leave ran")
-        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        // #1740 F3: no lane entry at all, not only free ones (the latched drain drops them).
+        let atEnd = await f.adapter.membershipLanesForTesting()
+        #expect(atEnd.sessions.isEmpty && atEnd.land.isFree, "a lane entry outlived the permanent end: \(atEnd)")
         #expect(await port.disconnectsDecided == 1, "B's disconnect decided after the permanent end")
         leave.open()
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await f.keeper.currentState().joins == joinsBefore, "the start reached the keeper")
         #expect(await port.disconnectsDecided == 1)
-        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        let afterLeave = await f.adapter.membershipLanesForTesting()
+        #expect(afterLeave.sessions.isEmpty && afterLeave.land.isFree, "a lane entry outlived the late completion: \(afterLeave)")
     }
 
     @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing")
@@ -1374,6 +1377,35 @@ struct DisconnectPermanentEndTests {
             lock.withLock { ends.append({ if case .failure(let e) = outcome { "failure(\(e))" } else { "success" } }()) }
         }
         var all: [String] { lock.withLock { ends } }
+    }
+
+    /// #1740 F1 (Codex's probe): join starts admitted after the permanent end. Start A finds
+    /// s1's lane free and takes it; start B queues behind it. Under the latch `drainLanes`
+    /// grants nothing, so B would wait for good once A exits. Both are refused before any lane:
+    /// both callers return, no OnJoin runs and no lane entry is left. Starts admitted before
+    /// `.landEnded` stay the epoch sweep's (`endSessionTicketsForTeardown`).
+    @Test("F1: join starts admitted after the permanent end are refused before any lane; none is stranded")
+    func joinStartsAfterThePermanentEndAreRefused() async throws {
+        let f = await RegisterSessionFixture()
+        await f.adapter.onLandDestroyed()
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        func start(_ player: String) -> Task<TransportAdapter.JoinResult?, any Error> {
+            Task { [s1, c1] in
+                try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a start after the permanent end
+                    playerSession: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
+                    clientID: c1, sessionID: s1, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
+            }
+        }
+        let a = start("pa"), b = start("pb")
+        try #require(await withinHangBound { _ = try? await a.value }, "start A never returned")
+        try #require(await withinHangBound { _ = try? await b.value }, "start B was stranded behind A")
+        // The keeper's answer on a destroyed land, so a router tells the client to retry.
+        for (name, task) in [("A", a), ("B", b)] {
+            await #expect(throws: JoinError.landShuttingDown, "start \(name)") { _ = try await task.value }
+        }
+        #expect(await f.keeper.currentState().joins == 0)
+        let lanes = await f.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions.isEmpty && lanes.land.isFree, "a lane entry outlived the refused starts: \(lanes)")
     }
 
     @Test("D13b, D17: a joined and a playerless disconnect each decide once and balance their owed work")
