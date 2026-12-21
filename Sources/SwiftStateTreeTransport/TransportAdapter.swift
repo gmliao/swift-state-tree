@@ -1552,7 +1552,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         self.outboundWriter = OutboundWriter(
             transport: transport,
             maxBytes: envConfig.outboundWriterMaxBytes,
-            mappingHolds: flowBehavior.holds,
             logger: self.logger,
             onSent: onSent
         )
