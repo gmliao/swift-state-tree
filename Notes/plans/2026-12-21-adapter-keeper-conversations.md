@@ -1,6 +1,6 @@
 # The adapter and the keeper talk only through conversations (#546, #1335)
 
-Status: open · revision 0.2.2 (Review's §5 GO shoulds: who registers the credit, the table's teardown, terminal replies by tier with `deinit` as a backstop only) · revision 0.2.1 (Review on §4: cut 1's receiver states, the late post, the lint's match) · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
+Status: open · revision 0.2.3 (the maintainer's (a): engine-made exits owe the terminal reply) · revision 0.2.2 (Review's §5 GO shoulds: who registers the credit, the table's teardown, terminal replies by tier with `deinit` as a backstop only) · revision 0.2.1 (Review on §4: cut 1's receiver states, the late post, the lint's match) · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
 
 ## 1. Decision and scope
 
@@ -131,7 +131,7 @@ No Task in the adapter awaits another machine's method. **The match:** inside a 
 "Busy until taken" would deadlock a settle-then-step driver on a request the replier holds for its tick: the issuer's settle never rests, so the tick is never issued. This is the #1665 plan's cut 2 item 3 (`2026-12-17-1665-host-work-settle.md`:110). The count drops at the take (Review: it matches `hasMail`, with no gap between the post and the take). Standing `MailCredit`s are not counted.
 
 **5.4 One reply per request, on every terminal path (MF2).** A silent drop must not exist. **Rule: every terminal path answers, and not through `deinit`.** The contract's reply type requires a terminal case (for example `.replierEnded(reason)`). The paths answer in three tiers (Review, 2026-12-21):
-1. **An exit with a step owes the reply explicitly.** The drain, `onFailure`, `flowEnd(where:)`, or a failure handled in a step owes `.reply(token, terminal)`, run after its final check like any reply.
+1. **An exit with a step owes the reply explicitly.** The drain, `onFailure`, `flowEnd(where:)`, or a failure handled in a step owes `.reply(token, terminal)`, run after its final check like any reply. **The engine-made exits too** (the maintainer's choice (a), 2026-12-21, on #546; Review found the gap). A framework exit of a callerless instance that carries a reply token owes `.reply(token, terminal)` from the engine: the drain's end, `onFailure`, `flowEnd(where:)` and the framework's own exits. This is built in the intake pull request's core piece, beside the credit.
 2. **No step: the table's teardown.** When the replier's host tears down, every credit left in its table gets the terminal reply.
 3. **A backstop only:** a credit released unspent by `deinit` posts the terminal reply and asserts in DEBUG. A row that reaches it is a bug in tier 1 or tier 2. This is Erlang/OTP's monitor `DOWN`, which a caller gets when the peer dies, and Akka's `ask`, whose requester always gets an answer or a failure. The paths:
 
@@ -141,7 +141,7 @@ No Task in the adapter awaits another machine's method. **The match:** inside a 
 | A land failure ends the replier's instances (`flowEndAll`, its `onFailure`) | tier 1: the failure's step owes `.reply(token, terminal)` for each instance |
 | `flowEnd(where:)` ends one instance | tier 1: the ending step owes the terminal reply |
 | The replier's core ends (`endAll`, destroy) with the request mail still unread | tier 2: the replier host's teardown posts for every credit left in its table |
-| The instance's last step fails its final check (the owed post never runs) | the land has failed, and its failure step is tier 1; if no step follows, tier 2 |
+| The instance's last step fails its final check (the owed post never runs), or a fail-stop | tier 2: the replier host's teardown posts the terminal reply |
 | `reserveReply` at the limit | none owed: the issuer's decision refuses before its commit (5.1) |
 
 Rows:
@@ -149,7 +149,9 @@ Rows:
 - r5b: a double post traps (cloud).
 - Mutants:
   - drop the teardown's posts: r5a's core-ends row is red, because the requester is never answered (PR 4's disconnect caller, which the router's forward shutdown waits on), or the backstop's assertion fires;
-  - drop a tier-1 owe (`flowEnd(where:)`): its row is red.
+  - drop a tier-1 owe (`flowEnd(where:)`): its row is red;
+  - skip the engine's exit owe for a callerless instance with a token: the drain, `onFailure`, `flowEnd(where:)` and framework-exit rows are red.
+- r5c: each engine-made exit (the drain, `onFailure`, `flowEnd(where:)`, a framework exit) produces exactly one terminal reply for a callerless instance with a token, and none for an instance without one.
 
 **5.5 Settle rows (MF1).**
 - r4a, the #1666-A1-like transit row: busy in transit, exempt once accepted, busy from the post until the take.
@@ -185,6 +187,8 @@ The intake pull request builds 5.1–5.5 together, on the turn-core track. No ad
 - **The follow-up leaves** (Turn core): S4, after #1665 cut 3.
 
 ## Probes
+
+Probes: none — revision 0.2.3 records the maintainer's tier-1 decision and adds no claim about the code.
 
 Probes: none — revision 0.2.2 folds Review's two §5 shoulds and adds no claim about the code.
 
