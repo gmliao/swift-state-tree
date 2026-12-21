@@ -148,6 +148,8 @@ package struct DisconnectTransfer: Sendable, Equatable {
     package let leaves: Bool
     /// The caller's key (its answer slot), for the land's permanent end to answer.
     package let key: UInt64?
+    /// The leaving player, for the land's permanent end to clear (`endMembershipForLand`).
+    package var player: PlayerID? = nil
     package var acked: Bool = false
 }
 
@@ -196,7 +198,7 @@ extension AdapterMachine {
         // After the land's permanent end (plan D6): refused before any lane, and a disconnect's
         // caller is answered `.ended` through its slot.
         if membershipEnded, !intent.joinStart {
-            if intent.disconnect, let key = intent.key { turn.owe(.disconnectsEnded([key])) }
+            if intent.disconnect { disconnectAfterLandEnded(intent, &turn) }
             turn.reply(to: caller, .failure(MembershipItemRefused.ended))
             return
         }

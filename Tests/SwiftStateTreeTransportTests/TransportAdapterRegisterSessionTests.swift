@@ -775,6 +775,13 @@ struct JoinStartEndTests {
         return hold
     }
 
+    /// One more core segment after the start took its place (#546 B3-1c PR 4 plan D7): the
+    /// start now parks in the step that queues it, whose segment-end hook ran before its wait
+    /// was counted; the next step's hook shows the park (the `queued` hold's resume did before).
+    private func nextSegment(_ sc: Scene) async {
+        await sc.f.adapter.waitForBackgroundIdleForTesting()
+    }
+
     /// s3's admission, as the router runs it (`attemptEnd`) or as a direct caller does.
     fileprivate func admit(_ adapter: TransportAdapter, attemptEnd: JoinAttemptEnd?,
                            joinDeadline: ContinuousClock.Instant? = nil, connect: Bool = true,
@@ -956,6 +963,7 @@ struct JoinStartEndTests {
         let parked = sc.parks.whenParked(1)
         let join = admit(sc.f.adapter, attemptEnd: nil)
         #expect(await sc.queued.waitForArrivals(2))
+        await nextSegment(sc)
         // The gate's park, as an event; the deadlines live at the end of its segment.
         if sc.parksObserved {
             #expect(await parked.waitForArrivals(1), "the start's gate never parked")
@@ -977,6 +985,7 @@ struct JoinStartEndTests {
         let parked = sc.parks.whenParked(1)
         let join = admit(sc.f.adapter, attemptEnd: JoinAttemptEnd(), joinDeadline: .now + .seconds(5))
         #expect(await sc.queued.waitForArrivals(2))
+        await nextSegment(sc)
         if sc.parksObserved {
             #expect(await parked.waitForArrivals(1), "the router start's gate never parked")
             #expect(sc.parks.liveAtPark(1) == 0, "a router start armed a deadline")
@@ -1101,10 +1110,15 @@ struct JoinStartEndTests {
         #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
         let after = await sc.f.adapter.membershipLanesForTesting()
         #expect(after.sessions[s3]?.queue == before.sessions[s3].map { Array($0.queue.dropFirst()) }, "the start didn't leave s3's queue: \(String(describing: after.sessions[s3]))")
-        await release(sc)
+        // The owner's start commits and hands s3's lane to s3's disconnect, which decides in
+        // that entry, before the owner's keeper join (an owed command) lands: the disconnect
+        // voids the owner's join (#546 B3-1c PR 4 plan D7: no hold delays the detach any more).
+        // So only s1's OnJoin ran; the refused start adds none.
+        sc.leaveGate.open()
+        #expect(await sc.owner.value == 1, "the owner's join passed the disconnect queued behind it")
         await next.value
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
-        #expect(await sc.f.keeper.currentState().joins == 2, "the refused start reached the keeper")
+        #expect(await sc.f.keeper.currentState().joins == 1, "the refused start reached the keeper")
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 

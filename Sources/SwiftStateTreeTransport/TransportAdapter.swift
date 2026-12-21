@@ -1901,16 +1901,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private func disconnectEnds(_ run: DisconnectRun) async -> Bool {
         await JoinWorkContext.$current.withValue(run.work) {
             let end = run.end
-            // A transfer the land's permanent end took (plan D6): its caller has `.ended`; no
-            // keeper call, no log, no second answer.
-            guard case .applied(true)? = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket)) else { return false }
-            #if DEBUG
-            traceActionsEnded(end.session, cause: "ownState", .count(end.facts.actionsEnded))
-            #endif
+            let acked = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket))
+            // The join waiter the host part prepared is the session's own: it is answered
+            // whatever became of the transfer, or a routed join's flip waits for good.
             if let failed = run.failed {
                 failed.notify()
                 logFailedJoin(end.session, reason: .disconnected)
             }
+            // A transfer the land's permanent end took (plan D6): its caller has `.ended`; no
+            // keeper call, no log, no second answer.
+            guard case .applied(true)? = acked else { return false }
+            #if DEBUG
+            traceActionsEnded(end.session, cause: "ownState", .count(end.facts.actionsEnded))
+            #endif
             guard end.facts.player == nil else { return true }
             logger.info("Client disconnected (was not joined): session=\(end.session.rawValue)")
             if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }

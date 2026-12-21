@@ -32,12 +32,30 @@ extension AdapterMachine {
         let actions = retireActionsForDisconnect(item.session)
         facts.actionsEnded = actions.ended
         endingKeys += actions.keys
+        disconnectsDecided += 1
+        let end = DisconnectEnd(ticket: item.id, key: item.key, session: item.session, clientID: clientID, facts: facts)
+        // After the land's permanent end (plan D6): no lane, no transfer; the caller has `.ended`.
+        guard !membershipEnded else { return (end, endingKeys) }
         let leaves = facts.player != nil
         if leaves { transferLanesToLeaving(item) }
-        disconnectsDecided += 1
-        disconnectTransfers[item.id] = DisconnectTransfer(session: item.session, leaves: leaves, key: item.key)
-        let end = DisconnectEnd(ticket: item.id, key: item.key, session: item.session, clientID: clientID, facts: facts)
+        disconnectTransfers[item.id] = DisconnectTransfer(session: item.session, leaves: leaves, key: item.key, player: facts.player)
         return (end, endingKeys)
+    }
+
+    /// A disconnect admitted after the land's permanent end (plan D6): refused before any lane,
+    /// its caller decided `.ended` in this step, and still the session's own end, in the model
+    /// now and on the host in the owed `.endSessionKeys` (no keeper call: the land is gone), so
+    /// nothing of the session is left behind (`destroyBeforeTheForward`). An older connection's
+    /// or a clientless one ends nothing, as `detach`'s validate.
+    mutating func disconnectAfterLandEnded(_ intent: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
+        if let key = intent.key { turn.owe(.disconnectsEnded([key])) }
+        guard intent.clientID != nil, !sessions.isOlderConnection(intent.session, generation: intent.generation) else { return }
+        nextMembershipItemID += 1
+        var item = intent
+        item.id = nextMembershipItemID
+        let (end, endingKeys) = detachApply(item)
+        for key in endingKeys where turn.isLive(key) { turn.end(key) }
+        turn.owe(.endSessionKeys(end))
     }
 
     /// `.disconnectEnds`' step: the owed work's first answered entry acknowledges the transfer
@@ -82,10 +100,22 @@ extension AdapterMachine {
             keys.append(key)
         }
         keys += disconnectTransfers.values.compactMap(\.key)
-        _ = flowEnd(where: { id, _ in membershipInstances[id].map { !$0.joinStart } ?? false }, skippingCommitted: true, &turn)
+        // A leave in flight keeps no lane past here, and its completion finds its transfer gone:
+        // its player's clear is emitted now, in this step, when no other session of the player
+        // is left, so nothing of the player outlives the land (as a disconnect's own end, D6).
+        var cleared = Set<PlayerID>()
+        for (_, transfer) in disconnectTransfers {
+            guard transfer.leaves, let player = transfer.player, !cleared.contains(player),
+                  sessions.sessionIDs(for: player).isEmpty else { continue }
+            cleared.insert(player)
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.clearPlayerAfterDisconnect(transfer.session, player), for: .joinAnswers)
+        }
+        let instances = membershipInstances
+        _ = flowEnd(where: { id, _ in instances[id].map { !$0.joinStart } ?? false }, skippingCommitted: true, &turn)
         // What's left on the lanes: only live join starts keep their place.
         let starts = Set(membershipInstances.filter { $0.value.joinStart && flowIsLive($0.key) }.map(\.value.id)) // unordered: into-set-or-dict
-        for session in sessionLanes.keys {
+        for session in sessionLanes.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard var lane = sessionLanes[session] else { continue }
             if case .item(let id)? = lane.owner, starts.contains(id) {} else { lane.owner = nil }
             lane.queue.removeAll { !starts.contains($0) }
@@ -100,7 +130,7 @@ extension AdapterMachine {
 
     /// Whether `id` is a live membership item other than a join's start.
     func isLiveNonStart(_ id: UInt64) -> Bool {
-        membershipInstances.contains { $0.value.id == id && !$0.value.joinStart && flowIsLive($0.key) } // unordered: count-contains
+        membershipInstances.contains(where: { $0.value.id == id && !$0.value.joinStart && flowIsLive($0.key) }) // unordered: count-contains
     }
 
     /// Forgets `arm` (its `.flipTimer` key ended elsewhere): a later disconnect doesn't name it.

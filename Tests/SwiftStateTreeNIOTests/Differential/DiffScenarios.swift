@@ -493,8 +493,6 @@ private func staleActionReplyRow(_ name: String, answerFirst: Bool) -> DiffScena
         lifecycle: ["pa": [.join, .leave, .join, .leave]]
     )
 }
-#endif
-
 /// At least `count` membership items hold a lane place (#546 B3-1c PR 4 plan D7: the lanes'
 /// snapshot replaces the flows' `queued` hold as the event).
 private func lanePlaces(_ count: Int, _ failure: String) -> DiffStep {
@@ -524,3 +522,6 @@ private func disconnectsDecided(_ count: Int, _ failure: String) -> DiffStep {
         try expect(await withinHangBound { await port.waitForDisconnectsDecided(count) }, failure)
     }
 }
+
+#endif
+
