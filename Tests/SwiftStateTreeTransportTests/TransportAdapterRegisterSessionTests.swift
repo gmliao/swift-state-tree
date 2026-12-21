@@ -1405,7 +1405,7 @@ struct DisconnectFlowRowsTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1"), c2 = ClientID("c2")
     let s2 = SessionID("s2")
 
-    /// D1/D3: the player reconnects on another session while its old session's leave is held
+    /// D1/D3/D4: the player reconnects on another session while its old session's leave is held
     /// at the keeper. The join doesn't wait for `.membership` (a start takes only its session's
     /// lane, #546 B3-3d D1); whatever order the two reach the keeper in, the old leave can't take
     /// the new session's entry or binding: the player ends bound to s2 alone. (A same session ID
@@ -1432,6 +1432,10 @@ struct DisconnectFlowRowsTests {
         #expect(await f.adapter.membershipSessionIDs(for: p1) == [s2], "the player isn't bound to s2 alone")
         #expect(await f.entrySessionID(of: p1) == s2, "the old leave took the reconnect's entry")
         #expect(await f.adapter.isJoined(sessionID: s2))
+        // D4: the old leave's completion re-reads the player's live sessions, finds s2, and keeps
+        // the player's state. Mutant: clear unconditionally in `leaveCompleted`.
+        #expect(await f.adapter.getPlayerSlot(for: p1) != nil, "the old leave's clear took the bound survivor's slot")
+        #expect(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "the old leave's clear took the bound survivor's sync cache")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
