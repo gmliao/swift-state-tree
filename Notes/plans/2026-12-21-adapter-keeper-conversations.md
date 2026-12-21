@@ -1,6 +1,6 @@
 # The adapter and the keeper talk only through conversations (#546, #1335)
 
-Status: open · revision 0.1 (Q-A and Q-B decided) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
+Status: open · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
 
 ## 1. Decision and scope
 
@@ -101,12 +101,59 @@ No Task in the adapter awaits another machine's method, by the same rule as the 
 
 **What it keeps:** the flows themselves, the drain's and the initialization's handling of a request that arrives in those states, and replay. A recorded run records the request mail and the reply; the replay steps them from the record.
 
-**The core piece, decided (Q-A, Q-B):**
-- **The contract:** the conversation's message types (request and reply) live where both sides see them, in `SwiftStateTree` or lower.
-- **The reply credit:** `SwiftStateTurns` gains a credit typed by the contract's reply. The receiver's `Mail` declares the wrap (for example `init(reply:)`), and the core converts when it posts. There is no erased sink and no closure.
-- **Settle:** the settle counts unspent reply credits as outstanding work on the receiver. Row: as #1666's A1, a request whose reply isn't posted yet keeps the receiver busy.
+**Roles.** The *issuer* is the core that reserves the reply credit; the reply lands in its mailbox (the adapter, in S1). The *replier* is the core that holds the credit and owes the post (the keeper).
 
-The intake pull request builds both, on the turn-core track.
+**The core piece, decided by the maintainer (Q-A, Q-B) and refined by Review on #1736 (rev 0.2: MF1, MF2, S1, S2):**
+
+**5.1 The contract and the credit.**
+- The conversation's message types (request and reply) live where both sides see them, in `SwiftStateTree` or lower.
+- **One reply enum per directed machine pair** (S2). A `Mail` that wraps replies declares the wrap once, with an associated `Reply` (`init(reply:)`), so it wraps one reply type. The adapter↔keeper contract therefore has one keeper→adapter reply enum, with a case per conversation (leave, then join).
+- `SwiftStateTurns` gains `ReplyCredit<Reply>`, reserved on the issuer's core. Its post converts through the issuer `Mail`'s `init(reply:)`, bound by the generic type: no erased sink, no closure.
+- **The reply-credit limit** (Main's lean; Q2 of the intake restate): reply credits have their own limit, separate from `mailCreditLimit`. A burst of conversations then can't take the four standing credits the keeper's safety relies on (`KeeperCredits.arm`).
+- A nil `reserveReply` refuses the issuer's decision **before** its commit (the sender-side outcome: the decision refuses, it doesn't drop later).
+
+**5.2 Where the credit lives, when the reply posts, and replay (S1).**
+- **Where:** records and the model are plain data, so the credit object never enters a model. The request mail carries a plain token; the replier's host keeps the credit in a table keyed by that token, as the adapter keeps `joinAttemptHosts` beside its plain projection. The flow instance holds only the token.
+- **When:** the instance's last step owes `.reply(token, reply)`. The host runs it after the step's final check, as it runs any owed command (rule 6): it looks up the credit and posts.
+- **Replay:** a reevaluation keeper replays headless and has no issuer. It records the token, and its owed reply finds no credit in the table: dropped and counted. The issuer's recorded run has the reply mail at its key, which its own replay serves.
+
+**5.3 Settle: the credit's transfer states (MF1).** Reuse `HostWork`'s transfer states (`HostWork.swift`: `accepted()`, `replied()`), not "busy until taken":
+
+| State | When | The issuer's settle |
+|---|---|---|
+| in transit | reserved, the request mail posted, not yet taken by the replier's step | busy |
+| accepted | the replier's step took the request (the replier's settle now covers the instance: its live key, or its own exemption for a tick-held join) | exempt |
+| replied | the reply posted, its mail not yet taken by the issuer | busy |
+| done | the issuer took the reply mail | gone |
+
+"Busy until taken" would deadlock a settle-then-step driver on a request the replier holds for its tick: the issuer's settle never rests, so the tick is never issued. This is the #1665 plan's cut 2 item 3 (`2026-12-17-1665-host-work-settle.md`:110). The count drops at the take (Review: it matches `hasMail`, with no gap between the post and the take). Standing `MailCredit`s are not counted.
+
+**5.4 One reply per request, on every terminal path (MF2).** A silent drop must not exist. **Rule: a reply credit dropped unspent posts a terminal reply.** The contract's reply type requires a terminal case (for example `.replierEnded(reason)`), and the credit's release posts it instead of giving the slot back silently. This is Erlang/OTP's monitor `DOWN`, which a caller gets when the peer dies, and Akka's `ask`, whose requester always gets an answer or a failure. The paths:
+
+| Terminal path | The requester's reply |
+|---|---|
+| The replier refuses at its drain or its initialization | an explicit reply from the refusing step (`.landClosed`), as today's closed intake answers (KO:286–289) |
+| A land failure ends the replier's instances (`flowEndAll`) | the instance's end drops its token's credit: the terminal reply |
+| `flowEnd(where:)` ends one instance | same |
+| The replier's core ends (`endAll`, destroy) with the request mail still unread | the mail is discarded with its credit: the terminal reply |
+| The instance's last step fails its final check (the owed post never runs) | the land has failed; the credit is dropped with the instance: the terminal reply |
+| `reserveReply` at the limit | none owed: the issuer's decision refuses before its commit (5.1) |
+
+Rows:
+- r5a: one row per path above; the requester gets exactly one reply.
+- r5b: a double post traps (cloud).
+- Mutant: release without posting the terminal reply → r5a's core-ends row is red (the requester is never answered: PR 4's disconnect caller, which the router's forward shutdown waits on).
+
+**5.5 Settle rows (MF1).**
+- r4a, the #1666-A1-like transit row: busy in transit, exempt once accepted, busy from the post until the take.
+- r4b: a tick-held request. The issuer's settle reads settled until the tick, then busy after the reply posts.
+- r4c: a standing credit doesn't block rest.
+- Mutants:
+  - count accepted as busy → r4b red (the deadlock);
+  - drop the count at the post instead of the take → r4a red;
+  - count standing credits → r4c red.
+
+The intake pull request builds 5.1–5.5 together, on the turn-core track. No adapter or keeper wiring goes in it.
 
 ## 6. Open questions
 
@@ -131,6 +178,8 @@ The intake pull request builds both, on the turn-core track.
 - **The follow-up leaves** (Turn core): S4, after #1665 cut 3.
 
 ## Probes
+
+Probes: none — revision 0.2 revises §5 by Review's findings (the credit's transfer states, the terminal reply on drop, where the credit lives, one reply enum per pair) and adds no new claim about the code beyond those Review checked.
 
 Probes: none — revision 0.1 records the maintainer's Q-A and Q-B decisions and adds no claim about the code.
 
