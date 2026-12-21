@@ -47,6 +47,20 @@ private func endingLandStep(fails: ProbeBoard? = nil) -> FlowDefinition<FlowProb
         })
 }
 
+/// A typed validate commit link (the `decide` path) whose apply ends `.land` and owes "ended";
+/// `refuses` refuses it in the validate; `fails` fails the land in the apply, so the step's
+/// final check fails (#1733 r4997260773).
+private func endingLandValidate(refuses: Bool = false, fails: ProbeBoard? = nil) -> FlowDefinition<FlowProbeMachine> {
+    ended(FlowProbeMachine.flow("ValidateEndsLand", call: Int.self)
+        .validate("commit", yields: Int.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in
+            refuses ? .refuse(ProbeRefusal.superseded) : .accept(())
+        } apply: { model, value, _ in
+            model.log.append("apply \(value)")
+            fails?.fail("failed in the validate's apply")
+            return FlowOwing(value, owes: ["ended"], endingKeys: [.land])
+        })
+}
+
 /// `definition` hand-built again with no commit link, so its ending link is an ordinary one.
 private func withoutCommitLink(_ definition: FlowDefinition<FlowProbeMachine>) -> FlowDefinition<FlowProbeMachine> {
     FlowDefinition(
@@ -329,6 +343,52 @@ struct FlowCommitEndingKeysTests {
         #expect(result.contains("landFailed"), "\(result)")
         #expect(await landIsLive(actor), "a settled round ended its staged key")
         #expect(await actor.owedRun == [])
+        fixture.open("g")
+    }
+
+    /// #1733 r4997260773, the `decide` path (a typed validate commit link): its ends are staged
+    /// like the apply link's, so the key lives through the step's final check and ends in the
+    /// commit's step. Mutant: drop `decide`'s staging of `endingKeys` (the key stays live).
+    @Test("decide: a validate commit link's ends apply at its commit")
+    func validateCommitEndsAtCommit() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([endingLandValidate()], fixture: fixture)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        #expect(await answer(call(actor, 5)) == "success 5")
+        #expect(await !landIsLive(actor), "the validate commit's step left .land live")
+        #expect(await actor.owedRun == ["ended"])
+        fixture.open("g")
+    }
+
+    /// The `decide` path's row c: the apply fails the land, the step settles, and its staged
+    /// ends are dropped: the key lives through the failed final check.
+    @Test("decide: a settled validate commit drops its staged ends")
+    func validateCommitSettledKeepsTheKey() async {
+        let fixture = Fixture()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([endingLandValidate(fails: board)], fixture: fixture, board: board)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        let result = await answer(call(actor, 5))
+        #expect(result.contains("landFailed"), "\(result)")
+        #expect(await landIsLive(actor), "a settled validate commit ended its staged key")
+        #expect(await actor.owedRun == [])
+        fixture.open("g")
+    }
+
+    /// A refused validate stages nothing: its apply never runs, the key stays live, nothing owed.
+    @Test("decide: a refused validate stages no ends")
+    func refusedValidateStagesNothing() async {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([endingLandValidate(refuses: true)], fixture: fixture)
+        await actor.send(.holdLand("g"))
+        guard await fixture.reach("at g") else { return }
+        let result = await answer(call(actor, 5))
+        #expect(result == outcome(.failure(ProbeRefusal.superseded)), "\(result)")
+        #expect(await landIsLive(actor), "a refused validate ended a key")
+        #expect(await actor.owedRun == [])
+        #expect(await actor.read { $0.log.contains("apply 5") } == false, "the refused validate's apply ran")
         fixture.open("g")
     }
 }
