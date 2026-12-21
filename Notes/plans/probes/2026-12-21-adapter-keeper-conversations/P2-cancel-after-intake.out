@@ -1,0 +1,9 @@
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · swift test (macOS, debug), throwaway probe branch, 2026-12-21
+Q2PROBE handle present after intake: true
+Q2PROBE attemptEnd hosts: [false]
+Q2PROBE standing after cancel: KeeperHarnessStanding(effectsInFlight: 0, flowRequestsInFlight: 0, flowRequestsRetiring: 0, parkedWorkers: 0, settleWaiters: 0)
+Q2PROBE after one tick, keeper outcome: threw CancellationError: CancellationError()
+Q2PROBE after one tick, keeper players: 0
+Q2PROBE call ended without a tick: true
+Q2PROBE outcome: threw CancellationError: CancellationError()
+Q2PROBE keeper players: 0
