@@ -4,13 +4,20 @@
 /// commands the commit owes, which the engine stages with the step and commits through
 /// `Turn.owe` after the step's final check. Not a `FlowValue`, so only the commit link's
 /// builder spellings take it: no other link can owe.
-package struct FlowOwing<Next: FlowValue, Owed: PlainData & Sendable>: Sendable {
+///
+/// `endingKeys` (#1679): core keys the commit ends, staged with the step like `owes` and ended
+/// through `Turn.end` in the commit's step, after its final check; a settled step drops them.
+/// A flow body has no `Turn`, so this is how a commit ends a key its decision retired (an
+/// awaiting request's scope, a timer's key). Never a key the engine owns (an instance's flow key).
+package struct FlowOwing<Next: FlowValue, Owed: PlainData & Sendable, Key: Hashable & Sendable>: Sendable {
     package let next: Next
     package let owes: [Owed]
+    package let endingKeys: [Key]
 
-    package init(_ next: Next, owes: [Owed]) {
+    package init(_ next: Next, owes: [Owed], endingKeys: [Key] = []) {
         self.next = next
         self.owes = owes
+        self.endingKeys = endingKeys
     }
 }
 
@@ -20,10 +27,13 @@ package struct FlowOwing<Next: FlowValue, Owed: PlainData & Sendable>: Sendable 
 package struct FlowApplied<M: FlowHost>: Sendable {
     package let value: any FlowValue
     package let owes: [M.Owed]
+    /// The keys the commit ends (#1679, `FlowOwing.endingKeys`); empty for every other apply.
+    package let endingKeys: [M.Key]
 
-    package init(_ value: any FlowValue, owes: [M.Owed] = []) {
+    package init(_ value: any FlowValue, owes: [M.Owed] = [], endingKeys: [M.Key] = []) {
         self.value = value
         self.owes = owes
+        self.endingKeys = endingKeys
     }
 }
 
@@ -85,7 +95,7 @@ package struct FlowDecision<M: FlowHost>: Sendable {
         input: Input.Type,
         mismatch: @escaping @Sendable (any FlowValue) -> String,
         validate: @escaping @Sendable (M, borrowing M.Frame, Input) -> FlowVerdict<Plan>,
-        owingApply apply: @escaping @Sendable (inout M, inout M.Frame, Input, Plan) -> FlowOwing<Output, M.Owed>
+        owingApply apply: @escaping @Sendable (inout M, inout M.Frame, Input, Plan) -> FlowOwing<Output, M.Owed, M.Key>
     ) {
         self.input = FlowTypeCheck(Input.self)
         decide = { host, frame, erased, between in
@@ -94,7 +104,7 @@ package struct FlowDecision<M: FlowHost>: Sendable {
             case .accept(let plan):
                 between()
                 let owing = apply(&host, &frame, input, plan)
-                return .success(FlowApplied(owing.next, owes: owing.owes))
+                return .success(FlowApplied(owing.next, owes: owing.owes, endingKeys: owing.endingKeys))
             case .refuse(let error): return .failure(error)
             }
         }

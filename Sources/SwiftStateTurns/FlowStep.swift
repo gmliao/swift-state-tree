@@ -189,6 +189,9 @@ package struct FlowStepNext<M: FlowHost>: ~Copyable {
         }
     }
     package var owes: [M.Owed]
+    /// The core keys the round's commit ends (#1679), staged with its `owes`: ended through
+    /// `Turn.end` in the commit's step, after its final check; a settled step drops them.
+    package var endingKeys: [M.Key] = []
 
     package init(_ then: consuming FlowStepThen<M>, answer: consuming FlowReply? = nil, owes: [M.Owed] = []) {
         self.then = then

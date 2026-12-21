@@ -96,6 +96,9 @@ struct FlowProbeMachine: FlowHost {
         case beginControl(definition: Int, value: Int)
         /// A begin of definition 0 whose caller is marked cancelled first (#1181).
         case beginCancelled(Int)
+        /// #1679: emits `output` for `.land`, then begins `definition` with `value` for the call's
+        /// caller, in one step.
+        case emitThenBegin(output: Int, definition: Int, value: Int)
         /// A flow with no caller (a trigger): nobody is answered.
         case trigger(definition: Int, value: Int)
         /// Arms a timer on the land key whose input is a trigger of definition 0 with 7, due at
@@ -178,7 +181,7 @@ struct FlowProbeMachine: FlowHost {
 
     func inputPolicy(for input: Input) -> InputPolicy<ProbeKey> {
         switch input {
-        case .begin, .call: return .normal(waitsFor: nil, belongsTo: nil)
+        case .begin, .call, .emitThenBegin: return .normal(waitsFor: nil, belongsTo: nil)
         case .beginHeld: return .normal(waitsFor: .land, belongsTo: nil)
         default: return .control
         }
@@ -194,6 +197,9 @@ struct FlowProbeMachine: FlowHost {
         case .beginHeld(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
             turn.behavior.board.event("begun held")
+        case let .emitThenBegin(output, definition, value):
+            turn.emit(output, for: .land)
+            flowBegin(definition, caller: turn.input, value: value, &turn)
         case .beginTwice(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
             flowBegin(definition, caller: nil, value: value + 1, &turn)
@@ -325,7 +331,7 @@ struct FlowProbeMachine: FlowHost {
     /// #1266: the begin inputs name their definition, so the core stamps them at admission.
     func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
         switch input {
-        case .begin(let definition, let value), .beginHeld(let definition, let value),
+        case .begin(let definition, let value), .beginHeld(let definition, let value), .emitThenBegin(_, let definition, let value),
              .beginControl(let definition, let value), .trigger(let definition, let value),
              .beginTwice(let definition, let value):
             (definition, value)
