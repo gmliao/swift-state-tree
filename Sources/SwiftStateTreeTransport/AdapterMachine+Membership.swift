@@ -80,8 +80,7 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var leaveGeneration: Epoch? = nil
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
-    /// Only the successful bind requests a mapping. A direct join can have no generation.
-    package var mappingRequested: UInt64?? = nil
+    package var didBind: Bool = false
 
     package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID

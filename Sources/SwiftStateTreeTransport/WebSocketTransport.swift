@@ -244,19 +244,12 @@ public actor WebSocketTransport: Transport {
 
     private var sessionQueues: [SessionID: SessionSendQueue] = [:]
     private var sessionToClientID: [SessionID: ClientID] = [:]
-    /// A bound join becomes routable when its FIFO marker reaches this actor.
-    private var playerSessions: [PlayerID: Set<SessionID>] = [:]
     /// The liveness ledger (#1272, #546 B3-4 D1): each session's live connection generation,
     /// a lock-guarded mirror of `sessionQueues` that a bind reads without awaiting this actor
     /// (`isLiveConnection`). Written in the same segment as every write of `sessionQueues` that
     /// adds or removes a connection: the accept, the disconnect's removal, and `stop`.
     private let liveConnections = Mutex<[SessionID: UInt64]>([:])
-    /// Count registration attempts, including markers that outlive their connection.
-    private(set) var mappingAttempts = 0
-    /// Registrations refused because the connection disappeared or its generation changed.
-    private(set) var lateMappingCommits = 0
     private var lastMissingSessionLogAt: [SessionID: Date] = [:]
-    private var lastMissingPlayerLogAt: [PlayerID: Date] = [:]
     private let logger: Logger
 
     /// Generation of the most recent connection; each `handleConnection` takes the next one.
@@ -388,7 +381,6 @@ public actor WebSocketTransport: Transport {
         serverClosedSessions.formUnion(queues.map(\.key))
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
-        playerSessions.removeAll()
         // Finish all continuations so drain tasks exit, then close connections
         for (_, queue) in queues {
             queue.continuation.finish()
@@ -489,25 +481,6 @@ public actor WebSocketTransport: Transport {
                 return
             }
             enqueue(message, kind: .binary, into: queue)
-
-        case let .player(playerID):
-            guard let sessionIDs = playerSessions[playerID] else {
-                logDropMissingPlayer(playerID: playerID, bytes: message.count)
-                return
-            }
-            for sessionID in sessionIDs {
-                if let queue = sessionQueues[sessionID] { enqueue(message, kind: .binary, into: queue) }
-            }
-
-        case .broadcast:
-            for queue in sessionQueues.values { // unordered: concurrent-order-not-observable
-                enqueue(message, kind: .binary, into: queue)
-            }
-
-        case let .broadcastExcept(excludedSessionID):
-            for (id, queue) in sessionQueues where id != excludedSessionID { // unordered: concurrent-order-not-observable
-                enqueue(message, kind: .binary, into: queue)
-            }
         }
     }
 
@@ -526,22 +499,6 @@ public actor WebSocketTransport: Transport {
                     enqueue(message, kind: .binary, into: queue)
                 } else {
                     logDropMissingSession(sessionID: sessionID, bytes: message.count)
-                }
-            case let .player(playerID):
-                if let sessionIDs = playerSessions[playerID] {
-                    for sessionID in sessionIDs {
-                        if let queue = sessionQueues[sessionID] { enqueue(message, kind: .binary, into: queue) }
-                    }
-                } else {
-                    logDropMissingPlayer(playerID: playerID, bytes: message.count)
-                }
-            case .broadcast:
-                for queue in sessionQueues.values { // unordered: concurrent-order-not-observable
-                    enqueue(message, kind: .binary, into: queue)
-                }
-            case let .broadcastExcept(excludedSessionID):
-                for (id, queue) in sessionQueues where id != excludedSessionID { // unordered: concurrent-order-not-observable
-                    enqueue(message, kind: .binary, into: queue)
                 }
             }
         }
@@ -635,15 +592,6 @@ public actor WebSocketTransport: Transport {
         sessionQueues.removeValue(forKey: sessionID)
         liveConnections.withLock { _ = $0.removeValue(forKey: sessionID) }
         let clientID = sessionToClientID.removeValue(forKey: sessionID) ?? ClientID("disconnected")
-        // Remove every player mapping of the disconnected session.
-        for (playerID, sessionIDs) in playerSessions { // unordered: per-session-bookkeeping
-            if sessionIDs.contains(sessionID) {
-                playerSessions[playerID]?.remove(sessionID)
-                if playerSessions[playerID]?.isEmpty == true {
-                    playerSessions.removeValue(forKey: playerID)
-                }
-            }
-        }
         await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
     }
 
@@ -663,35 +611,6 @@ public actor WebSocketTransport: Transport {
         await kindDelegate.onMessage(data, kind: kind, from: sessionID)
     }
 
-    /// Maps a player to a session for `.player` targets, and returns the session's current
-    /// connection generation. A session that is not connected (never was, or its disconnect
-    /// cleanup already ran) is not mapped and gets `nil` (#549): the cleanup that would remove
-    /// the mapping has passed, so the mapping would never be removed. The check is the live
-    /// queue, not `isHeld`, which also counts a session whose disconnect is still running.
-    @discardableResult
-    public func registerSession(_ sessionID: SessionID, for playerID: PlayerID) -> UInt64? {
-        registerSession(sessionID, for: playerID, connectionGeneration: nil)
-    }
-
-    /// `registerSession(_:for:)` for the connection of `connectionGeneration` only (#546, plan
-    /// §3.0 row e): when the ID's live connection is another one (the accepted connection ended
-    /// and the ID connected again), nothing is written and the answer is nil. The comparison and
-    /// the write are one segment of this actor. With nil, the live connection is mapped.
-    package func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
-        mappingAttempts += 1
-        guard let queue = sessionQueues[sessionID],
-              connectionGeneration == nil || connectionGeneration == queue.generation else {
-            lateMappingCommits += 1
-            return nil
-        }
-        playerSessions[playerID, default: []].insert(sessionID)
-        lastMissingPlayerLogAt.removeValue(forKey: playerID)
-        return queue.generation
-    }
-
-    /// Tests: total number of active player-session pairs.
-    func mappingRecordCountForTesting() -> Int { playerSessions.values.reduce(0) { $0 + $1.count } } // unordered: count-contains
-
     /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
     /// read from the ledger without awaiting this actor: true live, false ended or replaced.
     /// Never nil: this transport knows every connection it accepted.
@@ -702,11 +621,6 @@ public actor WebSocketTransport: Transport {
     /// Snapshot the current socket generation so a direct join cannot bind a later connection.
     package nonisolated func joinGenerationSnapshot(_ session: SessionID) -> UInt64? {
         liveConnections.withLock { $0[session] }
-    }
-
-    /// Test hook: the sessions mapped to `playerID`.
-    func playerSessionsForTesting(_ playerID: PlayerID) -> Set<SessionID> {
-        playerSessions[playerID] ?? []
     }
 
     /// Returns once every current session's drain has handed its connection the frames queued
@@ -1018,12 +932,6 @@ public actor WebSocketTransport: Transport {
             switch target {
             case let .session(id):
                 return "session(\(id.rawValue))"
-            case let .player(id):
-                return "player(\(id.rawValue))"
-            case .broadcast:
-                return "broadcast"
-            case let .broadcastExcept(id):
-                return "broadcastExcept(\(id.rawValue))"
             }
         }()
 
@@ -1059,27 +967,6 @@ public actor WebSocketTransport: Transport {
         if logger.logLevel <= .debug {
             logger.debug("WS ⇨ drop (session not found)", metadata: [
                 "session": .string(sessionID.rawValue),
-                "bytes": .string("\(bytes)"),
-            ])
-        }
-    }
-
-    private func logDropMissingPlayer(playerID: PlayerID, bytes: Int) {
-        if lastMissingPlayerLogAt.count > Self.missingTargetLogMapSoftLimit {
-            lastMissingPlayerLogAt.removeAll()
-        }
-
-        let now = Date()
-        if let last = lastMissingPlayerLogAt[playerID],
-           now.timeIntervalSince(last) < Self.missingTargetLogIntervalSeconds
-        {
-            return
-        }
-        lastMissingPlayerLogAt[playerID] = now
-
-        if logger.logLevel <= .debug {
-            logger.debug("WS ⇨ drop (player has no sessions)", metadata: [
-                "player": .string(playerID.rawValue),
                 "bytes": .string("\(bytes)"),
             ])
         }

@@ -92,8 +92,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case membershipQueued
     /// Worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
-    /// The FIFO consumer has reached the bound marker but has not registered the session.
-    case registrationBound
+    /// A successful bind has handed off its follow-up work.
+    case joinFollowUpStarted
 }
 
 /// The session policy applied at admission (#531).
@@ -307,8 +307,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 inTurnJoinFailures[.timeout, default: 0] += 1
                 timedOut = true
                 waiter.settle(.failure(.timeout))
-            case let .registerMapping(session, player, generation):
-                outboundWriter.enqueueMapping(session, for: player, generation: generation)
             case let .finalClose(session, generation, frame, spec):
                 let kind = spec.kind, close = spec.close
                 // A final frame and the close behind it, one writer element; with no frame, the
@@ -1558,7 +1556,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         self.outboundWriter = OutboundWriter(
             transport: transport,
             maxBytes: envConfig.outboundWriterMaxBytes,
-            mappingHolds: flowBehavior.holds,
             logger: self.logger,
             onSent: onSent
         )
@@ -1961,10 +1958,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package private(set) var joinStartsUnmapped = 0
 
     /// The ledger read an admission makes (#546 B3-3d D2d step 2): the connection of the
-    /// generation the start mapped, carried on the attempt's record. Without a mapping (a
-    /// transport that doesn't map), nothing is known, and the bind reads the registration.
+    /// generation captured at the start. A ledgerless transport supplies no generation
+    /// and the bind falls back to the connection recorded at admission.
     func mappedConnectionEnded(_ record: JoinAttemptRecord, of sessionID: SessionID) -> Bool {
-        connectionEnded(record.mappedGeneration, of: sessionID)
+        connectionEnded(record.startConnectionGeneration, of: sessionID)
     }
 
     /// Closes `sessionID` from a detached task, only while its connection is the one with
@@ -2303,7 +2300,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// done, is left alone (false): the keeper's state already changed or is changing, its
     /// resolvers are bounded by their own deadline, and an in-turn join's flip waits for what is
     /// left of the budget. So is one whose keeper join returned (or threw) before the router saw
-    /// it (the attempt's stage past `mapping`): the router's handler answers with its outcome.
+    /// it (the attempt's stage past `ledgerRead`): the router's handler answers with its outcome.
     ///
     /// - Parameter connectionGeneration: The connection the router accepted for the session. The
     ///   session was never admitted, so the adapter has none recorded: the final frame and every
@@ -2339,7 +2336,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // "One lifecycle the budget reads"), after this segment validated the record. The
         // admission, a disconnect and a replacement are adapter operations too, so none runs
         // between the validation and the decision.
-        if attemptEnd.stage != .mapping {
+        if attemptEnd.stage != .ledgerRead {
             // In the keeper's join: only a live, matching record still `.started` (the join may
             // be waiting for a tick, which no deadline bounds). Only the attempt this expiry was
             // given: a later attempt under a reused session ID isn't its to end.
@@ -2361,14 +2358,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 if ensureWake { keeper.wakeVoidedJoins() }
                 return .leftToHandler
             case .timedOut:
-                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past mapping")
+                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past ledgerRead")
             }
         }
         guard !hasJoinAttempt(sessionID),
               !isJoiningRecorded(sessionID),
               members.playerID(for: sessionID) == nil
         else { return .leftToHandler }
-        // `mapping → timedOut`, ended, under the lock: winning it is the timeout's ownership.
+        // `ledgerRead → timedOut`, ended, under the lock: winning it is the timeout's ownership.
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
         // queued while thousands of the land's sessions end.
         guard attemptEnd.expire() == .timedOut else { return .leftToHandler }
@@ -2953,7 +2950,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// the start mapped, or the accepted one for a transport that doesn't map), and the in-turn
     /// join's registration, which makes it ready to flip once its OnJoin is consumed.
     private func bindAdmissionInStep(_ record: JoinAttemptRecord, sessionID: SessionID, clientID: ClientID) {
-        let generation = record.mappingRequested ?? record.connectionGeneration
+        let generation = record.startGeneration ?? record.connectionGeneration
         guard case let .bound(replaced, clearedEndedMark)? = sessionsQuery("bindAdmissionInStep", .bindInStep(sessionID, generation: generation, client: clientID)) else { return }
         // The attempt's marks (replaced generation, bound, cleared tombstone) in the same step.
         _ = (replaced, clearedEndedMark)
@@ -2978,7 +2975,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// disconnect clears both on its own.
     private func undoBindInStep(_ record: JoinAttemptRecord, sessionID: SessionID) {
         guard record.boundInStep else { return }
-        let written = record.mappingRequested ?? record.connectionGeneration
+        let written = record.startGeneration ?? record.connectionGeneration
         sessionsQuery("undoBindInStep", .undoBind(sessionID, written: written, replaced: record.replacedConnectionGeneration, clearedEndedMark: record.clearedEndedMark))
     }
 
@@ -3194,8 +3191,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ///   If the builder throws, the land ends with `.responseEncode` at stage `.input` before
     ///   OnJoin runs. The join does not complete. This call throws `LandInputRejection.landClosed`
     ///   on a tickless land or `JoinError.landShuttingDown` on a ticking land.
-    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the writer's registration marker, which can run before or after this call returns.
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
@@ -3251,8 +3246,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// left joins: there is nothing newer to protect.
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
-    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the writer's registration marker, which can run before or after this call returns.
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3484,11 +3477,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         }
         // One observation of the transport's ledger for the whole decision (C-F6): it is read
         // off this actor, so the flags and the branches below share this one read.
-        let ledgerEnded = connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID)
+        let ledgerEnded = connectionEnded(record.startConnectionGeneration ?? record.connectionGeneration, of: sessionID)
         joinAnswerLedgerEnded = ledgerEnded
         defer { joinAnswerLedgerEnded = nil }
         // §R6.3's cell, from the state before any write: it decides the obligations (the leave,
-        // the bound mapping, the last-session clear) and, with §3's one answer function,
+        // the last-session clear) and, with §3's one answer function,
         // the caller's answer (#546 B3-3d 1c-2e).
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = JoinEndPlan(sessionID: sessionID, playerID: record.requestedPlayer)
@@ -3524,8 +3517,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller, answerResult))
         } else {
-            let queued = runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
-            caller.resume(with: queued == .droppedAfterFinish ? .failure(JoinFlipError.landClosed) : answerResult)
+            let closed = plan.didBind && outboundWriter.isFinished
+            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
+            caller.resume(with: closed ? .failure(JoinFlipError.landClosed) : answerResult)
         }
     }
 
@@ -3601,7 +3595,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             if record.mayBeAdmitted == false { return (staleJoinAnswer(), nil) }
             // The admission's ledger read refused it in the keeper's step (D2d step 2): no answer
             // reaches a connection the transport removed. The ledger names the mapped connection.
-            if record.mappedGeneration != nil, ledgerEnded { return (.success(nil), nil) }
+            if record.startConnectionGeneration != nil, ledgerEnded { return (.success(nil), nil) }
             // The keeper had no transport to admit through: the adapter isn't attached (§R16.4.8).
             return (.failure(JoinFlipError.notAttached), nil)
         case .waiterFailed:
@@ -3690,7 +3684,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // #1328 (§R16.2.4): a join its commit step's sync pass flipped (a tick land's commit
         // tick, a tickless land's OnJoin turn) asks for no sync turn. One still joining (a
         // held flip) asks for the turn that flips it.
-        plan.mappingRequested = record.mappingRequested
+        plan.didBind = true
         return (.success(result), JoinEndFollowUp(requestSync: stillJoining))
     }
 
@@ -3733,24 +3727,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     // MARK: - The join answer's decision ends here
 
     /// The calls a join answer's decision owes, in the chain's order, after its segment: the
-    /// leave by generation, the bound mapping, the bind's leave, the closed admission's
+    /// leave by generation, the bind's leave, the closed admission's
     /// leave and its last-session clear, the join's sync. None decides anything.
-    @discardableResult
     private func runJoinAnswerOwed(
         _ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?, clearAfterLeave: Bool,
         answerAfterLeave: (JoinAnswerSlot, Result<JoinResult?, any Error>)?
-    ) -> OutboundEnqueueResult? {
-        // Option B (#546). Only a bound decision queues a marker. FIFO places it after
-        // any join frames the keeper committed before publishing the outcome.
-        let mapping = plan.mappingRequested.map { generation in
-            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
-        }
+    ) {
         let keeper = keeper, holds = holds
         joinAnswerOwedInFlight += 1
         let followUpWork = beginHostWork(category: .joinFollowUp)
         Task {
             defer { self.endHostWork(followUpWork) }
             await JoinWorkContext.$current.withValue(followUpWork) {
+                if plan.didBind { await holds.at(.joinFollowUpStarted) }
                 if let generation = plan.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
                 if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
                 if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
@@ -3770,7 +3759,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             }
             self.joinAnswerOwedEnded()
         }
-        return mapping
     }
 
     /// The flush of `.clearPlayerAfterJoinLeave`: the closed admission's last-session clear.
@@ -4660,8 +4648,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 }
             }
 
-            // Expanded to this land's sessions (#84): the transport is shared by every land
-            // of the type, so its `.broadcast` and player map reach other lands' sessions.
             guard !outputGate.isClosed else { return true }
             let frame = EncodedFrame(data: data, kind: messageEncoder.encoding.frameKind)
             enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: transportTarget, holding: frame)))
@@ -5125,15 +5111,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         #endif
     }
 
-    /// Tests: the keeper admitted the session's in-turn join and the adapter holds the
-    /// admission, but the session isn't registered with the transport yet: neither the adapter's
-    /// record nor, over a `WebSocketTransport`, the transport's player table has it.
+    /// The keeper admitted this session and its bind is still pending.
     package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
-        guard let joining = joiningSession(of: sessionID), !joining.inTurn.transportRegistered else { return false }
-        guard let webSocket = transport as? WebSocketTransport else { return true }
-        let registered = await webSocket.playerSessionsForTesting(joining.playerID).contains(sessionID)
-        // Re-read after the await: the join may have registered meanwhile.
-        return !registered && joiningSession(of: sessionID)?.inTurn.transportRegistered == false
+        joiningSession(of: sessionID)?.inTurn.transportRegistered == false
     }
 
     /// Tests insert a start record before calling the in-step admission directly.

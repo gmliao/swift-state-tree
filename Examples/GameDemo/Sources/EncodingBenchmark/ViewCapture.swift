@@ -38,9 +38,6 @@ enum ViewCapture {
     static func target(_ target: SwiftStateTreeTransport.EventTarget) -> String {
         switch target {
         case .session(let id): return "s:\(id.rawValue)"
-        case .player(let id): return "p:\(id.rawValue)"
-        case .broadcast: return "*"
-        case .broadcastExcept(let id): return "!\(id.rawValue)"
         }
     }
 }

@@ -143,7 +143,6 @@ struct BindFenceTests {
         let state = await f.keeper.currentState()
         #expect(state.joins == 1 && state.leaves == 1, "joins \(state.joins), leaves \(state.leaves)")
         #expect(await f.keeper.playerCount() == 0)
-        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         #expect(await f.adapter.staleJoinAttemptsRefused == 0, "the ledger's refusal counted as stale")
     }
@@ -207,15 +206,14 @@ struct BindFenceJoinEndTests {
         await f.adapter.waitForOutboundIdleForTesting()
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
-        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
     /// r1t on the join's end: the join's bind is made on a live read, then `stop` removes the
-    /// connection before the commit (held at `.registrationBound`). The commit is counted late.
+    /// connection before the commit (held at `.joinFollowUpStarted`). The commit is counted late.
     /// The binding's owner is the disconnect `stop` delivers (#1460): it runs after the join has
     /// ended, ends the binding and leaves the keeper's entry once. The NIO handler's disconnect
     /// after `stop` is the same connection's, a no-op.
-    @Test("r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once")
+    @Test("r1t on the join's end: a bind precedes stop, and stop's disconnect ends it once")
     func joinEndBindBeforeStopIsEndedByStopsDisconnect() async throws {
         let f = await BindFenceFixture()
         let closeGate = TestGate()
@@ -223,7 +221,7 @@ struct BindFenceJoinEndTests {
         await f.connect(closeGate: closeGate)
         let gate = TestGate()
         defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await gate.arrive() }.hook)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinFollowUpStarted, arrival: 1) { await gate.arrive() }.hook)
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never bound")
         // `stop` removes the connection, then awaits its close (held): the join commits after
@@ -238,8 +236,6 @@ struct BindFenceJoinEndTests {
         await f.adapter.waitForOutboundIdleForTesting()
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
-        #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")
-        #expect(await f.transport.mappingRecordCountForTesting() == 0)
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "stop's disconnect didn't end the binding")
         #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the keeper's entry")
         // As WebSocketSessionHandler sends after stop: the same connection's, already delivered.
@@ -259,66 +255,6 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.keeper.currentState().leaves == 1, "the handler's disconnect after stop left the player again")
-        #expect(await f.transport.lateMappingCommits == 0)
-    }
-
-    @Test("On the join's end, a pending mapping isn't routable: a player-targeted send during the hold reaches nothing")
-    func joinEndPendingMappingIsNotRoutable() async throws {
-        let f = await BindFenceFixture()
-        let received = ReceivedFrames()
-        _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
-        let gate = await f.holdTheJoinAnswer()
-        defer { gate.open() }
-        let join = f.join(generation: 1)
-        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
-        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
-        await f.transport.send(Data("marker".utf8), to: .session(f.session))
-        try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
-        let frames = await received.frames
-        // The joiner flipped in its join's step (#546 B3-3d 1c-2b): its JoinResponse and first
-        // sync are session frames, already sent. No player send reached it.
-        #expect(!frames.contains(Data("to-player".utf8)), "a pending mapping took a player send: \(frames.count) frames")
-        #expect(frames.last == Data("marker".utf8))
-        gate.open()
-        #expect(try await join.value != nil)
-        // The writer owns the bound marker after the answer.
-        await f.adapter.waitForOutboundIdleForTesting()
-        #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
-    }
-
-    @Test("On the join's end, a refused bind's pending mapping is never routable, through send or sendBatch")
-    func joinEndRefusedBindsPendingMappingIsNeverRoutable() async throws {
-        let f = await BindFenceFixture()
-        let received = ReceivedFrames()
-        _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
-        let gate = await f.holdTheJoinAnswer()
-        defer { gate.open() }
-        let join = f.join(generation: 1)
-        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
-        // The bind refuses: the session's connection is removed after the transport's answer
-        // (the ledger), and the disconnect is kept from the adapter until the end answered.
-        let delegate = NotingDelegate(f.adapter, forwards: false)
-        await f.transport.setDelegate(delegate)
-        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
-        await f.transport.sendBatch([(Data("to-player-batch".utf8), .player(f.player))])
-        let marker = Task { await f.transport.send(Data("marker".utf8), to: .session(f.session)) }
-        await marker.value
-        try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
-        await f.transport.handleDisconnection(sessionID: f.session)
-        gate.open()
-        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        // The join flipped in its admission's step, before its end: the end answers the flip's own
-        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
-        expectFlippedJoinAnswer(await join.result, "a flipped join whose pending mapping the bind refused")
-        await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
-        let frames = await received.frames
-        // The joiner's own flip frames are session frames (#546 B3-3d 1c-2b); no player send
-        // reached it, pending or refused.
-        let playerSends = [Data("to-player".utf8), Data("to-player-batch".utf8), Data("after".utf8)]
-        #expect(!frames.contains(where: playerSends.contains), "a pending or refused mapping took a player send: \(frames.count) frames")
-        #expect(frames.contains(Data("marker".utf8)))
-        #expect(await f.transport.playerSessionsForTesting(f.player).contains(f.session) == false)
-        await delegate.forward()
     }
 
     /// Unlike the registration, the join's end has no check of its own on the transport's
@@ -343,7 +279,6 @@ struct BindFenceJoinEndTests {
         expectFlippedJoinAnswer(await join.result, "a flipped join closed before the transport's answer")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
-        #expect(await f.transport.mappingRecordCountForTesting() == 0)
         await delegate.forward()
     }
 
@@ -366,16 +301,15 @@ struct BindFenceJoinEndTests {
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound an ended connection")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         await delegate.forward()
-        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
-    @Test("r2b: a direct join never registers a replacement socket", arguments: [true, false])
-    func directReplacementIsFenced(beforeDecision: Bool) async throws {
+    @Test("r2b: a direct join cannot bind a replacement socket")
+    func directReplacementIsFenced() async throws {
         let f = await BindFenceFixture()
         await f.connect()
         let gate = TestGate()
         defer { gate.open() }
-        let point: TransportAdapterHoldPoint = beforeDecision ? .joinAnswerStep : .registrationBound
+        let point: TransportAdapterHoldPoint = .joinAnswerStep
         await f.adapter.installHolds(HoldRegistry.at(point) { await gate.arrive() })
         let join = f.join(generation: nil)
         try #require(await gate.waitForArrivals(1, within: testHangBound))
@@ -388,10 +322,8 @@ struct BindFenceJoinEndTests {
         try #require(await withinHangBound { _ = await join.result })
         expectFlippedJoinAnswer(await join.result, "a direct join flipped before replacement")
         await f.adapter.waitForOutboundIdleForTesting()
-        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
-        #expect(await f.transport.mappingAttempts == (beforeDecision ? 0 : 1))
-        #expect(await f.adapter.endedConnectionBindsRefused == (beforeDecision ? 1 : 0))
-        if beforeDecision { #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty) }
+        #expect(await f.adapter.endedConnectionBindsRefused == 1)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
     }
 
@@ -401,26 +333,7 @@ struct BindFenceJoinEndTests {
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
         _ = try #require(try await f.join(generation: nil).value)
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
-        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
-}
-
-/// Frames a `RecordingConnection` received, in order; `marker` arrives once per frame equal to
-/// "marker".
-private actor ReceivedFrames {
-    private(set) var frames: [Data] = []
-    let marker = TestGate()
-    func note(_ data: Data) {
-        frames.append(data)
-        if data == Data("marker".utf8) { Task { await marker.arrive() } }
-    }
-}
-
-private struct RecordingConnection: WebSocketConnection {
-    let received: ReceivedFrames
-    init(_ received: ReceivedFrames) { self.received = received }
-    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await received.note(data) }
-    func close() async throws {}
 }
 
 @Suite("#546 B3-1c: registration and connection generation", .timeLimit(.minutes(2)))
@@ -432,38 +345,6 @@ struct MappingRecordTests {
         let transport = WebSocketTransport()
         _ = await transport.handleConnection(sessionID: session, connection: BindFenceConnection())
         return transport
-    }
-
-    // r5, r5b, r7d and r7 retired. No rejection-undo exists (PR 3 option B).
-    // Only a bound join's decision registers a mapping.
-    @Test("r7b: public registration immediately activates the mapping")
-    func directRegistrationActivatesMapping() async {
-        let transport = await connected()
-        #expect(await transport.registerSession(session, for: player) == 1)
-        #expect(await transport.playerSessionsForTesting(player) == [session])
-    }
-
-    @Test("r7c: a late mapping cannot attach to a replacement connection")
-    func lateCommitAfterCleanupIsANoOp() async {
-        let transport = await connected()
-        await transport.handleDisconnection(sessionID: session)
-        _ = await transport.handleConnection(sessionID: session, connection: BindFenceConnection())
-        #expect(await transport.isLiveConnection(session, generation: 2) == true)
-        #expect(await transport.registerSession(session, for: player, connectionGeneration: 1) == nil)
-        #expect(await transport.lateMappingCommits == 1)
-        #expect(await transport.mappingRecordCountForTesting() == 0)
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
-    }
-
-    @Test("stop drops every active mapping")
-    func stopDropsEveryRecord() async throws {
-        let transport = await connected()
-        _ = try #require(await transport.registerSession(session, for: player))
-        _ = await transport.registerSession(session, for: PlayerID("p2"))
-        #expect(await transport.mappingRecordCountForTesting() == 2)
-        await transport.stop(closingWith: nil)
-        #expect(await transport.mappingRecordCountForTesting() == 0)
-        #expect(await transport.isLiveConnection(session, generation: 1) == false)
     }
 
     /// M2's witness (P3): through `any Transport`, the transport's ledger answers, not the

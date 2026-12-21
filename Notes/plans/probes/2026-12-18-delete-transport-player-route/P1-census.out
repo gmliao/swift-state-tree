@@ -1,4 +1,4 @@
-# commit db669e1ac510283ea5f7e66b2e6399a5a3b4f8b5 · git grep, no build (wip/b31c-pr3 head at the census; rerun at PR 3's merge commit)
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · git grep, no build (wip/b31c-pr3 head at the census; rerun at PR 3's merge commit)
 ## A. Sources, Examples and Tools sites
 Sources/SwiftStateTreeBenchmarks/CountingTransport.swift:13:    private var playerSessions: [PlayerID: Set<SessionID>] = [:]
 Sources/SwiftStateTreeBenchmarks/CountingTransport.swift:36:    func registerSession(_ sessionID: SessionID, for playerID: PlayerID) {
@@ -6,11 +6,11 @@ Sources/SwiftStateTreeBenchmarks/CountingTransport.swift:37:        playerSessio
 Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:84:    package var mappingRequested: UInt64?? = nil
 Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:99:    var mappingRequested: UInt64?? = nil
 Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:100:    var mappedGeneration: UInt64? { mappingRequested ?? nil }
-Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:362:        attempt.mappingRequested = .some(reads.mappingGeneration)
+Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:358:        attempt.mappingRequested = .some(reads.mappingGeneration)
 Sources/SwiftStateTreeTransport/AdapterMachine.swift:19:        case registerMapping(SessionID, PlayerID, generation: UInt64?)
 Sources/SwiftStateTreeTransport/AdapterMachine.swift:31:        case registerMappingForHarness(SessionID, PlayerID, UInt64?)
-Sources/SwiftStateTreeTransport/AdapterMachine.swift:466:        case let .registerMappingForHarness(session, player, generation):
-Sources/SwiftStateTreeTransport/AdapterMachine.swift:467:            turn.owe(.registerMapping(session, player, generation: generation))
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:470:        case let .registerMappingForHarness(session, player, generation):
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:471:            turn.owe(.registerMapping(session, player, generation: generation))
 Sources/SwiftStateTreeTransport/AdapterTestPort.swift:50:protocol AdapterHarnessMappingSink: Transport {
 Sources/SwiftStateTreeTransport/AdapterTestPort.swift:51:    func recordMapping(_ session: SessionID, player: PlayerID, generation: UInt64?) async
 Sources/SwiftStateTreeTransport/AdapterTestPort.swift:61:    static func decideMapping(
@@ -29,17 +29,17 @@ Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:303:               
 Sources/SwiftStateTreeTransport/TransportAdapter.swift:96:    case registrationBound
 Sources/SwiftStateTreeTransport/TransportAdapter.swift:310:            case let .registerMapping(session, player, generation):
 Sources/SwiftStateTreeTransport/TransportAdapter.swift:311:                outboundWriter.enqueueMapping(session, for: player, generation: generation)
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:1546:            mappingHolds: flowBehavior.holds,
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:1949:        connectionEnded(record.mappedGeneration, of: sessionID)
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:2921:        let generation = record.mappingRequested ?? record.connectionGeneration
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:2946:        let written = record.mappingRequested ?? record.connectionGeneration
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:3442:        let ledgerEnded = connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID)
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:3559:            if record.mappedGeneration != nil, ledgerEnded { return (.success(nil), nil) }
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:3648:        plan.mappingRequested = record.mappingRequested
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:3700:        let mapping = plan.mappingRequested.map { generation in
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:3701:            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:5071:    package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:5074:        let registered = await webSocket.playerSessionsForTesting(joining.playerID).contains(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1555:            mappingHolds: flowBehavior.holds,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1961:        connectionEnded(record.mappedGeneration, of: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2950:        let generation = record.mappingRequested ?? record.connectionGeneration
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2975:        let written = record.mappingRequested ?? record.connectionGeneration
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3481:        let ledgerEnded = connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3598:            if record.mappedGeneration != nil, ledgerEnded { return (.success(nil), nil) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3687:        plan.mappingRequested = record.mappingRequested
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3739:        let mapping = plan.mappingRequested.map { generation in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3740:            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5122:    package func admittedNotRegisteredForTesting(_ sessionID: SessionID) async -> Bool {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5125:        let registered = await webSocket.playerSessionsForTesting(joining.playerID).contains(sessionID)
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift:248:    private var playerSessions: [PlayerID: Set<SessionID>] = [:]
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift:255:    private(set) var mappingAttempts = 0
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift:257:    private(set) var lateMappingCommits = 0
@@ -130,11 +130,11 @@ Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:128:        
 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:136:            transportTarget = .session(sessionID)
 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:142:            transportTarget = .broadcast
 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:146:        return .immediate(data: data, target: transportTarget, description: targetDescription)
-Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:224:        case .broadcast:
-Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:226:        case .broadcastExcept(let excluded):
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:4542:            guard case .immediate(let data, let transportTarget, let targetDescription) = decision else {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:4566:                    enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: .player(playerID), holding: frame)))
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:4607:            enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: transportTarget, holding: frame)))
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:237:        case .broadcast:
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:239:        case .broadcastExcept(let excluded):
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4592:            guard case .immediate(let data, let transportTarget, let targetDescription) = decision else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4617:                    enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: .player(playerID), holding: frame)))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4658:            enqueueOutbound(data, kind: frame.kind, toSessions: withoutPendingSyncLag(sessionIDs(for: transportTarget, holding: frame)))
 Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift:70:            case .broadcast: return frame.data
 Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:303:        await f.transport.sendBatch([(Data("to-player-batch".utf8), .player(f.player))])
 Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:313:        await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
@@ -157,6 +157,7 @@ Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:62	@Test("A final
 Examples/GameDemo/Tests/CountingTransportAnswerWaitTests.swift:75	@Test("Replies reaching the count end the wait with no final mark")	await transport.send(Self.replyFrame, to: .broadcast)
 Tests/SwiftStateTreeNIOTests/Differential/DiffLeaveTurnTests.swift:85	@Test("A disconnect after the bind keeps its queued leave's sync in its own turn")	try expect(await !run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't 
 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:102	@Test("A join end the transport accepted and the ledger then refused leaves no mapping of its own, and the newer one stays")	#expect(await f.transport.playerSessionsForTesting(player).contains(s1) == false)
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:136	(helper or fixture)	#expect(await f.transport.mappingAttempts == 1)
 Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:146	@Test("r2: a join's end whose socket closed after the transport's answer binds nothing and leaves the entry once")	#expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
 Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:210	@Test("r1s on the join's end: a join end released while stop awaits its first close binds nothing")	#expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
 Tests/SwiftStateTreeTransportTests/BindFenceTests.swift:226	@Test("r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once")	await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBou
@@ -191,17 +192,17 @@ Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1125	@Test("Review-2:
 Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1152	@Test("Adapter player sends after takeover reach only the replacement")	await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBou
 Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1192	@Test("A public WebSocket player send can reach the old socket before its takeover close")	await f.transport.send(Data("public-window".utf8), to: .player(f.player))
 Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1247	@Test("J9/J12/J13: expiry at handoff has one answer and no keeper work", arguments: [GapEnd.retry, .disconnect, .teardown])	let attempts = await f.transport.mappingAttempts
-Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1313	@Test("J15: a finished writer refuses the bound marker and answers landClosed")	#expect(await f.transport.mappingAttempts == 0)
+Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:1382	@Test("J15: a finished writer refuses the bound marker and answers landClosed")	#expect(await f.transport.mappingAttempts == 0)
 Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:40	(helper or fixture)	/// The held row: a tick land's join, its end held at `.registrationBound` (the bind's act
 Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:74	@Test("A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after")	.on(.registrationBound, arrival: 1) { await bound.arrive() }
 Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:203	@Test("A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale", arguments: [FlippedThenEndedBy.teardown, .finalFrameClose]	#expect(await transport.mappingAttempts == 0)
 Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:325	@Test("A joiner's first action between its answer and its marker's delivery is handled as the bound player's")	await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound
 Tests/SwiftStateTreeTransportTests/JoinFlipBeforeCommitTests.swift:390	@Test("an owed commit held by a hold that doesn't park stays busy for the fixture's settle (#1640 F1)")	.on(.registrationBound, arrival: 1) { await bound.arrive() } // not parked
-Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift:1860	@Test("A routed join that flipped, then was superseded before its end ran, gets its JoinResponse and the 4017 close, never JOIN_DENIED")	#expect(await h.transport.mappingAttempts == 0)
+Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift:1865	@Test("A routed join that flipped, then was superseded before its end ran, gets its JoinResponse and the 4017 close, never JOIN_DENIED")	#expect(await h.transport.mappingAttempts == 0)
 Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:107	(helper or fixture)	private actor OrderedCloseRecordingTransport: AdapterHarnessMappingSink {
 Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:734	@Test("FIFO: public player routing changes only at marker consumption", arguments: [false, true])	try #require(await AdapterTestPort.decideMapping(on: f.adapter, session: session, player: 
-Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:919	@Test("Refusal uses the keeper note credit even with a full ordinary mailbox")	adapter.refusedOwed([.registerMapping(SessionID("lost"), f.player, generation: nil)])
-Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:999	@Test("A ledgerless transport observes the nil-generation mapping only at FIFO consumption")	try #require(await AdapterTestPort.decideMapping(on: h.adapter, session: session, player: 
+Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:926	@Test("Refusal uses the keeper note credit even with a full ordinary mailbox")	adapter.refusedOwed([.registerMapping(SessionID("lost"), f.player, generation: nil)])
+Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:1006	@Test("A ledgerless transport observes the nil-generation mapping only at FIFO consumption")	try #require(await AdapterTestPort.decideMapping(on: h.adapter, session: session, player: 
 Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:662	@Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered", arguments: [false, true])	#expect(await transport.playerSessionsForTesting(player).isEmpty)
 Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:761	@Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",	#expect(await !transport.playerSessionsForTesting(player).contains(id))
 Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:931	@Test("The outbound ceiling's close between the join's end check and its registration, with no disconnect behind it: the admission is undone")	/// - After a bound decision, before its owed commit (`.registrationBound`): the join was

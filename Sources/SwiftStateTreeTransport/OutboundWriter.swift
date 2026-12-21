@@ -66,7 +66,6 @@ public struct OutboundBacklog: Sendable, Equatable {
 enum OutboundElement: Sendable {
     /// Close only after every frame has reached the transport queue.
     case send(frames: [SessionFrame], isSyncCycle: Bool, closingSessions: [ClosingSession])
-    case mapping(SessionID, PlayerID, UInt64?)
     case barrierForHarness(@Sendable () async -> Void)
 }
 
@@ -197,7 +196,6 @@ final class OutboundWriter: @unchecked Sendable {
     init(
         transport: any Transport,
         maxBytes: Int,
-        mappingHolds: AdapterHoldBox? = nil,
         logger: Logger,
         onSent: (@Sendable (Duration, Int) -> Void)? = nil
     ) {
@@ -213,13 +211,6 @@ final class OutboundWriter: @unchecked Sendable {
                 switch element {
                 case let .barrierForHarness(hold):
                     await hold()
-                case let .mapping(session, player, generation):
-                    await mappingHolds?.at(.registrationBound)
-                    if let socket = transport as? WebSocketTransport {
-                        _ = await socket.registerSession(session, for: player, connectionGeneration: generation)
-                    } else if let sink = transport as? any AdapterHarnessMappingSink {
-                        await sink.recordMapping(session, player: player, generation: generation)
-                    }
                     counters.sent(bytes: 0, isSyncCycle: false, carriesFrames: false)
                 case let .send(frames, isSyncCycle, closingSessions):
                     let start = ContinuousClock.now
@@ -314,11 +305,6 @@ final class OutboundWriter: @unchecked Sendable {
     func enqueueClose(_ closingSessions: [ClosingSession]) -> OutboundEnqueueResult {
         guard !closingSessions.isEmpty else { return .accepted }
         return enqueueControl(.send(frames: [], isSyncCycle: false, closingSessions: closingSessions))
-    }
-
-    @discardableResult
-    func enqueueMapping(_ session: SessionID, for player: PlayerID, generation: UInt64?) -> OutboundEnqueueResult {
-        enqueueControl(.mapping(session, player, generation))
     }
 
     func barrierForHarness(_ hold: @escaping @Sendable () async -> Void) {

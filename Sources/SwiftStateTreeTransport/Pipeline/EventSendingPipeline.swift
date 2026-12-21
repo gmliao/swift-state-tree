@@ -26,8 +26,8 @@ struct EventSendingPipeline: Sendable {
         /// Event was queued for later delivery (no await occurred).
         case queued
         
-        /// Event needs immediate delivery (caller should await transport.send).
-        case immediate(data: Data, target: EventTarget, description: String)
+        /// The adapter resolves the target into sessions and enqueues the frames for delivery.
+        case immediate(data: Data, target: OutboundTarget, description: String)
     }
     
     /// Queue event for merged sending (synchronous, no await).
@@ -99,8 +99,8 @@ struct EventSendingPipeline: Sendable {
         encodeCounts?.countOwnFrame()
         let data = try messageEncoder.encode(transportMsg)
         
-        // Convert SwiftStateTree.EventTarget to SwiftStateTreeTransport.EventTarget
-        let transportTarget: EventTarget
+        // Convert SwiftStateTree.EventTarget to OutboundTarget
+        let transportTarget: OutboundTarget
         let targetDescription: String
         
         switch target {
