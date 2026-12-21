@@ -16,6 +16,7 @@
 import Foundation
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 /// The witness client of a single-player race row: B joins and settles before the race and
 /// stays, so the live checkpoint has a client, and B's frames show what A's race leaked.
@@ -168,12 +169,11 @@ let diffScenarios: [DiffScenario] = [
             .arm(.keeper(.join)),
             .startJoin("A", player: "pa"),
             .reach(.keeper(.join)),
-            // The join's start item holds the membership queue until the keeper's intake, so
+            // The join's start item holds the session's lane until the keeper's intake, so
             // the forwarded disconnect queues behind it; the router has already marked the
-            // attempt's end.
-            .observe(.adapter(.membershipQueued)),
+            // attempt's end. The lanes' places are the event (#546 B3-1c PR 4 plan D7).
             .startDisconnect("A"),
-            .reach(.adapter(.membershipQueued)),
+            lanePlaces(2, "the disconnect never queued behind the join's start"),
             .release(.keeper(.join)),
             .awaitDisconnectForwards,
             .awaitJoin("A"),
@@ -220,9 +220,8 @@ let diffScenarios: [DiffScenario] = [
                 try expect(await run.adapter.isJoining(SessionID("s-a")), "A isn't admitted and joining")
                 try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its end")
             },
-            .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
-            .reach(.adapter(.membershipQueued)),
+            disconnectsDecided(1, "the disconnect never decided"),
             .release(.adapter(.joinAnswerStep)),
             .awaitDisconnectForwards,
             .awaitJoin("A"),
@@ -429,19 +428,20 @@ let diffScenarios: [DiffScenario] = [
             .liveCheckpoint,
             .arm(.router(.stopLeave(SessionID("s-a")))),
             .arm(.router(.stopLeave(SessionID("s-b")))),
-            .observe(.adapter(.membershipQueued)),
             .arm(.stopSessionsClosed),
             .startStop,
             .reach(.router(.stopLeave(SessionID("s-a")))),
             .reach(.router(.stopLeave(SessionID("s-b")))),
             .check("neither leave is queued") { run in
-                let queued = run.holds.gate(.adapter(.membershipQueued))?.arrivalCount ?? -1
-                try expect(queued == 0, "\(queued) membership operation(s) queued before the releases")
+                let lanes = await run.adapter.membershipLanesForTesting()
+                try expect(lanes.allFree, "a membership operation took a place before the releases: \(lanes)")
+                let decided = await AdapterTestPort(adapter: run.adapter).disconnectsDecided
+                try expect(decided == 0, "\(decided) disconnect(s) decided before the releases")
             },
             .release(.router(.stopLeave(SessionID("s-a")))),
-            .reach(.adapter(.membershipQueued)),
+            disconnectsDecided(1, "A's disconnect never decided"),
             .release(.router(.stopLeave(SessionID("s-b")))),
-            .reach(.adapter(.membershipQueued), count: 2),
+            disconnectsDecided(2, "B's disconnect never decided"),
             .reach(.stopSessionsClosed),
             .tick,
             .release(.stopSessionsClosed),
@@ -494,3 +494,33 @@ private func staleActionReplyRow(_ name: String, answerFirst: Bool) -> DiffScena
     )
 }
 #endif
+
+/// At least `count` membership items hold a lane place (#546 B3-1c PR 4 plan D7: the lanes'
+/// snapshot replaces the flows' `queued` hold as the event).
+private func lanePlaces(_ count: Int, _ failure: String) -> DiffStep {
+    .check("\(count) lane place(s)") { run in
+        let port = AdapterTestPort(adapter: run.adapter)
+        let reached = await withinHangBound {
+            await port.waitForLanes { lanes in
+                var ids = Set<UInt64>()
+                for lane in lanes.sessions.values + [lanes.land] { // unordered: into-set-or-dict
+                    switch lane.owner {
+                    case .item(let id)?, .leaving(let id)?: ids.insert(id)
+                    case nil: break
+                    }
+                    ids.formUnion(lane.queue)
+                }
+                return ids.count >= count
+            }
+        }
+        try expect(reached, failure)
+    }
+}
+
+/// At least `count` disconnects decided (`AdapterTestPort.disconnectsDecided`).
+private func disconnectsDecided(_ count: Int, _ failure: String) -> DiffStep {
+    .check("\(count) disconnect(s) decided") { run in
+        let port = AdapterTestPort(adapter: run.adapter)
+        try expect(await withinHangBound { await port.waitForDisconnectsDecided(count) }, failure)
+    }
+}

@@ -31,6 +31,10 @@ package struct AdapterMachine: FlowHost {
         /// A disconnect commit with no player (plan D4): the host's cleanup, then its task's one
         /// entry, `.disconnectEnds`; no keeper call and no lane transfer.
         case endSessionKeys(DisconnectEnd)
+        /// The land's permanent end decided these disconnect callers' keys `.ended` (plan D6,
+        /// R4): each caller's answer slot gets it once, in the handoff; one answered already keeps
+        /// its answer.
+        case disconnectsEnded([UInt64])
     }
 
     package enum Input: Sendable {
@@ -75,6 +79,11 @@ package struct AdapterMachine: FlowHost {
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
+        /// The adapter's land was destroyed (#546 B3-1c PR 4, plan D6 and rev 0.4.1): the
+        /// membership ends for good. Every outstanding disconnect is decided `.ended` once, its
+        /// parked flow ends, and no lane is granted from here on. Sent before the teardown's
+        /// ticket sweep; a second one does nothing.
+        case landEnded
         /// A join answer's owed leave of a closed admission's entry returned (#546 B3-3d 1c-2c,
         /// §R5.5 terminal): the player's last-session clear is its completion, made by the flush
         /// in a segment that reads the player's sessions then.
@@ -233,11 +242,11 @@ package struct AdapterMachine: FlowHost {
         case inboundQueueEnd(SessionID)
         /// Every inbound queue ends (the land's teardown): `.count` of the frames they held.
         case inboundQueueEndAll
-        /// A committed disconnect's first answered entry (#546 B3-1c PR 4, plan D4): acknowledges
-        /// its transfer, ends the join waiter's flip timer `flipArm` while live, and retires the
-        /// apply's awaiting actions still marked `connectionEnded`. A playerless end finishes here.
-        /// `.count` of the actions it retired; `.applied(false)` when the transfer is gone.
-        case disconnectEnds(ticket: UInt64, flipArm: UInt64?)
+        /// A committed disconnect's first answered entry (#546 B3-1c PR 4, plan D4, D9):
+        /// acknowledges its transfer; a playerless end finishes here. `.applied(false)` when the
+        /// transfer is gone. (Its flip timer and awaiting actions ended in the commit's step,
+        /// #1679.)
+        case disconnectEnds(ticket: UInt64)
         /// A joined disconnect's keeper leave returned, whatever its outcome (plan D5): frees both
         /// `.leaving(ticket)` owners together and owes the clear when no session of the player is
         /// left. `.applied(false)`, and nothing written, for a stale or duplicate ticket.
@@ -415,6 +424,14 @@ package struct AdapterMachine: FlowHost {
     package var freedSessionLanes: [SessionID] = []
     /// Whether an exit freed the `.membership` lane; drained with the session lanes.
     package var landLaneFreed: Bool = false
+    /// The land's permanent end (plan D6): set once by `.landEnded`, never cleared. No lane is
+    /// granted and no membership item but a join's start is admitted after it.
+    package var membershipEnded: Bool = false
+    /// Disconnects whose `detach` committed (plan D16's witness): a playerless end counts too.
+    package var disconnectsDecided: Int = 0
+    /// Each session's armed flip timer (#1625 C3), by session: the arm its `.flipTimer` key
+    /// carries. A disconnect's commit ends it (#1679 `endingKeys`); every other end forgets it.
+    package var flipArms: SortedMap<SessionID, UInt64> = SortedMap()
     /// Committed disconnects not yet finished, by ticket (the item's ID; plan D9).
     package var disconnectTransfers: SortedMap<UInt64, DisconnectTransfer> = SortedMap()
     /// The membership epoch: moved by each teardown. The membership flow's `.generation` for a
@@ -520,6 +537,7 @@ package struct AdapterMachine: FlowHost {
         case .lagWake:
             if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
         case let .armFlipTimeout(arm, session, ticket, due):
+            flipArms[session] = arm
             _ = turn.start(.flipTimer(arm))
             turn.timer(at: due, for: .flipTimer(arm), .flipTimeoutDue(arm: arm, session, ticket: ticket))
         case .cancelFlipTimeout(let arm):
@@ -527,15 +545,19 @@ package struct AdapterMachine: FlowHost {
             flipCancelsForTesting += 1
             #endif
             if turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            forgetFlipArm(arm)
         case let .flipTimeoutDue(arm, session, ticket):
             turn.emit(.flipTimeoutDue(session, ticket: ticket), for: .flipTimer(arm))
             turn.end(.flipTimer(arm))
+            forgetFlipArm(arm)
         case .result, .resume, .timer:
             flowRoute(input, &turn)
         case .membership(let item), .disconnect(let item):
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
+        case .landEnded:
+            endMembershipForLand(&turn)
         case let .joinAnswerLeaveCompleted(session, player):
             if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
             turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
@@ -666,6 +688,7 @@ package struct AdapterMachine: FlowHost {
                   var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false, clearsInboundClosed: false) else { return .sessionEnded(nil) }
             let denial = owedKey != nil && facts.owedKey == owedKey ? prebuiltDenial : nil
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            if let arm { forgetFlipArm(arm) }
             facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
             facts.actionsEnded = endActions(session, &turn)
@@ -742,6 +765,7 @@ package struct AdapterMachine: FlowHost {
             guard var facts = sessions.endSession(s, generation: generation, marksAttemptLeft: marks,
                                                   entry: entry, clearsInboundClosed: clearsInboundClosed) else { return .sessionEnded(nil) }
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            if let arm { forgetFlipArm(arm) }
             facts.inboundDropped = endInboundQueue(s)
             lag.removeValue(forKey: s)
             // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
@@ -750,11 +774,12 @@ package struct AdapterMachine: FlowHost {
             return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+            if let arm { forgetFlipArm(arm) }
             return .sessions(sessions.apply(write))
         case .takeMailbox:
             return .done
-        case let .disconnectEnds(ticket, arm):
-            return disconnectEnds(ticket: ticket, flipArm: arm, &turn)
+        case .disconnectEnds(let ticket):
+            return disconnectEnds(ticket: ticket)
         case let .leaveCompleted(ticket, player):
             return leaveCompleted(ticket: ticket, player: player, &turn)
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:

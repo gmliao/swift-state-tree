@@ -483,13 +483,11 @@ struct JoinStartMappingTests {
     func everyEndSettlesTheMappingHold(_ end: JoinStartMappingEnd) async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
-        let gate = TestGate(), queued = TestGate()
+        let gate = TestGate(), queued = LanePlaces(adapter: f.adapter)
         defer { gate.open() }
-        // Counts every item's place-taking without holding it: the start is the first.
-        queued.open()
+        // The items' lane places as events (#546 B3-1c PR 4 plan D7): the start is the first.
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.joinStartEntry, arrival: 1) { await gate.arrive() }
-            .on(.membershipQueued) { await queued.arrive() }
             .hook)
         let join = f.admit()
         try #require(await gate.waitForArrivals(1), "the start never reached its gate")
@@ -609,12 +607,10 @@ extension JoinStartMappingTests {
     func duringTheMapSettlesTheHoldOnce(_ during: DuringTheMap) async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
-        let gate = TestGate(), queued = TestGate()
+        let gate = TestGate(), queued = LanePlaces(adapter: f.adapter)
         defer { gate.open() }
-        queued.open()
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.joinStartEntry, arrival: 1) { await gate.arrive() }
-            .on(.membershipQueued) { await queued.arrive() }
             .hook)
         let join = f.admit()
         try #require(await gate.waitForArrivals(1), "the start never reached the ledger")

@@ -59,11 +59,9 @@ struct InitializeResolversLandFailureHostedTests {
 
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
-        // Every membership operation from here counts its arrival in the queue (the gate is
-        // open, so none waits): the join first, then the disconnect.
-        let queued = TestGate()
-        queued.open()
-        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+        // The membership items' lane places, as events (#546 B3-1c PR 4 plan D7): the join
+        // first, then the disconnect.
+        let queued = LanePlaces(adapter: adapter)
         let join = Task { () -> String in
             do {
                 let result = try await adapter.admitJoin(
@@ -80,7 +78,8 @@ struct InitializeResolversLandFailureHostedTests {
         // The join holds the membership queue, waiting for the initialization; the session's
         // disconnect queues behind it before the land fails.
         #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join never waited for the initialization")
-        #expect(queued.arrivalCount == 1, "the join isn't the queue's only operation: \(queued.arrivalCount)")
+        let places = LanePlaces.count(await adapter.membershipLanesForTesting())
+        #expect(places == 1, "the join isn't the lanes' only item: \(places)")
         let disconnect = Task { await adapter.onDisconnect(sessionID: session, clientID: client) }
         guard await queued.waitForArrivals(2) else {
             Issue.record("the disconnect never queued behind the join")

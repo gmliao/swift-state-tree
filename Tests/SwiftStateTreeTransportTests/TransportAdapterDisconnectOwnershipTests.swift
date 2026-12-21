@@ -118,12 +118,13 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
     #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
 
     // During the hold, S2 joins as P, in turn (#1333: this was the host's registration). Its
-    // start runs in the membership queue (#531), so it waits for the disconnect.
-    // S2's start is held at its queue entry (closed gate) until the disconnect's clear is seen.
+    // start takes only S2's lane (#546 B3-3d D1), so nothing orders it after the disconnect:
+    // the row holds it at its entry, before its bind, until the disconnect's clear is seen
+    // (#546 B3-1c PR 4 plan D7: no `queued` hold).
     let queued = TestGate()
-    await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+    await adapter.installHolds(HoldRegistry.at(.joinStartEntry) { await queued.arrive() })
     let second = Task { try await join(adapter, session: s2, client: c2, player: player) }
-    #expect(await queued.waitForArrivals(1), "the join is queued behind the held disconnect")
+    #expect(await queued.waitForArrivals(1), "the join's start never reached its entry")
     #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
     #expect(await keeper.playerCount() == 1, "control: the keeper's leave hasn't applied")
 

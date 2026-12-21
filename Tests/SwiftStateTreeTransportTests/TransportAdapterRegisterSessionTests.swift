@@ -142,14 +142,12 @@ private struct RegisterSessionFixture {
         return await transport.closed
     }
 
-    /// Installs adapter holds whose `.membershipQueued` arrivals pass an open gate, and returns
-    /// the gate: its `waitForArrivals(n)` is the n-th membership operation queued since.
-    func queuedSignal(on holds: HoldRegistry<TransportAdapterHoldPoint> = HoldRegistry()) async -> TestGate {
-        let queued = TestGate()
-        queued.open()
-        holds.on(.membershipQueued) { await queued.arrive() }
+    /// Installs `holds` on the adapter and returns the lanes' places as events (`LanePlaces`,
+    /// #546 B3-1c PR 4 plan D7): its `waitForArrivals(n)` is "n items hold a lane place", read
+    /// while a predecessor holds its lane.
+    func queuedSignal(on holds: HoldRegistry<TransportAdapterHoldPoint> = HoldRegistry()) async -> LanePlaces {
         await adapter.installHolds(holds.hook)
-        return queued
+        return LanePlaces(adapter: adapter)
     }
 }
 
@@ -347,15 +345,21 @@ struct B3LanePlacesTests {
     let s2 = SessionID("s2"), c2 = ClientID("c2")
     let s3 = SessionID("s3"), c3 = ClientID("c3")
 
-    /// A join start held before its gate (at `.membershipQueued`, the lane links' `queued` link
-    /// since #1267) is ended by the teardown's walk and starts no keeper join. The epoch fence
-    /// after the grant is `teardownInTheHopToTheStartStartsNothing`'s case.
-    @Test("A join start held before its gate is ended by the teardown's walk and starts no keeper join")
+    /// A join start parked at its gate behind a same-ID predecessor (a disconnect held at the
+    /// keeper's leave, owning the lane as `.leaving`) is ended by the teardown's walk and starts
+    /// no keeper join (#546 B3-1c PR 4 plan D7: no `queued` hold). The epoch fence after the
+    /// grant is `teardownInTheHopToTheStartStartsNothing`'s case.
+    @Test("A join start parked behind a held predecessor is ended by the teardown's walk and starts no keeper join")
     func startHeldBeforeItsGateIsEndedByTheWalk() async throws {
         let f = await RegisterSessionFixture()
-        let queuedGate = TestGate()
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+        try await f.libraryJoin(s1, c1, as: PlayerID("p0"))
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let places = LanePlaces(adapter: f.adapter)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let joinsBefore = await f.keeper.currentState().joins
         let join = Task {
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
@@ -363,17 +367,17 @@ struct B3LanePlacesTests {
                 joinResponse: RegisterSessionFixture.joinResponse
             )
         }
-        #expect(await queuedGate.waitForArrivals(1))
-        #expect(await f.adapter.membershipLanesForTesting().allFree == false, "the start took no place")
+        #expect(await places.waitFor { $0.sessions[SessionID("s1")]?.queue.count == 1 }, "the start never queued behind the leave")
         await f.adapter.endSessionTicketsForTeardown()
-        // The walk ended the start in the teardown's step: its exit freed both lanes while it
-        // is still held. (Without the walk, the epoch fence after the grant still refuses it,
-        // but only once it runs, holding its lanes until then.)
-        #expect(await f.adapter.membershipLanesForTesting().allFree, "the teardown's walk didn't end the held start")
-        queuedGate.open()
+        // The walk ended the start in the teardown's step: it left s1's queue while the leave
+        // still holds the lane. (Without the walk, the epoch fence after the grant still refuses
+        // it, but only once it runs.)
+        #expect(await f.adapter.membershipLanesForTesting().sessions[SessionID("s1")]?.queue.isEmpty == true, "the teardown's walk didn't end the parked start")
+        leaveGate.open()
+        await disconnect.value
         let result = try await join.value
         #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
-        #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+        #expect(await f.keeper.currentState().joins == joinsBefore, "the keeper ran a join after the teardown")
     }
 
     /// Round 2's MF1: the start's operation is a nonisolated closure, so it hops onto the adapter
@@ -427,13 +431,15 @@ struct B3LanePlacesTests {
         let lanes = await f.adapter.membershipLanesForTesting()
         #expect(lanes.land.owner == firstPlace.land.owner)
         #expect(lanes.land.queue.count == 1)
-        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 0)
+        let port = AdapterTestPort(adapter: f.adapter)
+        #expect(await port.disconnectsDecided == 0, "a disconnect decided while its session lane was busy")
         await f.adapter.endSessionTicketsForTeardown()
         entry.open()
         #expect(try await owner.value == nil)
         await first.value
         await second.value
-        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 2)
+        // Both decided once they owned their lanes: playerless ends count too.
+        #expect(await port.disconnectsDecided == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
@@ -465,7 +471,7 @@ struct B3LanePlacesTests {
         #expect(try await owner.value == nil)
         #expect(try await join.value == nil, "the withdrawn start ran")
         await disconnect.value
-        #expect(adapterHolds.arrivalCount(at: .disconnectBeforeDetach) == 1)
+        #expect(await AdapterTestPort(adapter: f.adapter).disconnectsDecided == 1, "the disconnect didn't decide once")
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
@@ -635,8 +641,15 @@ struct B3IntakeStampTests {
     @Test("A join start the teardown sweeps before its commit is refused once and leaves no rendezvous behind")
     func sweptStartIsRefusedOnceAndLeavesNoRendezvous() async throws {
         let f = await RegisterSessionFixture()
-        let queuedGate = TestGate()
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+        // A same-ID predecessor held at the keeper's leave keeps the start parked at its gate
+        // (#546 B3-1c PR 4 plan D7: no `queued` hold).
+        try await f.libraryJoin(s1, c1, as: PlayerID("p0"))
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let places = LanePlaces(adapter: f.adapter)
+        let joinsBefore = await f.keeper.currentState().joins
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
@@ -645,15 +658,16 @@ struct B3IntakeStampTests {
                 joinResponse: RegisterSessionFixture.joinResponse
             )
         }
-        #expect(await queuedGate.waitForArrivals(1))
+        #expect(await places.waitFor { $0.sessions[SessionID("s1")]?.queue.count == 1 }, "the start never queued behind the leave")
         // The start's rendezvous is on the actor since #546 B3-2b (`pendingJoinStarts`), no
         // longer a membership item's box.
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1)
         await f.adapter.endSessionTicketsForTeardown()
-        #expect(await f.adapter.membershipLanesForTesting().allFree, "the sweep didn't end the queued start")
-        queuedGate.open()
+        #expect(await f.adapter.membershipLanesForTesting().sessions[s1]?.queue.isEmpty == true, "the sweep didn't end the queued start")
+        leaveGate.open()
+        await disconnect.value
         #expect(try await join.value == nil)
-        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.keeper.currentState().joins == joinsBefore)
         #expect(await f.adapter.staleJoinAttemptsRefused == 1, "a refused start counts exactly once")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0, "the refused start left its rendezvous behind")
     }
@@ -705,7 +719,7 @@ struct JoinStartEndTests {
         let clock: HeldTurnClock
         let leaveGate: TestGate
         let holds: HoldRegistry<TransportAdapterHoldPoint>
-        let queued: TestGate
+        let queued: LanePlaces
         let owner: Task<Int, Never>
         let parks: CoreParks
         let parksObserved: Bool
@@ -901,7 +915,7 @@ struct JoinStartEndTests {
         // answers; the arrivals tell it.
         await release(sc, expired: true)
         #expect(try await join.value == nil)
-        #expect(sc.holds.arrivalCount(at: .membershipQueued) == 1, "the ended attempt's start was queued")
+        // Never queued: it got no item key (checked above), so it took no lane place.
         #expect(await sc.f.keeper.currentState().joins == 1)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }

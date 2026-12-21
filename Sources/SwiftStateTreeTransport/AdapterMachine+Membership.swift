@@ -136,9 +136,6 @@ package struct DisconnectEnd: Sendable {
     package let clientID: ClientID
     /// The session's end, read and written in the apply (`AdapterSessions.endSession`).
     package let facts: SessionEndFacts
-    /// The session's awaiting actions the apply marked `connectionEnded`: the first answered
-    /// entry (`.disconnectEnds`) retires those still marked and awaiting (plan D3.2).
-    package let actionIDs: [UInt64]
 }
 
 /// A committed disconnect not yet finished (plan D9): from its commit until its last answered
@@ -149,7 +146,8 @@ package struct DisconnectTransfer: Sendable, Equatable {
     package let session: SessionID
     /// A joined session's end: both lanes moved to `.leaving(ticket)` and a keeper leave is owed.
     package let leaves: Bool
-    package let actionIDs: [UInt64]
+    /// The caller's key (its answer slot), for the land's permanent end to answer.
+    package let key: UInt64?
     package var acked: Bool = false
 }
 
@@ -195,6 +193,13 @@ extension AdapterMachine {
     /// needs no binding).
     mutating func beginMembership(_ intent: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
+        // After the land's permanent end (plan D6): refused before any lane, and a disconnect's
+        // caller is answered `.ended` through its slot.
+        if membershipEnded, !intent.joinStart {
+            if intent.disconnect, let key = intent.key { turn.owe(.disconnectsEnded([key])) }
+            turn.reply(to: caller, .failure(MembershipItemRefused.ended))
+            return
+        }
         // The machine stamps the item's lane ticket (#1266 intake): no sender mints it.
         var item = intent
         nextMembershipItemID += 1
@@ -325,6 +330,16 @@ extension AdapterMachine {
     /// oldest waiter, whose key alone is released. Loops until the outbox is empty, because a
     /// release is an engine call in which a woken instance can exit and free another lane.
     mutating func drainLanes(_ turn: inout Turn<AdapterMachine>) {
+        // After the land's permanent end no lane is granted (plan D6, rev 0.4.1 (b)): its step
+        // emptied every queue, so nothing is left to hand off.
+        if membershipEnded {
+            assert(landLane.queue.isEmpty && sessionLanes.values.allSatisfy { $0.queue.allSatisfy { id in !isLiveNonStart(id) } }, // unordered: count-contains
+                   "AdapterMachine: a lane queue outlived the land's permanent end")
+            freedSessionLanes.removeAll()
+            landLaneFreed = false
+            pruneMembershipInstances()
+            return
+        }
         while !freedSessionLanes.isEmpty || landLaneFreed {
             if !freedSessionLanes.isEmpty {
                 let session = freedSessionLanes.removeFirst()

@@ -106,6 +106,38 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle(AdapterMachine.harnessSettle)
     }
 
+    /// Waits until the membership lanes meet `check` (#546 B3-1c PR 4, plan D7): re-checked at
+    /// each of the core's segment ends, so a test waits for an item's place (taken, queued,
+    /// granted) as an event, with no hold in the flow. Bounded by `withinHangBound` at the caller.
+    package func waitForLanes(_ check: @escaping @Sendable (MembershipLanesSnapshot) -> Bool) async {
+        _ = await Self.waitForLanes(adapter, check)
+    }
+
+    private static func waitForLanes(_ adapter: isolated TransportAdapter, _ check: @escaping @Sendable (MembershipLanesSnapshot) -> Bool) async -> Bool? {
+        await adapter.waitForSettle { view in
+            check(MembershipLanesSnapshot(sessions: view.machine.sessionLanes, land: view.machine.landLane)) ? true : nil
+        }
+    }
+
+    /// Waits until at least `count` disconnects have decided (`disconnectsDecided`), re-checked
+    /// at each of the core's segment ends. Bounded by `withinHangBound` at the caller.
+    package func waitForDisconnectsDecided(_ count: Int) async {
+        _ = await Self.waitForDecided(adapter, count)
+    }
+
+    private static func waitForDecided(_ adapter: isolated TransportAdapter, _ count: Int) async -> Bool? {
+        await adapter.waitForSettle { view in view.machine.disconnectsDecided >= count ? true : nil }
+    }
+
+    /// Disconnects whose `detach` committed (`AdapterMachine.disconnectsDecided`).
+    package var disconnectsDecided: Int {
+        get async { await Self.read(adapter) { $0.disconnectsDecided } }
+    }
+
+    private static func read<T: Sendable>(_ adapter: isolated TransportAdapter, _ body: (AdapterMachine) -> T) -> T {
+        adapter.core.read { body($0) }
+    }
+
     package var joinWork: HostWorkSnapshot {
         get async { await adapter.hostWork }
     }

@@ -129,6 +129,9 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// outbound writer, waits (bounded) for queued frames to reach the transport, then runs the
     /// land-destroyed callback. Frames issued after this are dropped and counted.
     public func onLandDestroyed() async {
+        // The permanent end first (plan D6): every outstanding disconnect is answered `.ended`
+        // before the sweep, the timer's stop and the first await.
+        endMembershipForLand()
         endSessionTicketsForTeardown()
         stopSyncLagTimer()
         await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)

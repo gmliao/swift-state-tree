@@ -513,11 +513,9 @@ struct LandRouterJoinTimeoutTests {
     }
 
     /// A direct start holds the same session lane until the routed budget expires.
-    private func holdSessionOwner(_ h: TimeoutHarness, _ session: SessionID) async -> (owner: Task<TransportAdapter.JoinResult?, any Error>, gate: TestGate, queued: TestGate) {
-        let read = TestGate(), queued = TestGate()
-        queued.open()
+    private func holdSessionOwner(_ h: TimeoutHarness, _ session: SessionID) async -> (owner: Task<TransportAdapter.JoinResult?, any Error>, gate: TestGate, queued: LanePlaces) {
+        let read = TestGate(), queued = LanePlaces(adapter: h.adapter)
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.membershipQueued) { await queued.arrive() }
             .on(.joinStartEntry, arrival: 1) { await read.arrive() }.hook)
         let adapter = h.adapter
         let owner = Task {

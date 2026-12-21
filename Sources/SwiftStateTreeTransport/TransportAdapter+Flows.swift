@@ -249,8 +249,9 @@ extension AdapterFlowBehavior {
                 }
                 return .accept(())
             } apply: { model, gated, _ in
-                let end = model.detachApply(gated.value)
-                return FlowOwing(gated.value, owes: [end.facts.player != nil ? .keeperLeave(end) : .endSessionKeys(end)])
+                let (end, endingKeys) = model.detachApply(gated.value)
+                return FlowOwing(gated.value, owes: [end.facts.player != nil ? .keeperLeave(end) : .endSessionKeys(end)],
+                                 endingKeys: endingKeys)
             }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
@@ -299,12 +300,12 @@ extension AdapterFlowBehavior {
     }
 
     /// The index of the lane links' `wait` gate in a flow on both lanes (`lane`, `membership`,
-    /// `queued`, `wait`): the link that honors an optional lane deadline (#1291).
-    static let laneWaitLink = 3
+    /// `wait`): the link that honors an optional lane deadline (#1291).
+    static let laneWaitLink = 2
 
     /// The index of the `wait` gate in a join start's flow, on its session's lane only (`lane`,
-    /// `queued`, `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
-    static let joinStartLaneWaitLink = 2
+    /// `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
+    static let joinStartLaneWaitLink = 1
 
     /// The lane links every membership item but a join's start begins with (#546 B3-3d D1):
     /// `lane` and `membership` (back to back in
@@ -345,17 +346,14 @@ extension AdapterFlowBehavior {
             }
     }
 
-    /// `queued` (the test hold `.membershipQueued`, after the places are taken and before the
-    /// gate) and `wait`, which opens once the item owns its lanes (`ownsLanes`).
+    /// `wait`, which opens once the item owns its lanes (`ownsLanes`). No hold between the
+    /// places and the gate (#546 B3-1c PR 4, plan D7): a test waits for an item's place as an
+    /// event (`AdapterTestPort.waitForLanes`).
     private static func queuedAndWait(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         flow
-            .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
-                await holds.at(.membershipQueued)
-                return item
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, item, _ in item }
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
                 if model.ownsLanes(item) { return .open(item) }
                 // #1291: an item with a deadline waits until its instant

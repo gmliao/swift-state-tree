@@ -233,18 +233,25 @@ struct FlipTimeoutCommitTests {
         await f.harness.keeper.forceShutdown()
     }
 
+    /// Parked behind another session's leave, which owns `.membership` at the keeper's leave
+    /// (#546 B3-1c PR 4 plan D7: no `queued` hold); the lane snapshot is the event.
     @Test("T7 A parked timeout counts once until its lane chain ends")
     func parkedCount() async throws {
         let f = try await TimeoutFixture()
+        _ = try await f.harness.join("q", session: "other")
         _ = try await f.admit()
         let fire = try #require(await f.adapter.flipTimeoutForTesting(f.session))
-        let gate = TestGate()
-        defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued) { await gate.arrive() }.hook)
+        let leave = TestGate()
+        defer { leave.open() }
+        await f.harness.keeper.installHolds(HoldRegistry.at(.leave) { await leave.arrive() })
+        let other = Task { await f.adapter.onDisconnect(sessionID: SessionID("other"), clientID: ClientID("other")) }
+        try #require(await leave.waitForArrivals(1), "control: the other session's leave never held")
         let pending = Task { await fire() }
-        try #require(await gate.waitForArrivals(1))
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "the timeout never parked behind the leave")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1)
-        gate.open()
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1, "the parked timeout counted more than once")
+        leave.open()
+        await other.value
         await pending.value
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
         await f.harness.keeper.forceShutdown()

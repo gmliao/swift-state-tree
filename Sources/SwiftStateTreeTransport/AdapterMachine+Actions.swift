@@ -85,35 +85,36 @@ extension AdapterMachine {
     }
 
     private mutating func retireAction(_ id: UInt64, _ turn: inout Turn<AdapterMachine>) {
-        guard let instance = actions.removeValue(forKey: id) else { return }
+        guard removeAction(id) else { return }
+        turn.end(.action(id))
+    }
+
+    /// The model part of an action's retirement: false when it was gone already.
+    @discardableResult
+    private mutating func removeAction(_ id: UInt64) -> Bool {
+        guard let instance = actions.removeValue(forKey: id) else { return false }
         actionsBySession[instance.sessionID]?.remove(id)
         if actionsBySession[instance.sessionID]?.isEmpty == true {
             actionsBySession.removeValue(forKey: instance.sessionID)
         }
-        turn.end(.action(id))
+        return true
     }
 
-    /// A disconnect's apply (#546 B3-1c PR 4, plan D3.2): marks the session's actions
-    /// `connectionEnded`, so no answer goes out from here on, and returns the awaiting ones for
-    /// its first answered entry to retire (an apply has no turn). A submitting action retires
-    /// when its submission arrives (`.actionSubmitted`).
-    mutating func markActionsConnectionEnded(_ sessionID: SessionID) -> [UInt64] {
+    /// A disconnect's apply (#546 B3-1c PR 4, plan D3.2), with no turn: marks every action of
+    /// the session `connectionEnded`, so none answers from here on, and retires the awaiting
+    /// ones from the model now. Their keys are returned for the commit to end in its own step
+    /// (#1679 `endingKeys`). A submitting action keeps its key until its submission arrives,
+    /// which retires it (`.actionSubmitted`).
+    mutating func retireActionsForDisconnect(_ sessionID: SessionID) -> (ended: Int, keys: [Key]) {
         let ids = actionsBySession[sessionID]?.sorted() ?? []
-        for id in ids { actions[id]?.connectionEnded = true }
-        return ids.filter { actions[$0]?.awaiting == true }
-    }
-
-    /// The disconnect's first answered entry: retires the apply's actions that are still
-    /// marked and awaiting. An action already retired (its result came) is skipped; an ID is
-    /// never looked up by session, so a reused session's actions are untouched.
-    mutating func retireDisconnectedActions(_ ids: [UInt64], _ turn: inout Turn<AdapterMachine>) -> Int {
-        var retired = 0
+        var keys: [Key] = []
         for id in ids {
-            guard let instance = actions[id], instance.connectionEnded, instance.awaiting else { continue }
-            retireAction(id, &turn)
-            retired += 1
+            actions[id]?.connectionEnded = true
+            guard actions[id]?.awaiting == true else { continue }
+            removeAction(id)
+            keys.append(.action(id))
         }
-        return retired
+        return (ids.count, keys)
     }
 
     /// A submit stays live until it reports whether there is a slot to consume.

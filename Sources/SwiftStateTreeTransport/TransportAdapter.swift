@@ -83,13 +83,6 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case syncLagClose
     /// A terminal lag close's Task (#332), after the transport's close returned.
     case syncLagClosed
-    /// The disconnect's detach worker, after the disconnect's entry took the mailbox and before
-    /// its `interimAct` (#1069, Codex D3 on #1623): a removal can be appended in between, since
-    /// the flow fence's read takes no mail.
-    case disconnectBeforeDetach
-    /// A membership item, after its place on its session's lane is taken (its chain's `queued`
-    /// link), before it waits for its turn: the event that it is queued (#531).
-    case membershipQueued
     /// Worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
     /// The FIFO consumer has reached the bound marker but has not registered the session.
@@ -281,7 +274,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 let run = startDisconnect(end)
                 Task {
                     defer { self.endHostWork(run.work) }
-                    await self.disconnectEnds(run)
+                    guard await self.disconnectEnds(run) else { return }
                     let failure = await self.leaveKeeper(run)
                     await self.finishDisconnectLeave(run, failure: failure)
                 }
@@ -290,6 +283,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 Task {
                     defer { self.endHostWork(run.work) }
                     await self.disconnectEnds(run)
+                }
+            case .disconnectsEnded(let keys):
+                // The land's permanent end (plan D6): each still-unanswered caller gets `.ended`
+                // here, in the handoff; its owed task, if any, finds its transfer gone.
+                for key in keys {
+                    guard let slot = disconnectSlots[key], slot.result == nil else { continue }
+                    slot.resume(with: .failure(MembershipItemRefused.ended))
                 }
             case let .flipTimedOut(session, ticket):
                 #if DEBUG
@@ -1784,6 +1784,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         } catch is DisconnectIgnored {
             // An older connection's disconnect, or one without a client: nothing ended.
             return
+        } catch where slot.result != nil {
+            // The land's permanent end answered it `.ended` (plan D6): that answer wins over the
+            // refused exit's.
+            return
         } catch {
             logger.error("❌ The disconnect's chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
@@ -1893,10 +1897,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// The task's first answered entry (`.disconnectEnds`), then the waiter's notify and its log,
     /// outside the core. A playerless end finishes here: its log, then its caller's answer.
-    private func disconnectEnds(_ run: DisconnectRun) async {
+    @discardableResult
+    private func disconnectEnds(_ run: DisconnectRun) async -> Bool {
         await JoinWorkContext.$current.withValue(run.work) {
             let end = run.end
-            _ = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket, flipArm: run.failed?.arm))
+            // A transfer the land's permanent end took (plan D6): its caller has `.ended`; no
+            // keeper call, no log, no second answer.
+            guard case .applied(true)? = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket)) else { return false }
             #if DEBUG
             traceActionsEnded(end.session, cause: "ownState", .count(end.facts.actionsEnded))
             #endif
@@ -1904,9 +1911,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 failed.notify()
                 logFailedJoin(end.session, reason: .disconnected)
             }
-            guard end.facts.player == nil else { return }
+            guard end.facts.player == nil else { return true }
             logger.info("Client disconnected (was not joined): session=\(end.session.rawValue)")
-            run.slot?.resume(with: .success(()))
+            if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
+            return true
         }
     }
 
@@ -1921,9 +1929,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     private func finishDisconnectLeave(_ run: DisconnectRun, failure: (any Error)?) async {
         await JoinWorkContext.$current.withValue(run.work) {
             guard let playerID = run.plan.playerID else { return }
-            let completed = modelQuery("leaveCompleted", .leaveCompleted(ticket: run.end.ticket, player: playerID))
-            logDisconnectLeave(run.plan, playerID, failure: failure, cleared: { if case .applied(true)? = completed { true } else { false } }())
-            run.slot?.resume(with: .success(()))
+            // A stale or ended ticket (plan D5, D6): nothing written, no log, no answer.
+            guard case .applied(true)? = modelQuery("leaveCompleted", .leaveCompleted(ticket: run.end.ticket, player: playerID)) else { return }
+            logDisconnectLeave(run.plan, playerID, failure: failure, cleared: true)
+            if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
         }
     }
 
@@ -2129,6 +2138,14 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Ends every session ticket, at the land's teardown: work still holding one (an initial
     /// sync) commits nothing for the destroyed land.
+    /// The land's permanent end (#546 B3-1c PR 4, plan D6): the closing latch, then `.landEnded`
+    /// on the core, before the teardown's ticket sweep. Only `onLandDestroyed` sends it; the
+    /// epoch-only sweep (`endSessionTicketsForTeardown` alone) never does.
+    func endMembershipForLand() {
+        landClosingLatch = true
+        _ = coreSend("landEnded", .landEnded)
+    }
+
     package func endSessionTicketsForTeardown() {
         teardownTicketEnds += 1
         // Z (§R6.3): latched before the core send, which steps pending mail first, so a join
