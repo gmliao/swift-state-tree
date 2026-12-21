@@ -58,7 +58,11 @@ struct LeaveChainHoldOutput: ResolverOutput {}
 /// Holds the OnLeave resolver of a session registered here (B3-1b's land-close case).
 private enum LeaveChainHold {
     static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+    /// Sessions whose OnLeave resolver throws (#546 B3-1c PR 4 D2: a keeper leave that fails).
+    static let failing = KeyedGates<SessionID, TestGate> { TestGate() }
 }
+
+private struct LeaveChainHoldFailure: Error {}
 
 struct LeaveChainHoldResolver: ContextResolver {
     typealias Output = LeaveChainHoldOutput
@@ -67,6 +71,7 @@ struct LeaveChainHoldResolver: ContextResolver {
         if let gate = LeaveChainHold.gates.registeredGate(ctx.sessionID) {
             await gate.arrive()
         }
+        if LeaveChainHold.failing.registeredGate(ctx.sessionID) != nil { throw LeaveChainHoldFailure() }
         return LeaveChainHoldOutput()
     }
 }
@@ -1427,6 +1432,55 @@ struct DisconnectFlowRowsTests {
         #expect(await f.adapter.membershipSessionIDs(for: p1) == [s2], "the player isn't bound to s2 alone")
         #expect(await f.entrySessionID(of: p1) == s2, "the old leave took the reconnect's entry")
         #expect(await f.adapter.isJoined(sessionID: s2))
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// D2: the leave's OnLeave resolver throws. The keeper applies OnLeave with the failure
+    /// (`KeeperLeaveFlowTests`), the completion runs once, the player's state is cleared and both
+    /// lanes are freed, so a following item runs. A keeper port error other than `landClosed`
+    /// isn't reachable through a live keeper; `landClosed` is `landClosesDuringOnLeaveResolver`.
+    @Test("D2: a leave whose OnLeave resolver fails still completes once and frees the lanes")
+    func failedKeeperLeaveCompletes() async throws {
+        let f = await RegisterSessionFixture()
+        let session = LeaveChainHold.failing.fresh { SessionID("leave-fails-\($0)") }
+        _ = LeaveChainHold.failing.gate(session)
+        let port = AdapterTestPort(adapter: f.adapter)
+        try await f.libraryJoin(session, c1, as: p1)
+        #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: session, clientID: c1) }, "the caller never returned")
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await f.keeper.currentState().leaves == 1, "OnLeave didn't apply once with its resolver's failure")
+        #expect(await f.adapter.membershipLanesForTesting().allFree, "a failed leave kept its lanes")
+        #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the failed leave's clear didn't run")
+        // A following item runs: another session's disconnect takes `.membership`.
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: self.s2, clientID: self.c2) })
+        #expect(await port.disconnectsDecided == 2)
+    }
+
+    /// D2: the caller's task is cancelled while the leave is held. The caller ignores the
+    /// cancel (`.ignoresCancel`): it returns only after the completion, which runs once.
+    @Test("D2: a cancelled caller still returns after the one completion")
+    func cancelledCallerWaitsForTheCompletion() async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        try await f.libraryJoin(s1, c1, as: p1)
+        let leave = TestGate()
+        defer { leave.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        // What the caller sees when it returns: OnLeave has run only if it waited for the
+        // completion. Mutant: let the cancel resume the caller (it returns with leaves == 0).
+        let disconnect = Task { [s1, c1] () -> Int in
+            await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+            return await f.keeper.currentState().leaves
+        }
+        try #require(await leave.waitForArrivals(1))
+        disconnect.cancel()
+        #expect(await port.leaveWork == 1)
+        leave.open()
+        try #require(await withinHangBound { _ = await disconnect.value }, "the cancelled caller never returned")
+        #expect(await disconnect.value == 1, "the cancelled caller returned before the completion")
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await f.keeper.currentState().leaves == 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
