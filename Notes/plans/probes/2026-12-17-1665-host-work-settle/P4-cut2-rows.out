@@ -1,0 +1,27 @@
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · Python 3.14.5
+anAnswerInTransitIsBusy: absent
+cancelledTickJoinFollowsKeeperOwnership: absent
+launchStaysBusyUntilKeeperIntake: absent
+refusalBeforeIntakeTransfersTheAnswer: absent
+rejectionAndThrowPreserveTheAnswer: absent
+reusedSessionHasIndependentAnswerCredits: absent
+finalReadRejectsAnInterveningTransfer: absent
+owedIdleWaitIgnoresAAndIncludesParkedB: absent
+anOpenedParkedHoldIsBusy: ['Tests/SwiftStateTreeTransportTests/FixtureSettleTests.swift:217:    func anOpenedParkedHoldIsBusy() async throws {']
+owedCallsKeepDecisionOrder: absent
+'enum StartOutcome': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:72:private enum StartOutcome: CaseIterable, Sendable { case success, denial, thrown, tick, cancelled }
+'func transit(': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:78:    func transit(_ outcome: StartOutcome) async throws {
+'func twoDirectStarts(': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:145:    func twoDirectStarts() async throws {
+'keeperJoinOutcomeBeforeReturn': Tests/SwiftStateTreeTransportTests/JoinEndFailureTests.swift:83:        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await inTransit.arrive() })
+'keeperJoinOutcomeBeforeReturn': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:98:        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await gate.arrive() })
+'keeperJoinOutcomeBeforeReturn': Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift:661:            .on(.keeperJoinOutcomeBeforeReturn, arrival: 1) { await completion.arrive() }.hook)
+'HoldRegistry.at(.join)': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:100:            await h.keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
+'HoldRegistry.at(.join)': Tests/SwiftStateTreeTransportTests/JoinStartSessionLaneTests.swift:123:        await f.keeper.installHolds(HoldRegistry.at(.join) { await held.arrive() })
+'HoldRegistry.at(.join)': Tests/SwiftStateTreeTransportTests/LandManagerSingleFlightTests.swift:554:        await container.keeper.installHolds(HoldRegistry.at(.join) { await joinGate.arrive() })
+'HoldRegistry.at(.join)': Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:855:        await f.keeper.installHolds(HoldRegistry.at(.join) { await keeperJoin.arrive() })
+'hostWork[.joinAnswer].busy == 0': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:116:            try #require(await h.adapter.hostWork[.joinAnswer].busy == 0, "the parked join's answer work wasn't handed to the keeper")
+'passes > 1': Tests/SwiftStateTreeTransportTests/JoinStartCommitTests.swift:175:        #expect(passes > 1)
+"join answer's work": Tests/SwiftStateTreeTestSupport/FixtureSettle.swift:123:                    return .hung(notIdle: ["join answer's work"])
+"join answer's work": Tests/SwiftStateTreeTestSupport/FixtureSettle.swift:149:                guard await within(bound, { await port.waitForJoinAnswerWorkAtRest() }) else { return .hung(notIdle: ["join answer's work"]) }
+"join answer's work": Tests/SwiftStateTreeTransportTests/FixtureSettleTests.swift:204:            #expect(await settle.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+"join answer's work": Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:327:/// It settles the whole fixture (#1626 b): a row's hold on the join answer's work must park

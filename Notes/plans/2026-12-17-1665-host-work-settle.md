@@ -1,6 +1,6 @@
 # Count host work in the turn core's settle check (#1665, #1666)
 
-Status: open · revision 1.1 · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after #1671 (#1625 B) merges. Recheck the entry and flush sites against that base.
+Status: open · revision 1.2 (cut 3 detail, at main `5cb39bdcc`) · design baseline `c60927c62`. This plan changes documentation only. Implementation starts after #1671 (#1625 B) merges. Recheck the entry and flush sites against that base.
 
 ## Decision and scope
 
@@ -134,9 +134,53 @@ Use the B-category outstanding predicate for `waitForJoinAnswerOwedIdleForTestin
 
 For cuts 2 and 3 run the fixture, join, takeover, held-event, routed, keeper-only leave and adapter core suites, plus the affected lints. Compare deterministic traces under controlled holds. Repeat affected diagnostic reads under load. Check the removed symbols and both PR descriptions' overlap notes.
 
+## Revision 1.2: cut 2's status and cut 3 in detail
+
+Cut 1 merged as #1692. Cut 2's mechanism merged inside #1725 (B3-1c PR 3), not as its own pull request. `.joinAnswer` work begins before `makeJoin`, and the keeper publishes `accepted()` and `replied()`. `joinAnswerPostOwed`, `parkTestHold` and `joinAnswerWorkBusy` are gone (P3). Cut 3 is what remains.
+
+### Cut 2's rows on main (P4)
+
+The rows landed under other names. A row is covered when a test makes the plan's required observation. Partial means some of it is missing.
+
+| Plan row | On main | Reading |
+|---|---|---|
+| A1 `anAnswerInTransitIsBusy` | `JoinAnswerOwnershipTests/transit(_:)`, every outcome | Partial. Held at `.keeperJoinOutcomeBeforeReturn`, it requires `hostWork.busy == 1` and `joinAnswerWork == 1`. The hung reason "join answer's work" is asserted elsewhere (`FixtureSettleTests`:204), not at this hold. |
+| A2 `cancelledTickJoinFollowsKeeperOwnership` | `transit(.tick)`, `transit(.cancelled)` | Partial. The tick case requires the handed-off answer outstanding but not busy, settled, then busy after the reply. Cancelling a caller whose join is held for its tick is not exercised. |
+| A3 `launchStaysBusyUntilKeeperIntake` | `transit(.cancelled)` | Partial. Held at the keeper's `.join` intake, it requires `joinAnswerWork == 1`. Queued and immediate intake are not forced separately. |
+| A4 `refusalBeforeIntakeTransfersTheAnswer` | none | Missing. `JoinEndFailureTests/landFailed()` refuses at a closed intake but reads no host work. Failed initialization is not exercised. |
+| A5 `rejectionAndThrowPreserveTheAnswer` | `transit(.denial)`, `transit(.thrown)`; `JoinEndFailureTests` (the identical-object row) | Covered. The error's identity, then `hostWork.outstanding == 0` after the settle. |
+| A6 `reusedSessionHasIndependentAnswerCredits` | `twoDirectStarts()` | Partial. One order, a denied start then a direct one. The reverse order is not exercised. |
+| A7 `finalReadRejectsAnInterveningTransfer` | `twoDirectStarts()` (`passes > 1`); the #1666c mutant in #1725 | Covered. |
+
+Closing #1666: its window (A1's busy-through-transit) is guarded by `transit(_:)` and the #1666 / #1666b / #1666c mutants killed in #1725. The partial and missing rows become a note on #1666. They don't gate cut 3: the follow-up span that cut 3 covers doesn't overlap the in-transit window.
+
+### Cut 3
+
+**Change.** `waitForJoinAnswerOwedIdleForTesting` keeps its name and its 49 test callers (P3; 26 in `JoinEndChainTests`, one in `DiffRunner.swift` in `SwiftStateTreeNIOTests`). Its body becomes the B-category outstanding predicate: `core.waitForSettle { $0.hostWork[.joinFollowUp].isComplete ? () : nil }`. `isComplete` is `outstanding == 0`, so parked work keeps the wait waiting, as the counter did. Delete `joinAnswerOwedInFlight`, `joinAnswerOwedIdleWaiters` and `joinAnswerOwedEnded()`. `beginHostWork(category: .joinFollowUp)` and its `defer` end, both in place since #1692, are unchanged.
+
+**Coverage.** The wait covers `.joinFollowUp` only, the same span as the counter. A's work is `hostWork[.joinAnswer]`; this wait leaves it out by design (B1). Callers that need A use `waitForJoinAnswerWorkAtRest` or the fixture settle.
+
+**Order.** No production order changes, and rule 6 is unchanged. The old waiters resumed in `joinAnswerOwedEnded()` at the task body's end. The new ones are answered by `endHostWork` in the body's `defer`: `hostWorkChanged` → `afterDelivery` runs synchronously outside a binding. Same actor job, one call later.
+
+**Keep.** The diagnostic "join answer's work" (`FixtureSettle`:123, :149), both fixture final reads, #1654's direct busy observation (`anOpenedParkedHoldIsBusy`), the scope of `settleExecutors`, and the checks the cut-3 outline lists.
+
+| Row | Required observation | Mutant |
+|---|---|---|
+| B1 `owedIdleWaitIgnoresAAndIncludesParkedB` (new) | A held at `.keeperJoinOutcomeBeforeReturn` with no B: the wait returns. Two Bs, one parked at an owed-leave hold that the settle accepts: the wait returns only after both end. | The whole snapshot (`hostWork.isComplete`) instead of the category: red, because A delays the wait. `busy == 0` / `isAtRest` instead of `isComplete`: red, because a parked B is ignored. |
+| B2 `anOpenedParkedHoldIsBusy` (exists, `FixtureSettleTests`:217) | Unchanged; it reruns. | — |
+| B3 `owedCallsKeepDecisionOrder` (new) | The owed calls' order on success, refusal, reconnect, supersede and teardown, read from the adapter trace under holds. No new post-commit wait. | End the host work before the leave (move the `defer`'s end to the task's start): the wait returns early, and a `JoinEndChainTests` row that reads the leave's effect after it goes red by assertion. |
+
+**Verification.** On the Mac: the build; the 11 Transport files from P3 and `DiffRunner` (NIO); `FixtureSettleTests`, `JoinStartCommitTests` and the lint suites. The implicit-order sweep (a wait mechanism is removed): those files once with `--no-parallel`, and one loaded run (parallel, twice) of `JoinEndChainTests` and `TakeoverRetiresOldSessionTests`. B1's two mutants and B3's mutant run in the cloud. If the run shows the swap also closes part of #1666's window, the row says so; the cut doesn't widen to chase it.
+
+**A/B: none.** The cut deletes one `Int` counter, a waiter array and their two updates on the follow-up task, beside the `beginHostWork`/`endHostWork` pair that already runs there since #1692. It adds nothing on a production path. The test wait moves to the core's settle waiter, which production never registers. This replaces the paired A/B that § Production cost asked of cut 3.
+
+**Order of work.** No code before B3-1c PR 4 merges; it edits the same adapter file.
+
 ## Probes
 
-Probes: none — revision 1.1 specifies mutations, cost measurements and a lint count. The original observations below are unchanged.
+Probes: P3-cut3-census and P4-cut2-rows for revision 1.2 (source census at main `5cb39bdcc`). Revision 1.1 specified mutations, cost measurements and a lint count; its observations below are unchanged.
 
 - [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P1-boundaries.md`](probes/2026-12-17-1665-host-work-settle/P1-boundaries.md) and [output](probes/2026-12-17-1665-host-work-settle/P1-boundaries.out) locate the shared pending count, separate settle checks, both reply drains and the existing A/B accounting sites. The source census identifies observation points without inferring runtime scheduling.
 - [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P2-transfer.md`](probes/2026-12-17-1665-host-work-settle/P2-transfer.md) and [output](probes/2026-12-17-1665-host-work-settle/P2-transfer.out) enumerate quiet observation pairs in a single handoff trace. Comparing progress rejects the pair spanning the transfer. The control also exposes the late reply mark and the open gate before cleanup. This is a model of the predicate, not a Swift execution trace.
+- [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P3-cut3-census.md`](probes/2026-12-17-1665-host-work-settle/P3-cut3-census.md) and [output](probes/2026-12-17-1665-host-work-settle/P3-cut3-census.out) list what cut 3 removes, the host-work begin and end that cut 1 left, and the wait's 49 test callers in 11 files across two test targets.
+- [`Notes/plans/probes/2026-12-17-1665-host-work-settle/P4-cut2-rows.md`](probes/2026-12-17-1665-host-work-settle/P4-cut2-rows.md) and [output](probes/2026-12-17-1665-host-work-settle/P4-cut2-rows.out) find none of the plan's A1–A7 names and one of B1–B3 (B2) on main, and locate the landed rows the § Cut 2's rows table reads.
