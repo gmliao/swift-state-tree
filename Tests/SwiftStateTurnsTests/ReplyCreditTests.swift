@@ -93,7 +93,7 @@ struct ReplyCreditTests {
         #expect(credit != nil)
         credit?.accept()
         credit = nil
-        #expect(mailbox.replyBackstopsForTesting == 1)
+        #expect(mailbox.replyBackstopCount == 1)
         #expect(mailbox.outstandingReplies == 1, "the terminal reply is replied mail until taken")
         #expect(mailbox.removeAll() == [.reply(.ended(nil, .released))])
         #expect(mailbox.outstandingReplies == 0)
@@ -105,7 +105,7 @@ struct ReplyCreditTests {
         var credit = mailbox.reserveReply(wake: noWake)
         credit?.post(.done(3))
         credit = nil
-        #expect(mailbox.replyBackstopsForTesting == 0)
+        #expect(mailbox.replyBackstopCount == 0)
         #expect(mailbox.removeAll() == [.reply(.done(3))])
     }
 
@@ -138,7 +138,7 @@ struct ReplyCreditTableTests {
         table.accept(9)
         #expect(mailbox.outstandingReplies == 0)
         #expect(table.reply(9, .done(9)))
-        #expect(table.countsForTesting == ReplyCreditTable<LeaveReply>.Counts())
+        #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts())
         #expect(mailbox.removeAll() == [.reply(.done(9))])
     }
 
@@ -149,7 +149,7 @@ struct ReplyCreditTableTests {
         table.register(1, try #require(mailbox.reserveReply(wake: noWake)))
         #expect(table.reply(1, .done(1)))
         #expect(!table.reply(1, .done(1)))
-        #expect(table.countsForTesting.withoutCredit == 1)
+        #expect(table.counts.withoutCredit == 1)
         #expect(mailbox.removeAll() == [.reply(.done(1))])
     }
 
@@ -162,16 +162,16 @@ struct ReplyCreditTableTests {
         table.accept(1)
         table.teardown()
         table.register(3, try #require(mailbox.reserveReply(wake: noWake)))
-        #expect(mailbox.replyBackstopsForTesting == 0, "a tier-2 answer reached the backstop")
+        #expect(mailbox.replyBackstopCount == 0, "a tier-2 answer reached the backstop")
         #expect(mailbox.removeAll() == [.reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown))])
         #expect(!table.reply(1, .done(1)), "an owed reply run after the teardown answered its credit")
-        #expect(table.countsForTesting == ReplyCreditTable<LeaveReply>.Counts(afterTeardown: 1))
+        #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(afterTeardown: 1))
     }
 
     @Test("rt4: an issuerless table's reply (a reevaluation keeper's) posts nothing, counted apart")
     func replayReplyPostsNothing() {
         let table = ReplyCreditTable<LeaveReply>(issuerless: true)
         #expect(!table.reply(5, .done(5)))
-        #expect(table.countsForTesting == ReplyCreditTable<LeaveReply>.Counts(issuerless: 1))
+        #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(issuerless: 1))
     }
 }

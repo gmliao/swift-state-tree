@@ -99,7 +99,7 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
 /// a bug (a second reply, or a request whose credit was never registered), and a test asserts
 /// that count stays 0.
 public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendable {
-    /// What a reply that found no credit was (`countsForTesting`).
+    /// What a reply that found no credit was (`counts`).
     public struct Counts: Sendable, Equatable {
         public var held = 0
         /// A live table's reply with no credit before its teardown: a bug.
@@ -121,7 +121,7 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
     private var credits: [UInt64: ReplyCredit<Reply>] = [:]
     private var tornDown = false
     private let issuerless: Bool
-    private var counts = Counts()
+    private var tally = Counts()
 
     /// `issuerless`: the replier has no issuer (a reevaluation keeper), so no credit is ever
     /// registered and its replies post nothing by design.
@@ -155,9 +155,9 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
     @discardableResult public func reply(_ token: UInt64, _ reply: Reply) -> Bool {
         let credit: ReplyCredit<Reply>? = lock.withLock {
             guard let credit = credits.removeValue(forKey: token) else {
-                if issuerless { counts.issuerless += 1 }
-                else if tornDown { counts.afterTeardown += 1 }
-                else { counts.withoutCredit += 1 }
+                if issuerless { tally.issuerless += 1 }
+                else if tornDown { tally.afterTeardown += 1 }
+                else { tally.withoutCredit += 1 }
                 return nil
             }
             return credit
@@ -179,10 +179,11 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
         for credit in left { credit.post(.replierEnded(.teardown)) }
     }
 
-    /// Tests: the credits held, and the replies that found no credit, by why.
-    public var countsForTesting: Counts {
+    /// The credits held, and the replies that found no credit, by why: diagnostics, and a test's
+    /// check that a live table's `withoutCredit` stays 0.
+    public var counts: Counts {
         lock.withLock {
-            var counts = counts
+            var counts = tally
             counts.held = credits.count
             return counts
         }

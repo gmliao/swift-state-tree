@@ -376,9 +376,13 @@ extension TurnActor {
     /// an ordinary answer, before the work that would post. A credit dropped unspent gives its
     /// slot back. While unspent, the credit holds this actor strongly, so its mail always has a
     /// core to step it (`MailCredit`).
+    /// A credit's wake, shared by `reserveMail()` and `reserveReply()`: the edge wake a post that
+    /// owns it starts, as `post`'s. While the credit is unspent it holds this actor strongly.
+    nonisolated var creditWake: @Sendable () -> Void { { Task { await self.ownJob(.edgeWake) } } }
+
     public nonisolated func reserveMail() -> MailCredit<M.Mail>? {
         guard let mailbox else { fatalError("TurnActor: reserveMail on an actor whose machine takes no mail") }
-        return mailbox.reserve(wake: { Task { await self.ownJob(.edgeWake) } })
+        return mailbox.reserve(wake: creditWake)
     }
 
     /// Tests: `post`, with `beforeAppend` awaited before the mailbox's critical section (its "was
@@ -1630,6 +1634,6 @@ extension TurnActor where M.Mail: RepliesTo {
     /// strongly through its wake, as `reserveMail()`'s does.
     public nonisolated func reserveReply() -> ReplyCredit<M.Mail.Reply>? {
         guard let mailbox else { fatalError("TurnActor: reserveReply on an actor whose machine takes no mail") }
-        return mailbox.reserveReply(wake: { Task { await self.ownJob(.edgeWake) } })
+        return mailbox.reserveReply(wake: creditWake)
     }
 }

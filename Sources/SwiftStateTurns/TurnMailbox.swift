@@ -187,8 +187,9 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return replyTransit + replyQueued
     }
 
-    /// Tests: how many reply credits were released unspent and posted their backstop.
-    package var replyBackstopsForTesting: Int {
+    /// How many reply credits were released unspent and posted their backstop (§5.4 tier 3): a
+    /// diagnostic, as `refusedCount` is; above 0, a replier's tiers 1 and 2 missed a path.
+    package var replyBackstopCount: Int {
         lock.lock()
         defer { lock.unlock() }
         return replyBackstops
