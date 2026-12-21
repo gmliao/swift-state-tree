@@ -442,6 +442,24 @@ struct JoinStartMappingTests {
         #expect(await f.keeper.currentState().leaves == 1)
     }
 
+    @Test("r18: a held CanJoin denial skips OnJoin and leaves no answer residue")
+    func heldDenialSkipsOnJoin() async throws {
+        let session = D1bHold.gates.fresh { SessionID("denied-\($0)") }
+        let gate = D1bHold.gates.gate(session)
+        defer { gate.open() }
+        let f = await JoinEndChainFixture(denies: true, heldSession: session)
+        _ = await f.transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1, within: testHangBound))
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(try await join.value == nil)
+        #expect(await f.keeper.currentState().joins == 0)
+    }
+
     @Test("r18: a refused concurrent start preserves the original join")
     func refusedStartUndoesItsHoldOnce() async throws {
         let f = await JoinEndChainFixture()
