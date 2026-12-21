@@ -1509,7 +1509,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
     /// The owing commit link, as an `.apply`.
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
-        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         .init(parts: parts.adding(label, owingApplyLink(label, apply), commits: true))
     }
@@ -1519,7 +1519,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
         _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         .init(parts: parts.adding(label, owingValidateLink(label, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
     }
@@ -1531,7 +1531,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         .init(parts: parts.adding(label, owingPrepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
@@ -1543,7 +1543,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
         _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
         run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         .init(parts: parts.adding(label, owingCarryingLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
@@ -1553,7 +1553,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits {
 extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == FlowNoFrame {
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
-        _ apply: @escaping @Sendable (inout M, Carried) -> FlowOwing<Next, M.Owed>
+        _ apply: @escaping @Sendable (inout M, Carried) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         self.apply(label, yields: yields, commits: commits) { host, _, carried in apply(&host, carried) }
     }
@@ -1562,7 +1562,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == Flo
         _ label: String, yields: Next.Type, commits: FlowTriggerCommit,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Carried, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Carried, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         self.validate(
             label, yields: yields, commits: commits, supersedes: supersedes, acquires: acquires,
@@ -1577,7 +1577,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == Flo
         _ prepare: @escaping @Sendable (M, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         self.prepare(
             label, resolving: resolving, yields: yields, commits: commits, deadline: deadline, runsIn: runsIn,
@@ -1593,7 +1593,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == Flo
         _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<Ask, Payload>,
         run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed>
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> FlowOwing<Next, M.Owed, M.Key>
     ) -> Flow<M, Origin, Call, Next, FlowTriggerCommitted, Signals> {
         self.prepare(
             label, resolving: resolving, yields: yields, carrying: carrying, commits: commits, deadline: deadline, runsIn: runsIn,
