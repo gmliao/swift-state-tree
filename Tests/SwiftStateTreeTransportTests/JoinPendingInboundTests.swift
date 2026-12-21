@@ -814,7 +814,7 @@ struct JoinPendingInboundTests {
         #expect(await handled.waitForArrivals(1), "the router finished the failed join")
         #expect(await h.container.keeper.playerCount() == 0, "the cleanup removed the keeper's player")
         // The router awaited the adapter's `onDisconnect` before that hold, and its leave chain's
-        // detach cleared the joining record (`endSessionOwnState`): read directly (#458).
+        // detach cleared the joining record (its `.endSession` step): read directly (#458).
         #expect(await !h.adapter.isJoining(h.session), "the failed join's record outlived the router's cleanup")
         // A frame after the failure reaches nothing.
         try await h.send("after")
@@ -878,7 +878,7 @@ struct JoinPendingInboundTests {
         try await h.joinPending()
         for tag in ["a", "b"] { try await h.send(tag) }
         await h.transport.handleDisconnection(sessionID: h.session)
-        // The disconnect's item (`endSessionOwnState`) fails the in-turn join and drops the deferred
+        // The disconnect's item (its `.endSession` step) fails the in-turn join and drops the deferred
         // frames, and the router's forward awaits that item (`adapter.onDisconnect`); the forward is
         // counted in the segment `handleDisconnection` returns from, so its end orders both reads.
         await h.router.waitForDisconnectForwardsForTesting()
@@ -923,7 +923,7 @@ struct JoinPendingInboundTests {
             await adapter.waitForInboundDrainForTesting(session)
         }
         #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "no record outlives the drain")
-        // The disconnect's item removed the drain's queue (`endSessionOwnState`); the forward wait above ended it.
+        // The disconnect's item removed the drain's queue (its `.endSession` step); the forward wait above ended it.
         #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil)
         // "a" was popped before the disconnect; "b" and "c" were not applied.
         let log = await h.log

@@ -114,7 +114,7 @@ extension AdapterMachine {
             return .tick(lagTick(at: turn.now, ended: endedNow))
         case .endSuperseded, .waiterCountForTesting, .lagTimerAfterPass,
              .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .joinAnswered, .takeJoinAnswer,
-             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .disconnectEnds, .leaveCompleted, .actionsEnd, .sessions, .endSession, .closeEnds, .teardownEnds, .closeInboundQueue, .finalClose, .writersDropped, .lagCloseEnd:
+             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .disconnectEnds, .leaveCompleted, .sessions, .endSession, .closeEnds, .teardownEnds, .closeInboundQueue, .finalClose, .writersDropped, .lagCloseEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }

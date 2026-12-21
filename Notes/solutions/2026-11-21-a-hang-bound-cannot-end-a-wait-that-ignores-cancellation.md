@@ -56,3 +56,11 @@ A bound alone isn't enough. The first version was `@discardableResult`, and revi
 - Mutants: remove `holds.at(.turnRecord)` or `holds.at(.ticklessJobPass)` from `LandKeeper`. The tests that wait for those holds fail by name within the bound, and the run ends.
 - Make the gate report success on a timeout. "A caller whose entry times out returns instead of parking at the next await" then fails by name instead of hanging.
 - Rule: when a wait can fail, return on that failure whenever something unbounded follows. A bounded wait whose failure is ignored only moves the hang one step later.
+
+## Recurrence: a deferred task's run counter (#1105)
+
+`TransportAdapter.waitForDeferredWriterDropsForTesting()` (row O6, `OutboundSplitTests.refusedNestedEntryFallsBackToATask`) parked on a plain `withCheckedContinuation` that only the deferred writer-drop task resumed. A mutant that deleted that task (#1711's mutant kit entry 5) left the continuation unresumed: the row's two `withinHangBound` waits each ran to the bound, and the suite's two-minute time limit reported the row, so the kill was a hang, not an assertion.
+
+The adapter now keeps the deferred tasks' handles (DEBUG), and the wait awaits each handle's end. It never waits for work that wasn't started. The row then reads the run counter directly and fails by assertion when the task skipped its answered entry.
+
+- Rule: when a test waits for work that the code under test may fail to start, wait for something that already exists (a task handle, an arrival at an open gate), then assert the effect. A wait that only the missing work can end turns the mutant's kill into a hang.

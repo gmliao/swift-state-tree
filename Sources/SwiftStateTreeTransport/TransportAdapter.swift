@@ -515,9 +515,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         case delivery(AdapterMachine.Output)
         /// A retire found sessions bound to the removed entry, before it ends any (the M11 row).
         case retireMatch(PlayerID, Epoch, [SessionID])
-        /// A session's actions were ended (`.actionsEnd`, the P6b and P12 rows): what the query
-        /// returned (nil when refused), then the session's action index and the action records
-        /// of the session, read right after, before the session's close is enqueued.
+        /// A session's actions were ended (an `.endSession` or `.endSuperseded` step, the P6b and
+        /// P12 rows): the step's count (nil when refused), then the session's action index and
+        /// the action records of the session, read right after, before the session's close is
+        /// enqueued.
         case actionsEnded(SessionID, cause: String, returned: Int?, index: [UInt64], records: [UInt64])
         /// A join answer's own-leave mark at work (the P6c row): its notice's retire found it and
         /// skipped (`byRetire`, `removed` false), or the leave's fallback after delivery removed
@@ -892,15 +893,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     var writersDroppedDeferred = 0
     /// Deferred writer drops whose task's answered entry ran (row O6).
     var writersDroppedLaterRuns = 0
-    var writersDroppedLaterWaiters: [CheckedContinuation<Void, Never>] = []
     #if DEBUG
     /// Tests (row O6): the drop handler's `checkedQuery` answers nil, as a refused nested entry.
     var writersDroppedRefusedForTesting = false
+    /// Tests (row O6): the deferred writer drops' tasks, so a row can wait for them to end
+    /// whether or not they ran the answered entry.
+    var writersDroppedLaterTasks: [Task<Void, Never>] = []
 
-    /// Tests (row O6): returns once every deferred writer drop's task has run.
+    /// Tests (row O6): returns once every deferred writer drop's task has ended. It never waits
+    /// for a task that wasn't made, so a row reads `writersDroppedLaterRuns` after it and fails
+    /// by assertion when a task skipped the entry (#1105).
     func waitForDeferredWriterDropsForTesting() async {
-        guard writersDroppedLaterRuns < writersDroppedDeferred else { return }
-        await withCheckedContinuation { writersDroppedLaterWaiters.append($0) }
+        while !writersDroppedLaterTasks.isEmpty {
+            await writersDroppedLaterTasks.removeFirst().value
+        }
     }
     #endif
     /// Deferred inbound frames dropped: their join failed, or their session ended first (#69).
@@ -3885,17 +3891,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         beforeReceive?(self)
         #endif
         _ = receiveAndQuery(.takeMailbox, in: domain)
-        // Hand protection to the failed session in the same segment that drops the mark.
+        // Hand protection from the mark to the failed session (#1732): set `ownLeaveReturned`
+        // first, then drop the mark, so one of them protects the session at every mailbox take.
+        // The query's own entry takes the mailbox first; a removal stepped there still finds the
+        // mark.
         afterDelivery { [sessionID = plan.sessionID] adapter in
+            // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
+            // membership (commit 4c); the failed check already is the step's.
+            adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID, entry: generation))
             let removed = adapter.ownEntryLeaves.remove(own) != nil
             #if DEBUG
             _ = adapter.adapterTraceForTesting?(.ownLeaveMark(own.player, own.generation, byRetire: false, removed: removed))
             #else
             _ = removed
             #endif
-            // Review N4 on #546 B3-1c PR 1: the entry check moves into the step with the
-            // membership (commit 4c); the failed check already is the step's.
-            adapter.sessionsQuery("ownEntryLeaveReturned", .markOwnLeaveReturned(sessionID, entry: generation))
         }
         guard let failure else { return }
         logJoinEndLeaveFailure(plan, failure)

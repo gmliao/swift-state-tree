@@ -1513,7 +1513,7 @@ struct RouterExitSettlesTheObligationTests {
 
 /// B3-3d plan §R6.2 rows r23h, at the close's own decision (Codex T on #1497): a close that ends
 /// an in-flight routed join takes its owed answer itself. The transport's disconnect that the
-/// close causes would also clear it (`endSessionOwnState`), so the forwarded disconnect is held
+/// close causes would also clear it (its `.endSession` step), so the forwarded disconnect is held
 /// before it reaches the adapter, and the obligation is read there.
 @Suite("A close that ends a routed join takes its answer at its decision (#546 B3-3d r23h)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinCloseTakesTheAnswerTests {
@@ -2214,7 +2214,25 @@ private extension TransportAdapter {
     }
 }
 
+/// #1732: how many parked notices were posted at the own-leave mark's removal.
+private final class OwnMarkPosts: Sendable {
+    let count = Mutex(0)
+}
+
 private extension TransportAdapter {
+    /// #1732: keeps the own leave's removal notice parked through the explicit take, then posts
+    /// it at the own-leave mark's removal, so it is pending at the handoff's entry.
+    func postParkedNoticesAtOwnMarkRemoval(_ notices: EntryNoticeHold, posted: OwnMarkPosts) {
+        beforeOwnLeaveReceiveForTesting = { _ in }
+        adapterTraceForTesting = { event in
+            if case .ownLeaveMark(_, _, byRetire: false, _) = event {
+                let count = notices.release()
+                posted.count.withLock { $0 += count }
+            }
+            return false
+        }
+    }
+
     /// P6c's no-notice arm: the removal notice is lost (dropped from the hold) at the same point.
     func dropOwnLeaveNotice(_ notices: EntryNoticeHold) {
         beforeOwnLeaveReceiveForTesting = { _ in _ = notices.park.takeAll() }
@@ -2295,6 +2313,41 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"])
         let retired = await adapter.sessionsRemovedByHost
         #expect(retired == 0)
+    }
+
+    /// #1732 (#1715 R2, a protection handoff): the own leave's removal notice is still pending
+    /// when the owed leave hands protection from its mark to the model's `ownLeaveReturned`. It is
+    /// posted at the mark's removal, the point a spent mailbox budget leaves it pending in
+    /// production. The handoff's own entry then takes it first. Protection must be held by exactly
+    /// one party at that take: the notice's retire finds the session protected and retires
+    /// nothing. Mutant: drop the mark before `.markOwnLeaveReturned` (the old order); the
+    /// retire then ends the session with 4018.
+    @Test("The owed leave hands protection to ownLeaveReturned before dropping its mark (#1732)")
+    func ownLeaveHandoffHoldsProtection() async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let leaving = TestGate(), ended = TestGate()
+        defer { leaving.open(); ended.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound))
+        let notices = adapter.holdEntryNoticesForTesting()
+        let posted = OwnMarkPosts()
+        await adapter.postParkedNoticesAtOwnMarkRemoval(notices, posted: posted)
+        leaving.open()
+        try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
+        await adapter.domain.waitForDelivery()
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        try #require(posted.count.withLock { $0 } == 1, "control: the own removal notice wasn't posted at the mark's removal")
+        #expect(await adapter.sessionsRemovedByHost == 0, "the pending own removal retired the session in the handoff")
+        let events = await connection.events
+        #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"], "\(events)")
     }
 }
 #endif
