@@ -114,10 +114,49 @@ package struct LeavePlan: FlowValue, Equatable {
     }
 }
 
+/// Who owns a lane (#546 B3-1c PR 4, plan D6): a live item, by its ID, or a disconnect's leave
+/// after its commit, by the item's ID as its ticket. An item's exit frees only its own `.item`;
+/// only the matching leave's completion (`leaveCompleted`) frees a `.leaving` owner.
+@PlainData
+package enum MembershipLaneOwner: Equatable, Sendable {
+    case item(UInt64)
+    case leaving(UInt64)
+}
+
+/// A disconnect's commit (#546 B3-1c PR 4, plan D1, D3): what its `detach` apply decided, owed to
+/// the host as `.keeperLeave` or `.endSessionKeys`. Plain data only: no handle, logger, closure, task or error.
+@PlainData
+package struct DisconnectEnd: Sendable {
+    /// The item's ID: the ticket of its transfer and, when it leaves, of its `.leaving` owners.
+    package let ticket: UInt64
+    /// The caller's key (its answer slot on the host), allocated before the begin.
+    package let key: UInt64?
+    package let session: SessionID
+    /// The disconnect's client, for the keeper leave by identity.
+    package let clientID: ClientID
+    /// The session's end, read and written in the apply (`AdapterSessions.endSession`).
+    package let facts: SessionEndFacts
+    /// The session's awaiting actions the apply marked `connectionEnded`: the first answered
+    /// entry (`.disconnectEnds`) retires those still marked and awaiting (plan D3.2).
+    package let actionIDs: [UInt64]
+}
+
+/// A committed disconnect not yet finished (plan D9): from its commit until its last answered
+/// entry. `acked` once its first entry (`.disconnectEnds`) ran: before that the host task may
+/// not exist yet, so the settle counts it (`pendingDisconnectTransfers`).
+@PlainData
+package struct DisconnectTransfer: Sendable, Equatable {
+    package let session: SessionID
+    /// A joined session's end: both lanes moved to `.leaving(ticket)` and a keeper leave is owed.
+    package let leaves: Bool
+    package let actionIDs: [UInt64]
+    package var acked: Bool = false
+}
+
 /// A lane's owner and its waiters, oldest first, by item ID.
 @PlainData
 package struct MembershipLane: Equatable {
-    package var owner: UInt64? = nil
+    package var owner: MembershipLaneOwner? = nil
     package var queue: [UInt64] = []
 
     package init() {}
@@ -198,6 +237,28 @@ extension AdapterMachine {
         flowEndStale(&turn)
     }
 
+    /// A joined disconnect's apply (plan D6): both lanes the item owns go to `.leaving(id)`
+    /// together, so its exit frees neither; only its leave's completion does.
+    mutating func transferLanesToLeaving(_ item: MembershipItem) {
+        precondition(ownsLanes(item) && !item.joinStart, "AdapterMachine: a leave transfer of lanes the item doesn't own")
+        sessionLanes[item.session]?.owner = .leaving(item.id)
+        landLane.owner = .leaving(item.id)
+    }
+
+    /// The leave's completion (plan D5): frees both `.leaving(ticket)` owners into the outbox,
+    /// together, only when both still name this ticket. False, and nothing written, otherwise.
+    mutating func freeLeavingLanes(_ ticket: UInt64, session: SessionID) -> Bool {
+        guard sessionLanes[session]?.owner == .leaving(ticket), landLane.owner == .leaving(ticket) else { return false }
+        sessionLanes[session]?.owner = nil
+        freedSessionLanes.append(session)
+        landLane.owner = nil
+        landLaneFreed = true
+        return true
+    }
+
+    /// Committed disconnects whose first answered entry hasn't run (plan D9, D13).
+    package var pendingDisconnectTransfers: Int { disconnectTransfers.values.count { !$0.acked } }
+
     /// Whether the session lane is free for an item to take at its first link.
     func sessionLaneIsFree(_ session: SessionID) -> Bool {
         sessionLanes[session]?.isFree ?? true
@@ -205,10 +266,10 @@ extension AdapterMachine {
 
     /// The session lane's link: take it when `free`, or queue for it.
     mutating func takeOrQueueSessionLane(_ item: MembershipItem, free: Bool) {
-        assert(landLane.owner != item.id && !landLane.queue.contains(item.id),
+        assert(landLane.owner != .item(item.id) && !landLane.queue.contains(item.id),
                "AdapterMachine: a session lane taken while holding .membership (the order is session, then .membership)")
         var lane = sessionLanes[item.session] ?? MembershipLane()
-        if free { lane.owner = item.id } else { lane.queue.append(item.id) }
+        if free { lane.owner = .item(item.id) } else { lane.queue.append(item.id) }
         sessionLanes[item.session] = lane
     }
 
@@ -217,10 +278,10 @@ extension AdapterMachine {
     /// join's end is no lane item (its answer is the credited `.joinAnswered`), so #1190's rule
     /// for it went with it. Only an item with its place on its session lane gets here.
     mutating func takeOrQueueLandLane(_ item: MembershipItem, free: Bool) {
-        assert(sessionLanes[item.session].map { $0.owner == item.id || $0.queue.contains(item.id) } == true,
+        assert(sessionLanes[item.session].map { $0.owner == .item(item.id) || $0.queue.contains(item.id) } == true,
                "AdapterMachine: .membership taken by an instance without its place on its session lane")
         if free {
-            landLane.owner = item.id
+            landLane.owner = .item(item.id)
             return
         }
         landLane.queue.append(item.id)
@@ -229,17 +290,19 @@ extension AdapterMachine {
     /// Whether `item` owns its lanes: its body may run. A join's start has only its session's
     /// lane (#546 B3-3d D1); every other item has both.
     func ownsLanes(_ item: MembershipItem) -> Bool {
-        guard sessionLanes[item.session]?.owner == item.id else { return false }
-        return item.joinStart || landLane.owner == item.id
+        guard sessionLanes[item.session]?.owner == .item(item.id) else { return false }
+        return item.joinStart || landLane.owner == .item(item.id)
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
-    /// waiter leaves the queue. The handoff is the epilogue's (`drainLanes`).
+    /// waiter leaves the queue. The handoff is the epilogue's (`drainLanes`). Only the item's own
+    /// `.item` owner is freed: a disconnect whose commit moved both lanes to `.leaving` keeps
+    /// them past its exit, until its leave completes (plan D6).
     mutating func releaseMembershipLane(_ hold: String, of item: MembershipItem) {
         switch hold {
         case MembershipHolds.session:
             guard var lane = sessionLanes[item.session] else { return }
-            if lane.owner == item.id {
+            if lane.owner == .item(item.id) {
                 lane.owner = nil
                 freedSessionLanes.append(item.session)
             } else {
@@ -247,7 +310,7 @@ extension AdapterMachine {
             }
             sessionLanes[item.session] = lane
         case MembershipHolds.land:
-            if landLane.owner == item.id {
+            if landLane.owner == .item(item.id) {
                 landLane.owner = nil
                 landLaneFreed = true
             } else {
@@ -271,14 +334,14 @@ extension AdapterMachine {
                     continue
                 }
                 let next = lane.queue.removeFirst()
-                lane.owner = next
+                lane.owner = .item(next)
                 sessionLanes[session] = lane
                 flowRelease(where: { $0 == .lane(next) }, &turn)
             } else {
                 landLaneFreed = false
                 guard landLane.owner == nil, !landLane.queue.isEmpty else { continue }
                 let next = landLane.queue.removeFirst()
-                landLane.owner = next
+                landLane.owner = .item(next)
                 // The waiter parks on one key for both lanes; its gate re-checks both.
                 flowRelease(where: { $0 == .lane(next) }, &turn)
             }

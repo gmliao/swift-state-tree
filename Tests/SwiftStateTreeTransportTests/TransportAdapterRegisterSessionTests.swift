@@ -421,7 +421,7 @@ struct B3LanePlacesTests {
         try #require(await queued.waitForArrivals(2))
         let firstPlace = await f.adapter.membershipLanesForTesting()
         #expect(firstPlace.land.owner != nil)
-        #expect(firstPlace.sessions[s1]?.queue.first == firstPlace.land.owner)
+        #expect(firstPlace.sessions[s1]?.queue.first.map { MembershipLaneOwner.item($0) } == firstPlace.land.owner)
         let second = Task { await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
         try #require(await queued.waitForArrivals(3))
         let lanes = await f.adapter.membershipLanesForTesting()

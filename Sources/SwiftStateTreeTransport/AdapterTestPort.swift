@@ -40,6 +40,9 @@ extension AdapterMachine {
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
         guard !view.hasMail else { return nil }
+        // A committed disconnect whose first answered entry hasn't run (plan D9): its task may
+        // not be visible as host work yet.
+        guard view.machine.pendingDisconnectTransfers == 0 else { return nil }
         guard view.untrackedEffects - view.parkedUntracked == 0 else { return nil }
         guard !view.hasLiveKey(where: { !isLiveAtRest($0) }) else { return nil }
         return .settled
@@ -149,6 +152,8 @@ package struct AdapterTestPort: Sendable {
 extension HostWorkCategory {
     static let joinAnswer = HostWorkCategory()
     static let joinFollowUp = HostWorkCategory()
+    /// A disconnect's owed work (#546 B3-1c PR 4, plan D9): from its launch until its task exits.
+    static let leave = HostWorkCategory()
 }
 
 enum JoinWorkContext {

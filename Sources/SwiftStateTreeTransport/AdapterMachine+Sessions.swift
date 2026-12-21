@@ -635,6 +635,18 @@ package struct SessionEndFacts: Sendable {
 }
 
 extension AdapterSessions {
+    /// Whether a disconnect of `generation` is an older connection's (plan D2's predicate, shared
+    /// by `endSession` and the disconnect's `validate`): a later connection under the ID took over
+    /// (#911); or, with none registered, a later connection's join is in flight (its record holds
+    /// that generation). A nil generation is unfenced.
+    package func isOlderConnection(_ s: SessionID, generation: UInt64?) -> Bool {
+        guard let generation else { return false }
+        if let current = connectionGenerations[s], current != generation { return true }
+        if connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
+           record.isLive ? generation != own : generation < own { return true }
+        return false
+    }
+
     /// A session's end, one step: the disconnect's checks (an older connection's disconnect
     /// changes nothing: nil), the attempt's left mark, the unbind, and the session's own state.
     /// `marksAttemptLeft` false: a join end's undo, which neither checks nor marks.
@@ -652,13 +664,7 @@ extension AdapterSessions {
             guard players[s] == entry.player, admittedTickets[s] == .entry(entry.generation),
                   joining[s]?.inTurn.ownLeaveReturned != true else { return nil }
         }
-        if marksAttemptLeft, let generation {
-            // A later connection under the ID took over (#911); or, with none registered, a
-            // later connection's join is in flight (its record holds that generation).
-            if let current = connectionGenerations[s], current != generation { return nil }
-            if connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
-               record.isLive ? generation != own : generation < own { return nil }
-        }
+        if marksAttemptLeft, isOlderConnection(s, generation: generation) { return nil }
         let attempt = joinAttempts[s]
         var startedKey: UInt64?
         if marksAttemptLeft, var record = attempt, !record.left, record.matches(generation) {

@@ -215,10 +215,6 @@ extension LinkWorkerAwaitLint {
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
         Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
-        Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
-        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
-        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
-        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
         Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 2 and PR 4 (the lane links flipTimeout and disconnect share; the later one removes it)"),
     ]
 
@@ -358,7 +354,7 @@ struct LinkWorkerAwaitLintTests {
 
     @Test("The repository: every link worker's await is sanctioned or a frozen interim site")
     func repository() throws {
-        #expect(LinkWorkerAwaitLint.interim.count == 8)
+        #expect(LinkWorkerAwaitLint.interim.count == 4)
         let files = try swiftFiles(under: linkWorkerLintRepositoryRoot, in: ["Sources"]).map { path in
             (path, try String(contentsOf: linkWorkerLintRepositoryRoot.appendingPathComponent(path), encoding: .utf8))
         }
@@ -680,6 +676,12 @@ extension LinkWorkerAwaitLint {
             CommandTasks(tasks: [[]], why: "Hand the decided element to the writer; the writer's ceiling line runs in its own job with no await (#1705, 0b G1); its refusal fallback is the adapter's detached close (a launcher below)"),
         CommandKey(path: adapterPath, command: "droppedWriterClose"):
             CommandTasks(tasks: [], why: "Only the adapter's detached close by ID (a launcher below)"),
+        CommandKey(path: adapterPath, command: "keeperLeave"):
+            CommandTasks(tasks: [["self.disconnectEnds", "self.leaveKeeper", "self.finishDisconnectLeave"]],
+                         why: "#546 B3-1c PR 4 (plan D4): two ticket-checked answered entries into the adapter's own core around the keeper leave port, wrapped so it can't throw"),
+        CommandKey(path: adapterPath, command: "endSessionKeys"):
+            CommandTasks(tasks: [["self.disconnectEnds"]],
+                         why: "#546 B3-1c PR 4 (plan D4): a playerless end's one ticket-checked answered entry"),
     ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
     static let interimCommands: [CommandKey: CommandTasks] = [:]

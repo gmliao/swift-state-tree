@@ -11,8 +11,8 @@ import SwiftStateTurns
 package enum AdapterFlows {
     /// The lag timer's sync request: a ticket, then a sync under it.
     package static let lagSync = "lagSync"
-    /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
-    /// and the last link.
+    /// A disconnect's chain (#546 B3-1c PR 4): its lanes, then `detach`, the commit and the last
+    /// link; the keeper leave is owed work after it.
     package static let disconnect = "disconnect"
     /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
     /// the last link.
@@ -40,17 +40,6 @@ package struct AdapterAccess {
     /// One sync-only turn on the keeper under `ticket` (`AdapterKeeperPort.syncTurnNow`).
     package func syncTurnNow(reason: SyncTurnReason, ticket: SyncTurnTicket) -> InTurnSyncResult {
         adapter.assumeIsolated { $0.keeperSyncTurnNow(reason: reason, ticket: ticket) }
-    }
-
-    /// A disconnect's first part, on the adapter's state (`disconnectDetach`, B3-1b's interim:
-    /// the state stays on the actor until B3-1c, reached only through fenced acts).
-    package func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
-        adapter.assumeIsolated { $0.disconnectDetach(sessionID: sessionID, clientID: clientID, generation: generation) }
-    }
-
-    /// A disconnect's clear after the keeper's leave (`disconnectClear`, G6's re-read).
-    package func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
-        adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
 }
 
@@ -154,7 +143,7 @@ package final class AdapterFlowBehavior: Sendable {
         let holds = holds
         var set = FlowSet<AdapterMachine>()
         lagSyncStart = set.add(Self.lagSync(holds: holds))
-        disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
+        disconnectStart = set.add(Self.disconnect(holds: holds))
         joinStartStart = set.add(Self.joinStart(transport: transport, holds: holds))
         flipTimeoutStart = set.add(Self.flipTimeout(holds: holds))
         definitions = set.definitions
@@ -244,35 +233,25 @@ extension AdapterFlowBehavior {
             .end()
     }
 
-    /// A disconnect's leave chain (B3-1b, plan §3.1.2 "Leave"): its session's lane and
-    /// `.membership` (held across OnLeave, as main's queue was), then
-    /// - `detach`: a fenced act runs the disconnect's synchronous first part on the adapter's
-    ///   state and returns the keeper leave to make;
-    /// - `keeperLeave`, the commit and the last link: its worker awaits the keeper's leave
-    ///   through the keeper port, then clears the player's state in one fenced act that re-reads
-    ///   membership (G6).
-    ///
-    /// The interim exception to the reentrancy rule (Review on B3-1b): `keeperLeave`'s worker
-    /// resumes after an await and acts on actor state, fenced by the flow's seam, until B3-1c
-    /// moves the state into the model and the clear becomes the result link's apply. An ended
-    /// flow's worker acts on nothing: its clear doesn't run (the core's end; the teardown
-    /// doesn't end disconnects).
-    static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+    /// A disconnect's chain (#546 B3-1c PR 4, plan D1): its session's lane and `.membership`,
+    /// then `detach`, one owing validate link and the commit: with both lanes held it decides
+    /// (plan D2) and applies the session's end in the model (`detachApply`). A joined session's
+    /// lanes go to its leave (`.leaving`), which keeps them past this exit, through the keeper's
+    /// leave, until `.leaveCompleted`; the leave and the rest of the end are the owed
+    /// `.keeperLeave` (or `.endSessionKeys` without a player). No wait between the decision and its apply; the flow ends at commit.
+    static func disconnect(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self), holds: holds)
-            .prepare("detach", resolving: LeavePlan.self, yields: LeavePlan.self) { _, gated in gated.value } run: { item, worker in
-                let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
-                                     memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
-                guard let clientID = item.clientID else { return none }
-                await holds.at(.disconnectBeforeDetach)
-                return await worker.interimAct { access in
-                    access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
-                } ?? none
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
-            .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
-                guard plan.playerID != nil else { return false }
-                let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
-                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, cleared, _ in cleared }
+            .validate("detach", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<Void> in
+                let item = gated.value
+                guard item.clientID != nil else { return .refuse(DisconnectIgnored.noClient) }
+                guard !model.sessions.isOlderConnection(item.session, generation: item.generation) else {
+                    return .refuse(DisconnectIgnored.olderConnection)
+                }
+                return .accept(())
+            } apply: { model, gated, _ in
+                let end = model.detachApply(gated.value)
+                return FlowOwing(gated.value, owes: [end.facts.player != nil ? .keeperLeave(end) : .endSessionKeys(end)])
+            }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`_onDisconnectImpl`).

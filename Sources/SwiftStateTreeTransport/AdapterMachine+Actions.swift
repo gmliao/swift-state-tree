@@ -93,6 +93,29 @@ extension AdapterMachine {
         turn.end(.action(id))
     }
 
+    /// A disconnect's apply (#546 B3-1c PR 4, plan D3.2): marks the session's actions
+    /// `connectionEnded`, so no answer goes out from here on, and returns the awaiting ones for
+    /// its first answered entry to retire (an apply has no turn). A submitting action retires
+    /// when its submission arrives (`.actionSubmitted`).
+    mutating func markActionsConnectionEnded(_ sessionID: SessionID) -> [UInt64] {
+        let ids = actionsBySession[sessionID]?.sorted() ?? []
+        for id in ids { actions[id]?.connectionEnded = true }
+        return ids.filter { actions[$0]?.awaiting == true }
+    }
+
+    /// The disconnect's first answered entry: retires the apply's actions that are still
+    /// marked and awaiting. An action already retired (its result came) is skipped; an ID is
+    /// never looked up by session, so a reused session's actions are untouched.
+    mutating func retireDisconnectedActions(_ ids: [UInt64], _ turn: inout Turn<AdapterMachine>) -> Int {
+        var retired = 0
+        for id in ids {
+            guard let instance = actions[id], instance.connectionEnded, instance.awaiting else { continue }
+            retireAction(id, &turn)
+            retired += 1
+        }
+        return retired
+    }
+
     /// A submit stays live until it reports whether there is a slot to consume.
     mutating func endActions(_ sessionID: SessionID, _ turn: inout Turn<AdapterMachine>) -> Int {
         let ids = actionsBySession[sessionID]?.sorted() ?? []

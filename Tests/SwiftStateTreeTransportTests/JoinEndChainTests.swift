@@ -631,9 +631,10 @@ extension JoinStartMappingTests {
             // session is still connected.
             let lanes = await f.adapter.membershipLanesForTesting()
             let lane = lanes.sessions[f.session]
-            let start = try #require(lane?.owner, "the start doesn't own its session's lane during the map")
+            let owner = try #require(lane?.owner, "the start doesn't own its session's lane during the map")
+            guard case .item(let start) = owner else { Issue.record("the start's lane is owned by a leave: \(owner)"); return }
             #expect(lane?.queue.count == 1, "the session's lane holds \(lane?.queue.count ?? 0) waiters, not the disconnect alone")
-            #expect(lanes.land.owner != start && !lanes.land.queue.contains(start), "the start holds a place on the land's lane")
+            #expect(lanes.land.owner != .item(start) && !lanes.land.queue.contains(start), "the start holds a place on the land's lane")
             #expect(await f.adapter.isConnected(sessionID: f.session))
         }
         gate.open()
