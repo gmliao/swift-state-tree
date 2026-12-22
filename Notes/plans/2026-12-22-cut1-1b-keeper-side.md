@@ -47,6 +47,7 @@ Status: open · revision 0.3 (1b-2's pull request: what an intake that runs late
   - the empty-room timer counts it as a join in flight (`hasJoinInFlight`);
   - a takeover its intake starts is driven in the flow's step too. A tick can come between two release batches (64 waits each), so a player can be in by then. From the source; the row sets that entry by hand;
   - the gate's key is released in arrival order, so the later of one player's two joins wins.
+  - the harness settles wait while a released input is left for a later batch (`TurnSettleView.hasReleasedInput`, Review): with 100 joins on a tick land the keeper's settle answered while 36 still waited for their intake;
   - Left for 1b-4, which has the first path to it: `accept()` (G7) has to count a join parked here.
 - **The initialization wait, for an end: none.** An attempt's own join waits at that gate, so until the initialization ends there is no entry to leave. The end ends the waiting join (`voided`), or finds nothing. A host's leave keeps the facade's wait.
 - **The `.join` and `.leave` holds stay with the calls.** Most leaves aren't flows (G4), so a mailed end has no gate to hold it at. This replaces #1746's G3 for 1b: no test file moves here. In mail mode a row holds the OnLeave resolver when it needs a leave in progress. A row that needs the end not yet taken needs another way in; #1746's census P7 lists those before 1c.
@@ -76,7 +77,7 @@ Each drives the keeper directly, with one mutant. The keeper suites also run thr
 
 | Row | Pins | Mutant |
 |---|---|---|
-| k0 | E during the initialization, its own join parked at the gate: `voided`, one reply; and with no join there, `nothing` | E waits for the initialization |
+| k0 | E during the initialization, its own join parked at the gate: `voided`, one reply; and with no join there, `nothing`. A parked join that is ended while another parked join and a plain initialization caller wait on the same key: those two keep their order and get their own answers (1b-4) | E waits for the initialization |
 | k1 | J posted right after the attach, before the initialization ended, waits at the gate and is answered once | the begin skips the gate |
 | k2 | an initialization that fails: J is answered `landShuttingDown`, and counted as refused before intake | the failure isn't mapped |
 | k3 | E ends J parked for its tick: `voided`, before any tick, never inserted (j3) | E only wakes the join, as today's void does |

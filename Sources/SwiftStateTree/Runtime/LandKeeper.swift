@@ -5183,7 +5183,7 @@ extension KeeperModel {
     /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
     /// join instance ends (`flowReleaseAcquired`), and the joins still waiting for the
     /// initialization, whose record comes with intake (#546 1b-2).
-    var hasJoinInFlight: Bool { !membership.joinAttempts.isEmpty || flows.records.values.contains { $0.value is KeeperJoinFlowCall } }
+    var hasJoinInFlight: Bool { !membership.joinAttempts.isEmpty || !joinsAwaitingIntake.isEmpty }
 
     /// A refused join starts a fresh delay (#1306). A leave that already armed a timer
     /// restarts it only if a firing was ignored. In either case the last join, leave or

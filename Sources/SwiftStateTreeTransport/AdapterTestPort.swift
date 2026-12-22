@@ -42,7 +42,7 @@ extension AdapterMachine {
     /// debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
-        guard !view.hasMail else { return nil }
+        guard !view.hasMail, !view.hasReleasedInput else { return nil }
         // A committed disconnect's owed work (plan D9, #1740 Q1): the disconnect's flow ended at
         // its commit, so no live key stands for it, only its host work, begun in the hand-off.
         // Parked work counts as at rest (`AdapterTestPort.parked`).

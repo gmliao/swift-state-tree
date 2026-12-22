@@ -36,7 +36,7 @@ private struct InitGateState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
-private func makeInitGateLand(key: Int, fails: Bool) -> LandDefinition<InitGateState> {
+private func makeInitGateLand(key: Int, fails: Bool, tick: Bool) -> LandDefinition<InitGateState> {
     Land("init-gate", using: InitGateState.self) {
         Rules {
             OnJoin { (state: inout InitGateState, ctx: LandContext) in
@@ -51,16 +51,17 @@ private func makeInitGateLand(key: Int, fails: Bool) -> LandDefinition<InitGateS
                 state.log.append("init")
             }
         }
+        if tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
     }
 }
 
 @Suite("#546 1b-2: a join waits for the initialization in its flow", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct JoinInitializationGateTests {
     /// A keeper whose initialization is held in its resolver.
-    private static func held(fails: Bool = false) async throws -> (keeper: LandKeeper<InitGateState>, core: LiveLandTurns, gate: TestGate) {
+    private static func held(fails: Bool = false, tick: Bool = false) async throws -> (keeper: LandKeeper<InitGateState>, core: LiveLandTurns, gate: TestGate) {
         let key = InitGates.keys.freshKey()
         let keeper = LandKeeper<InitGateState>( // keeper-entry: allow the row holds the initialization, which the harness waits for
-            definition: makeInitGateLand(key: key, fails: fails), initialState: InitGateState(), autoStartLoops: false,
+            definition: makeInitGateLand(key: key, fails: fails, tick: tick), initialState: InitGateState(), autoStartLoops: false,
             landID: "init-gate:\(UUID().uuidString)")
         let gate = InitGates.keys.gate(key)
         try #require(await gate.waitForArrivals(1), "the initialization never ran")
@@ -124,6 +125,43 @@ struct JoinInitializationGateTests {
         #expect(await Self.answer(older) == "\(JoinError.superseded)")
         #expect(await Self.answer(newer) == "joined")
         #expect(await keeper.currentState().log == ["init", "join p1 c2"])
+        #expect(await withinHangBound { await keeper.forceShutdown() })
+    }
+
+    /// The gate of 100 at once, past the core's 64 releases in a batch. Mutant: intake refuses the
+    /// joins behind the first 64.
+    @Test("100 joins that waited are taken in arrival order, and one player's later join wins over its first")
+    func aHundredWaitingJoins() async throws {
+        let (keeper, core, gate) = try await Self.held()
+        defer { gate.open() }
+        let players = (0 ..< 99).map { "p\($0)" } + ["p0"]
+        var joins: [Task<String, Never>] = []
+        for (i, player) in players.enumerated() { joins.append(try await Self.park(player, "c\(i)", on: core, behind: i)) }
+        gate.open()
+        var answers: [String] = []
+        for join in joins { answers.append(await Self.answer(join)) }
+        #expect(answers == ["\(JoinError.superseded)"] + Array(repeating: "joined", count: 99))
+        #expect(await keeper.currentState().log == ["init"] + (1 ..< 100).map { "join \(players[$0]) c\($0)" })
+        #expect(await withinHangBound { await keeper.forceShutdown() })
+    }
+
+    /// One batch steps 64 released waits. On a tick land the joins then wait for their tick, which
+    /// the settle doesn't count, so only the core's own queue shows the ones left. Mutant: the
+    /// settle doesn't read `hasReleasedInput`; it answers with 1 of 65, and 36 of 100, still
+    /// waiting for their intake.
+    @Test("the keeper isn't settled while a released join waits for a later batch", arguments: [65, 100])
+    func notSettledBetweenBatches(count: Int) async throws {
+        let (keeper, core, gate) = try await Self.held(tick: true)
+        defer { gate.open() }
+        for i in 0 ..< count { _ = try await Self.park("p\(i)", "c\(i)", on: core, behind: i) }
+        let settled = Task {
+            await core.waitForSettle { view in
+                KeeperModel.harnessSettle(view) == .settled ? [view.machine.joinsAwaitingIntake.count, view.machine.pendingItems.count] : nil
+            }
+        }
+        gate.open()
+        guard case .finished(.success(let left)) = await raceDeadline(.seconds(10), { await settled.value }) else { Issue.record("never settled"); return }
+        #expect(left == [0, count], "waiting for intake, and for the tick")
         #expect(await withinHangBound { await keeper.forceShutdown() })
     }
 

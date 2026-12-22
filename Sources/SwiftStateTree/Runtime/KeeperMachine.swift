@@ -1503,7 +1503,13 @@ extension KeeperModel {
         }
         // The one end hook of the join rows (c1): an attempt with no record left, and not waiting
         // for the initialization, before its intake makes one (#546 1b-2).
-        let ended = behavior.flowReads?.pruneJoinRows(live: { membership.joinAttempts[$0] != nil || joinAwaitsIntake($0) }) ?? 0
+        // The waiting ones are collected once, and only when some row has no record.
+        var awaiting: Set<UInt64>?
+        let ended = behavior.flowReads?.pruneJoinRows(live: { attempt in
+            if membership.joinAttempts[attempt] != nil { return true }
+            if awaiting == nil { awaiting = joinsAwaitingIntake }
+            return awaiting?.contains(attempt) == true
+        }) ?? 0
         // Intake, validation and resolver refusals all end a join row here (#1306).
         // A committed join has inserted its player and cancelled the timer.
         if ended > 0, players.isEmpty, behavior.ops.config.destroyWhenEmptyAfter != nil {
