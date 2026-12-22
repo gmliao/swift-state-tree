@@ -2371,7 +2371,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
-    /// The timer's admission waits its turn on the session and membership lanes.
+    /// The timer's admission waits its turn on its session's lane.
     private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.flipTimeout = true

@@ -622,7 +622,7 @@ struct AdapterLeaveChainTests {
         // the resolver is held, so the shutdown is awaited, then the resolver is released.
         await f.keeper.forceShutdown()
         resolverGate.open()
-        await disconnect.value
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect's caller never returned")
         #expect(await f.keeper.currentState().leaves == 0, "OnLeave applied on a closed land")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear didn't run")
@@ -1253,6 +1253,7 @@ struct DisconnectPermanentEndTests {
         #expect(await port.disconnectsEndedDelivered == 2, "the callers weren't both answered .ended in the handoff")
         #expect(await withinHangBound { await disconnect.value }, "A's caller didn't return")
         #expect(await withinHangBound { await queuedDisconnect.value }, "B's queued caller didn't return")
+        try #require(await withinHangBound { _ = try? await start.value }, "the start's caller never returned")
         #expect(try await start.value == nil, "the start behind the held leave ran")
         // #1740 F3: no lane entry at all, not only free ones (the latched drain drops them).
         let atEnd = await f.adapter.membershipLanesForTesting()
@@ -1319,9 +1320,9 @@ struct DisconnectPermanentEndTests {
         await f.adapter.endSessionTicketsForTeardown()
         #expect(await port.disconnectsDecided == 1, "the epoch-only sweep granted B")
         leave.open()
-        await disconnect.value
+        #expect(await withinHangBound { await disconnect.value }, "A's caller never returned")
         #expect(await withinHangBound { await port.waitForDisconnectsDecided(2) }, "B didn't run after A's leave")
-        await queued.value
+        #expect(await withinHangBound { await queued.value }, "B's caller never returned")
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await f.keeper.currentState().leaves == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
@@ -1499,7 +1500,7 @@ struct DisconnectFlowRowsTests {
         try #require(await keeperJoin.waitForArrivals(1), "control: the reconnect's join never reached the keeper")
         if leaveFirst {
             leave.open()
-            await disconnect.value
+            #expect(await withinHangBound { await disconnect.value }, "the old leave's caller never returned")
             keeperJoin.open()
         } else {
             keeperJoin.open()
@@ -1507,7 +1508,7 @@ struct DisconnectFlowRowsTests {
             try #require(await f.adapter.membershipSessionIDs(for: p1) == [s2], "control: s2 isn't the bound survivor before the old leave goes on")
             try #require(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "control: no sync cache before the old leave goes on")
             leave.open()
-            await disconnect.value
+            #expect(await withinHangBound { await disconnect.value }, "the old leave's caller never returned")
             // D4, read before anything can sync again: the old leave's completion re-reads the
             // player's live sessions, finds s2, and keeps the player's state. Mutant: clear
             // unconditionally, in `leaveCompleted` and in the flush's own re-read (K2-M1). Only
@@ -1705,7 +1706,7 @@ struct DisconnectFlowRowsTests {
         }
         try #require(await keeperJoin.waitForArrivals(1), "control: the rejoin never reached the keeper")
         leave.open()
-        await disconnect.value
+        #expect(await withinHangBound { await disconnect.value }, "the old leave's caller never returned")
         #expect(await f.adapter.getPlayerSlot(for: p1) == slot, "the leave's clear released the in-flight join's slot")
         keeperJoin.open()
         #expect(try await join.value != nil)

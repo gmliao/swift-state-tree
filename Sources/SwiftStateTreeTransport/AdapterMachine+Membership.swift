@@ -11,7 +11,7 @@ import SwiftStateTurns
 // Every kind of item is a chain of its own since #546 B3-2c (a disconnect, a registration, a
 // join's start, a flip timeout): its links act on the adapter through fenced acts, and no actor
 // body waits for a grant. Every item takes its place on its session's lane at its begin, and
-// every item but a join's start also its place on the land-wide `.membership` lane, in the same
+// a disconnect also its place on the land-wide `.membership` lane, in the same
 // step (fixed order: session, then `.membership`; a ticket lock's places are taken at
 // enqueue), and holds them across its body. `.membership`'s queue is first in first out. Since
 // #546 B3-3d D1 (1c-2d) a join's start takes no `.membership` place: a join held in the keeper
@@ -250,7 +250,7 @@ extension AdapterMachine {
     /// A joined disconnect's apply (plan D6): both lanes the item owns go to `.leaving(id)`
     /// together, so its exit frees neither; only its leave's completion does.
     mutating func transferLanesToLeaving(_ item: MembershipItem) {
-        precondition(ownsLanes(item) && !item.joinStart, "AdapterMachine: a leave transfer of lanes the item doesn't own")
+        precondition(item.disconnect && ownsLanes(item), "AdapterMachine: a leave transfer of lanes the item doesn't own")
         sessionLanes[item.session]?.owner = .leaving(item.id)
         landLane.owner = .leaving(item.id)
     }
@@ -297,11 +297,11 @@ extension AdapterMachine {
         landLane.queue.append(item.id)
     }
 
-    /// Whether `item` owns its lanes: its body may run. A join's start has only its session's
-    /// lane (#546 B3-3d D1); every other item has both.
+    /// Whether `item` owns its lanes: its body may run. A disconnect has both lanes; a join's
+    /// start (#546 B3-3d D1) and a flip timeout have only their session's.
     func ownsLanes(_ item: MembershipItem) -> Bool {
         guard sessionLanes[item.session]?.owner == .item(item.id) else { return false }
-        return item.joinStart || landLane.owner == .item(item.id)
+        return !item.disconnect || landLane.owner == .item(item.id)
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
