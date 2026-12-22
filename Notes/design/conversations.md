@@ -54,7 +54,7 @@ Every conversation is written down as a table before code. One row per message, 
 | Step | From → to | Input | Authority | Receiver's possible states | Handling | Correlation | Cancel / teardown |
 |---|---|---|---|---|---|---|---|
 | 1 | issuer → replier | the request, with its token: a fact, or a request for a decision | who decides what this message asks, and the boundary check's answer that puts it there | every state the replier can be in when the mail is taken, including "ended before taking it" | what the replier's step does in each | the token, and the ticket in the request | what ends the conversation early, and which reply that gives |
-| 2 | replier → issuer | the reply: the decision | none — the issuer executes it; it never decides it again | the issuer's ticket current / superseded / ended | act only while the ticket is current; otherwise drop and count | the ticket | a reply after the issuer ended is stored and never stepped |
+| 2 | replier → issuer | the reply: the decision | none — the issuer executes it; it never decides it again | the issuer's ticket current / superseded / ended | act only while the ticket is current; otherwise drop and count | the ticket | an ended core still steps its mail (Review's probe on the real core, 2026-12-22): a reply that lands after the issuer ended is stepped, finds no current ticket, and is dropped and counted |
 
 The **Authority** cell names the deciding machine and the rule that puts the decision there (the boundary check's steps 1 to 4). A reply's cell says the issuer only executes it. An empty cell is a finding, as in `cross-actor-turn-principles.md`'s ownership table.
 

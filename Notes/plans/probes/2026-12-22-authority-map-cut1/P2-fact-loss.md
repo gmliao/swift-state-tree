@@ -4,6 +4,8 @@ Q3's probe (#1746 §6 Q3): can "session ended" facts, posted as ordinary mail, b
 
 Command: `swift test --no-parallel --filter 'FactLossProbeTests|KeeperFactLossProbeTests'`.
 
+Revision 0.3 reran the keeper rows once with case 2b's arguments extended to `[(9, 0), (100, 0), (200, 0), (9, 200), (100, 200), (200, 200)]`, for the maintainer's size (about 100 people); its lines are appended to the output.
+
 Limits:
 - The posts are probe jobs. `.relistEntries` stands in for the leave request, since `KeeperMail` has no leave case on main. This is not the adapter's disconnect path, which cut 1 hasn't built.
 - The real path may spread its posts more, so these counts show that a loss can happen, not how often.

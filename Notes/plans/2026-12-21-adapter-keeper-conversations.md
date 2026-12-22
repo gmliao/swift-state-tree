@@ -49,8 +49,8 @@ This is `handler-principles.md` rule 7's table, plus "a command never runs anoth
 
 | Step | From → to | Input | Receiver's possible states | Handling | Correlation | Cancel / teardown |
 |---|---|---|---|---|---|---|
-| 1 | adapter → keeper | `.leaveRequested(who, ticket, reply)`, posted by the owed command of the disconnect's commit step | live; initializing; draining, the request taken; draining, the request still in the mailbox when the drain finishes; ended before taking it | live: begin the leave flow with no caller. Initializing: the flow's gate waits for the initialization (today's `ensureInitialized`, KO:279, and the `.leave` hold, KO:282, become the gate; no host wait). Draining, taken: the taking step replies `.landClosed` (today's closed-intake answer, KO:286–289). Still in the mailbox when the drain finishes, or the keeper ends before taking it: an ended keeper steps no mail, so the mail is discarded with its credit, and the credit's drop posts the terminal reply (§5.4) | `ticket` = the disconnect item's ticket | The adapter's teardown ends its key. A reply that finds no current ticket is dropped. |
-| 2 | keeper → adapter | `.leaveReplied(ticket, done / landClosed / failed)` through the reply credit | ticket current; superseded; ended | current: PR 4's `leaveCompleted` step; otherwise dropped and counted | `ticket` | A post is never refused (§5.1). One that lands after the adapter's core ended is stored and never stepped, and an ended issuer's credits leave its settle count. A late reply after PR 4's `.landEnded` changes nothing (as D18e pins today). |
+| 1 | adapter → keeper | `.leaveRequested(who, ticket, reply)`, posted by the owed command of the disconnect's commit step | live; initializing; draining, the request taken; draining, the request still in the mailbox when the drain finishes; ended before taking it | live: begin the leave flow with no caller. Initializing: the flow's gate waits for the initialization (today's `ensureInitialized`, KO:279, and the `.leave` hold, KO:282, become the gate; no host wait). Draining, taken: the taking step replies `.landClosed` (today's closed-intake answer, KO:286–289). Still in the mailbox when the drain finishes, or the keeper ends before taking it: an ended keeper still steps its mail (corrected 2026-12-22: neither the wake nor the take checks for an ended core; Review's probe on the real core). The taking step can't queue the request behind `.land` (the queueing returns false), so that step answers `landClosed`. The replier table's teardown answers the requests that are never taken (§5.4) | `ticket` = the disconnect item's ticket | The adapter's teardown ends its key. A reply that finds no current ticket is dropped. |
+| 2 | keeper → adapter | `.leaveReplied(ticket, done / landClosed / failed)` through the reply credit | ticket current; superseded; ended | current: PR 4's `leaveCompleted` step; otherwise dropped and counted | `ticket` | A post is never refused (§5.1). One that lands after the adapter's core ended is stepped (corrected 2026-12-22, as row 1): it finds no current ticket and is dropped and counted. An ended issuer's credits leave its settle count. A late reply after PR 4's `.landEnded` changes nothing (as D18e pins today). |
 
 **Invariant:** exactly one reply per request. The adapter acts on a reply only while its ticket is current, and the keeper never awaits the adapter.
 
@@ -187,6 +187,8 @@ The intake pull request builds 5.1–5.5 together, on the turn-core track. No ad
 - **The follow-up leaves** (Turn core): S4, after #1665 cut 3.
 
 ## Probes
+
+Probes: none — the 2026-12-22 correction of §4.1 (an ended core still steps its mail) quotes Review's probe on the real turn core, recorded in `2026-12-22-authority-map-cut1.md`'s Probes; this plan adds no claim of its own.
 
 Probes: none — revision 0.2.3 records the maintainer's tier-1 decision and adds no claim about the code.
 
