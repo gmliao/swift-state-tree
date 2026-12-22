@@ -53,7 +53,7 @@ struct SettleAfterHandoffTests {
         #expect(await raceHangBound(settled) == .success("settled"), "the settle wasn't answered once the host work ended")
     }
 
-    // MARK: Review's must-fix: a check in the middle of a hand-off
+    // MARK: No check in the middle of a hand-off
 
     @Test("unbound: two owed commands, the first begins A's work and the second B's: a settle that waits for B at rest isn't answered between them")
     func twoCommandsUnbound() async throws {
@@ -80,6 +80,21 @@ struct SettleAfterHandoffTests {
         #expect(await a.settleWaiterCount == 1, "the settle was answered between the two commands")
         await a.endWork("B")
         #expect(await raceHangBound(settled) == .success("settled"), "the settle wasn't answered once B's work ended")
+        await a.endWork("A")
+    }
+
+    /// The mark is set only for a non-empty list: an empty hand-off has no re-check of its own,
+    /// so a host work change inside it must check the waiters itself.
+    @Test("an empty hand-off that begins host work answers a settle that waits for that work")
+    func emptyHandOffBeginsWork() async throws {
+        let a = OwedActor()
+        await a.openOnSettleRegistration()
+        let work = await a.category("A")
+        let settled = Task { await a.settle { $0.hostWork[work].busy == 1 ? "settled" : nil } }
+        guard await a.fixture.reach("registered") else { return }
+        await a.beginOnNextEmptyHandOff("A")
+        await a.send(.script([]))
+        #expect(await raceHangBound(settled) == .success("settled"), "the empty hand-off's host work change checked no waiter")
         await a.endWork("A")
     }
 

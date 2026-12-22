@@ -127,8 +127,11 @@ actor OwedActor: TurnActor {
     var beginsHostWorkInRunOwed = false
     var handOffHostWork: HostWork?
     nonisolated let handOffCategory = HostWorkCategory()
-    /// #1743 MF: host work begun by "begin:<name>" commands, by name.
+    /// #1743: host work begun by "begin:<name>" commands, by name.
     nonisolated let namedWork = NamedHostWork()
+    /// #1743: the next empty hand-off begins host work of this name (the fixtures otherwise
+    /// begin work only for a non-empty list).
+    var beginsOnEmptyHandOff: String?
 
     init(fixture: Fixture = Fixture()) {
         let clock = TestClock(fixture: fixture)
@@ -166,8 +169,12 @@ actor OwedActor: TurnActor {
             beginsHostWorkInRunOwed = false
             handOffHostWork = beginHostWork(category: handOffCategory)
         }
-        // #1743 MF: "begin:<name>" begins host work of `name`'s category, one command at a time.
+        // #1743: "begin:<name>" begins host work of `name`'s category, one command at a time.
         for command in owed where command.hasPrefix("begin:") { namedWork.begin(String(command.dropFirst(6)), on: self) }
+        if owed.isEmpty, let name = beginsOnEmptyHandOff {
+            beginsOnEmptyHandOff = nil
+            namedWork.begin(name, on: self)
+        }
         switch hookAction {
         case .none: break
         case .recordOwedList: seenInHook.append(core.owed)
@@ -223,4 +230,5 @@ extension OwedActor {
     func category(_ name: String) -> HostWorkCategory { namedWork.category(name) }
     func endWork(_ name: String) { namedWork.end(name, on: self) }
     var settleWaiterCount: Int { core.settleWaiters.count }
+    func beginOnNextEmptyHandOff(_ name: String) { beginsOnEmptyHandOff = name }
 }

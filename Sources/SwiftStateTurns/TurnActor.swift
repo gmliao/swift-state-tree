@@ -1341,10 +1341,11 @@ extension TurnActor {
 
     @inlinable func finishWaiters() {
         if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
-        // #1743: while owed commands are staged, the settle check returns at once and waits for
-        // their hand-off (`checkSettleWaiters`; `handOffOwed` re-checks): a command may begin
-        // host work the check must see. The quiescence check keeps its place: a command can change none of the kinds it counts,
-        // since it may not enter a core of its domain (0a C5).
+        // #1743: while owed commands are staged, the settle check returns at once and waits
+        // for their hand-off (`checkSettleWaiters`; `handOffOwed` re-checks): a command may
+        // begin host work the check must see. The quiescence check keeps its place: a command
+        // can change none of the kinds it counts, since it may not enter a core of its domain
+        // (0a C5).
         if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
     }
 

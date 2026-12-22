@@ -1,7 +1,7 @@
 import Foundation
 @testable import SwiftStateTurns
 
-/// #1743 MF: host work items an owed command begins or ends by name, each name with a category
+/// #1743: host work items an owed command begins or ends by name, each name with a category
 /// of its own, so a settle check can ask for one category while another is open.
 final class NamedHostWork: @unchecked Sendable {
     private let lock = NSLock()

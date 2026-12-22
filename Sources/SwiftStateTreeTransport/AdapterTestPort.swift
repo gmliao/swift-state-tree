@@ -38,7 +38,8 @@ extension AdapterMachine {
     /// no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
     /// running, and no key is live but the ones live at rest. A committed disconnect's host work
     /// begins in its owed hand-off, and no settle check runs before the hand-off has finished
-    /// (#1743), so a pending disconnect is always running host work here. `.frozen` while a debug freeze holds a span.
+    /// (#1743), so a pending disconnect is always running host work here. `.frozen` while a
+    /// debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
         guard !view.hasMail else { return nil }

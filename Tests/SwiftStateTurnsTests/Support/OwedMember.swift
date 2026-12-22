@@ -24,9 +24,9 @@ actor OwedMember: TurnActor, DomainMember {
     var beginsHostWorkInRunOwed = false
     var handOffHostWork: HostWork?
     nonisolated let handOffCategory = HostWorkCategory()
-    /// #1743 MF: host work begun by "begin:<name>" commands, by name.
+    /// #1743: host work begun by "begin:<name>" commands, by name.
     nonisolated let namedWork = NamedHostWork()
-    /// #1743 MF: an "endPeer:<name>" command ends this member's work peer's work of `name`.
+    /// #1743: an "endPeer:<name>" command ends this member's work peer's work of `name`.
     private var workPeer: OwedMember?
 
     init(_ domain: TurnDomain, fixture: Fixture = Fixture()) {
