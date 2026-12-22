@@ -199,18 +199,16 @@ package final class AdapterFlowBehavior: Sendable {
 }
 
 extension AdapterFlowBehavior {
-    /// A join's flip timeout (#546 B3-2c): the lane links every membership chain starts with
-    /// (B3-1, plan §3.1.1; Review on #1262):
-    /// - `lane` and `membership`, back to back in the begin's step: the item takes, or queues for,
-    ///   its session's lane and then the land-wide `.membership` lane, so both places are taken
-    ///   in enqueue order (a ticket lock's). The join start's chain shares these links; its
-    ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
-    /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
-    ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
-    /// - `run` validates the admission with both lanes held. A duplicate timer still matches
+    /// A join's flip timeout (#546 B3-2c), on its session's lane only, as a join's start is
+    /// (#546 end-to-end cut 1, PR 1a):
+    /// - `lane`, in the begin's step: the item takes, or queues for, its session's lane. It takes
+    ///   no `.membership` place: its commit reads and marks only its own session's admission, by
+    ///   ticket, and calls no keeper, so another session's held leave doesn't delay it.
+    /// - `wait`: a gate that opens once the item owns the lane.
+    /// - `run` validates the admission with the lane held. A duplicate timer still matches
     ///   a failed record. The waiter decides whether it needs another notification.
     static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
+        sessionLaneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<SessionTicket> in
                 let item = gated.value
                 guard let ticket = item.flipTicket, model.sessions.joining[item.session]?.ticket == ticket else {
@@ -229,7 +227,7 @@ extension AdapterFlowBehavior {
             // Its caller ignores cancellation (`runFlipTimeout`).
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
-            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .acquires(MembershipHolds.session)
             .end()
     }
 
@@ -307,7 +305,7 @@ extension AdapterFlowBehavior {
     /// `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
     static let joinStartLaneWaitLink = 1
 
-    /// The lane links every membership item but a join's start begins with (#546 B3-3d D1):
+    /// The lane links a disconnect begins with, the only item on `.membership`:
     /// `lane` and `membership` (back to back in the begin's step, so both places are taken
     /// there), then `wait`.
     private static func laneLinks(
@@ -324,8 +322,8 @@ extension AdapterFlowBehavior {
         return queuedAndWait(laned)
     }
 
-    /// A join start's lane links (#546 B3-3d D1): `lane`, then `wait`, with no `.membership`
-    /// place.
+    /// A join start's lane links (#546 B3-3d D1), and a flip timeout's: `lane`, then `wait`, with
+    /// no `.membership` place.
     private static func sessionLaneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox

@@ -356,27 +356,100 @@ struct FlipTimeoutCommitTests {
         await f.harness.keeper.forceShutdown()
     }
 
-    /// Parked behind another session's leave, which owns `.membership` at the keeper's leave
-    /// (#546 B3-1c PR 4 plan D7: no `queued` hold); the lane snapshot is the event.
-    @Test("T7 A parked timeout counts once until its lane chain ends")
-    func parkedCount() async throws {
+    /// Another session's leave, held at the keeper: it owns `.membership` until `leave` opens.
+    private func holdAnotherLeave(_ f: TimeoutFixture, _ leave: TestGate) async throws -> Task<Void, Never> {
+        await f.harness.keeper.installHolds(HoldRegistry.at(.leave) { await leave.arrive() })
+        let other = Task { await f.adapter.onDisconnect(sessionID: SessionID("other"), clientID: ClientID("other")) }
+        try #require(await leave.waitForArrivals(1), "control: the other session's leave never held")
+        return other
+    }
+
+    /// F1: another session's held leave doesn't delay a join's timeout. The first event
+    /// decides: the join marked failed, or a place in `.membership`'s queue. Mutant: give the
+    /// timeout its `.membership` place back.
+    @Test("F1: a flip timeout fires while another session's leave is held")
+    func timeoutDuringAnotherLeave() async throws {
+        let f = try await TimeoutFixture()
+        _ = try await f.harness.join("q", session: "other")
+        let ticket = try await f.admit()
+        let fire = try #require(await f.adapter.flipTimeoutForTesting(f.session))
+        let leave = TestGate()
+        defer { leave.open() }
+        let other = try await holdAnotherLeave(f, leave)
+        let pending = Task { await fire() }
+        let session = f.session
+        let first = try #require(await firstTimeoutEvent(f.adapter, session), "the timeout neither fired nor parked")
+        #expect(first == "failed", "the timeout waited for another session's leave")
+        #expect(await f.adapter.flipTimeoutDeliveriesForTesting?[ticket] == 1)
+        #expect(await f.adapter.inTurnJoinFailures == [.timeout: 1])
+        #expect(await AdapterTestPort(adapter: f.adapter).leaveWork == 1, "control: the other leave ended")
+        leave.open()
+        #expect(await withinHangBound { await pending.value }, "the timeout never returned")
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        await f.harness.keeper.forceShutdown()
+    }
+
+    /// F2 (T7's count too): the session's own disconnect holds its lane and waits for
+    /// `.membership`, behind another session's held leave, when the timer fires. The timeout
+    /// queues behind it, counted once; the disconnect then ends the admission, so the join fails
+    /// with `disconnected` alone. Mutant: the timeout's gate opens without its session's lane
+    /// (`timeout` first). The row makes the disconnect wait with the land lane, so it is rewritten
+    /// when end-to-end cut 1 removes that lane (#546).
+    @Test("F2: a flip timeout queues behind its own session's disconnect and finds the admission gone")
+    func timeoutBehindOwnDisconnect() async throws {
+        let f = try await TimeoutFixture()
+        _ = try await f.harness.join("q", session: "other")
+        let ticket = try await f.admit()
+        let fire = try #require(await f.adapter.flipTimeoutForTesting(f.session))
+        let leave = TestGate()
+        defer { leave.open() }
+        let other = try await holdAnotherLeave(f, leave)
+        let session = f.session
+        let own = Task { await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client) }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "control: the disconnect never waited for the land lane")
+        let pending = Task { await fire() }
+        let first = try #require(await firstTimeoutEvent(f.adapter, session), "the timeout neither fired nor parked")
+        #expect(first == "session lane", "the timeout didn't wait for its own session's disconnect")
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1, "the parked timeout isn't counted once")
+        leave.open()
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
+        #expect(await withinHangBound { await own.value }, "the session's disconnect never returned")
+        #expect(await withinHangBound { await pending.value }, "the timeout never returned")
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
+        #expect(await f.adapter.flipTimeoutDeliveriesForTesting?[ticket] == nil)
+        #expect(await f.adapter.inTurnJoinFailures == [.disconnected: 1])
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        await f.harness.keeper.forceShutdown()
+    }
+
+    /// F3: a timeout that fired during another session's held leave frees its session's lane:
+    /// the session's own disconnect takes it, waits for `.membership`, and leaves once. Mutant:
+    /// the timeout keeps its session's lane at its exit. It reads the land lane's queue, so it is
+    /// rewritten when end-to-end cut 1 removes that lane (#546).
+    @Test("F3: after a flip timeout, its session's disconnect takes the lane and leaves once")
+    func disconnectAfterTimeout() async throws {
         let f = try await TimeoutFixture()
         _ = try await f.harness.join("q", session: "other")
         _ = try await f.admit()
         let fire = try #require(await f.adapter.flipTimeoutForTesting(f.session))
         let leave = TestGate()
         defer { leave.open() }
-        await f.harness.keeper.installHolds(HoldRegistry.at(.leave) { await leave.arrive() })
-        let other = Task { await f.adapter.onDisconnect(sessionID: SessionID("other"), clientID: ClientID("other")) }
-        try #require(await leave.waitForArrivals(1), "control: the other session's leave never held")
-        let pending = Task { await fire() }
-        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "the timeout never parked behind the leave")
-        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1)
-        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1, "the parked timeout counted more than once")
+        let other = try await holdAnotherLeave(f, leave)
+        try #require(await withinHangBound { await fire() }, "the timeout waited for the other leave")
+        let session = f.session
+        let own = Task { await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client) }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[session] != nil && $0.land.queue.count == 1 }, "the disconnect took no place")
+        let lanes = await f.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions[session]?.owner != nil && lanes.sessions[session]?.queue.isEmpty == true, "the disconnect doesn't own its session's lane: \(lanes)")
+        #expect(lanes.sessions[session]?.owner == lanes.land.queue.first.map { .item($0) }, "the timeout still owns the lane: \(lanes)")
         leave.open()
-        await other.value
-        await pending.value
-        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
+        #expect(await withinHangBound { await own.value }, "the disconnect was stranded behind the timeout")
+        #expect(await f.adapter.inTurnJoinFailures == [.timeout: 1])
+        #expect(await AdapterTestPort(adapter: f.adapter).disconnectsDecided == 2)
+        #expect(await f.harness.keeper.playerCount() == 0)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
         await f.harness.keeper.forceShutdown()
     }
 
@@ -423,6 +496,24 @@ private extension TransportAdapter {
     }
 }
 #endif
+
+/// What a fired timeout of `session` did first: "failed" (its commit marked the join), or where it
+/// parked: "land lane" (a second waiter there) or "session lane". Nil at the hang bound.
+private func firstTimeoutEvent(_ adapter: TransportAdapter, _ session: SessionID) async -> String? {
+    guard case let .finished(.success(event)) = await raceDeadline(testHangBound, { await timeoutEvent(adapter, session) }) else { return nil }
+    return event
+}
+
+private func timeoutEvent(_ adapter: isolated TransportAdapter, _ session: SessionID) async -> String? {
+    await adapter.waitForSettle { view in
+        let machine = view.machine
+        if machine.sessions.joining[session]?.inTurn.failed == true { return "failed" }
+        let timeouts = Set(machine.membershipInstances.values.filter(\.flipTimeout).map(\.id)) // unordered: into-set-or-dict
+        if machine.landLane.queue.contains(where: timeouts.contains) { return "land lane" }
+        if machine.sessionLanes[session]?.queue.contains(where: timeouts.contains) == true { return "session lane" }
+        return nil
+    }
+}
 
 /// Tests: returns once `session`'s joining record is marked failed, read at each re-check of the
 /// adapter core's settle waiters (a segment's end), so the entry that marked it has ended.
