@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The plan status index (Notes/plans/README.md) merges with git's union driver (.gitattributes):
-# a local `git merge origin/main` keeps both sides' lines instead of a conflict. When one side
-# changed a row (its status) and the other added a row beside it, both versions of the changed row
-# survive. This check fails on a plan with more than one row, and on a leftover conflict marker, so
-# the duplicate is resolved by hand before the push.
+# The plan status table (Notes/plans/README.md) is the record for the older plans; new plans carry
+# their status in their own file (#1772). A status change to a listed plan's row, merged with
+# another edit beside it, can leave two rows. This check fails on a plan with more than one row, and
+# on a leftover conflict marker.
 #
 # A plan is the target of the first link in a table row's Plan column (the column headed `Plan`):
 # an inline link (`[t](target)`, with an optional "…", '…' or (…) title) or a reference link
@@ -146,7 +145,7 @@ def errors_in(text, name=INDEX):
     for plan, numbers in sorted(rows.items()):
         if len(numbers) > 1:
             errors.append(f"{name}: {plan} has {len(numbers)} rows (lines {', '.join(map(str, numbers))}); "
-                          "a union merge keeps both versions of a changed row: keep the current one")
+                          "a merge kept two versions of a row: keep the current one")
     if not rows:
         errors.append(f"{name}: no table row with a Plan column: the index's tables weren't found")
     return errors, len(rows)
@@ -155,13 +154,13 @@ def errors_in(text, name=INDEX):
 def self_test():
     head = "| Date | Plan | Status | Evidence |\n|---|---|---|---|\n"
     row = lambda plan, status="open": f"| 2026-11-19 | [P]({plan}) | {status} | x |\n"
-    dup = lambda plan, lines: [f"t.md: {plan} has 2 rows (lines {lines}); a union merge keeps both versions of a changed row: keep the current one"]
+    dup = lambda plan, lines: [f"t.md: {plan} has 2 rows (lines {lines}); a merge kept two versions of a row: keep the current one"]
     marker = lambda *ns: [f"t.md:{n}: a conflict marker" for n in ns]
     none = ["t.md: no table row with a Plan column: the index's tables weren't found"]
     cells_ = [
         # ci-prose: fixtures begin
         ("one row per plan", head + row("a.md") + row("b.md", "done"), []),
-        ("a status change merged by union beside a new row", head + row("a.md", "done") + row("a.md", "proposed") + row("b.md"), dup("a.md", "3, 4")),
+        ("a status change kept beside the old row", head + row("a.md", "done") + row("a.md", "proposed") + row("b.md"), dup("a.md", "3, 4")),
         ("the same plan in two tables", head + row("a.md") + "\n## Done\n\n" + head + row("a.md", "done"), dup("a.md", "3, 9")),
         ("./a.md and a.md are one plan", head + row("./a.md") + row("a.md", "done"), dup("a.md", "3, 4")),
         ("a fragment is the same plan", head + row("a.md#status") + row("a.md", "done"), dup("a.md", "3, 4")),
