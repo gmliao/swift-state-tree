@@ -1,0 +1,2 @@
+# commit dee48e603135ab773ebfb21399b44acd53d69113 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+PROBE-R8 held 2s: boundWhileHeld=false secondDone=true firstDone=false second=failure(SwiftStateTree.JoinError.alreadyJoined) | after: first=success(nil) second=failure(SwiftStateTree.JoinError.alreadyJoined) entry=nil joins=1 leaves=1
