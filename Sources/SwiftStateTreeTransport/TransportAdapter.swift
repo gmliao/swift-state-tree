@@ -7275,6 +7275,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     func flushActionAnswer(_ context: AdapterMachine.ActionContext, _ outcome: Result<InputOutcome, any Error>) {
+        // The session can close between the step that decided this answer and this flush. For a
+        // close without an end marker, this read is what stops the frame today (#1312).
         guard !actionOutboundEnded(context.sessionID) else {
             staleActionAnswersDropped += 1
             return
