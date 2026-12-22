@@ -338,7 +338,7 @@ struct FixtureSettleTests {
 }
 
 #if DEBUG
-private extension TurnDomain {
+extension TurnDomain {
     func enqueueHeldBatch(_ action: @escaping @Sendable () -> Void) {
         delivery.append(action)
         delivery.drain(on: self)

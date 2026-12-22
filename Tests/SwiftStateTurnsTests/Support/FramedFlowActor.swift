@@ -9,7 +9,10 @@ actor FramedFlowActor: TurnActor {
         let fixture = Fixture()
         self.fixture = fixture
         var machine = FramedFlowMachine()
+        // The engine's mutation switches are debug only (`FlowTable`); a release run has none.
+        #if DEBUG
         machine.flows.mutations = mutations
+        #endif
         core = TurnCore(machine: machine, behavior: FramedBehavior(), queueLimit: 16, maxReleasesPerBatch: 4,
                         clock: TestClock(fixture: fixture))
     }

@@ -132,6 +132,25 @@ private actor AdapterJobTransport: Transport {
         for (data, target) in updates { frames.append((data, target)) }
     }
 
+    /// The connection generation each session frame was stamped with, by its index in `frames`.
+    private var generations: [Int: UInt64] = [:]
+
+    func sendSessionFrames(_ batch: [SessionFrame]) async {
+        for frame in batch {
+            generations[frames.count] = frame.connectionGeneration
+            frames.append((frame.data, .session(frame.sessionID)))
+        }
+    }
+
+    /// The action responses sent, in order, each with the generation it was stamped with: "A@1".
+    func stampedResponses() -> [String] {
+        frames.enumerated().compactMap { index, frame in
+            guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame.data),
+                  case .actionResponse(let payload) = message.payload else { return nil }
+            return "\(payload.requestID)@\(generations[index].map(String.init) ?? "nil")"
+        }
+    }
+
     /// The requestIDs `sessionID` got an answer for, in order: "<id>" for an action response,
     /// "error:<id>" for an error.
     func answers(for sessionID: SessionID) -> [String] {
@@ -647,3 +666,131 @@ extension TransportAdapterActionJobTests {
         #expect(counts == (jobs: 0, slots: 0, started: 1))
     }
 }
+
+#if DEBUG
+/// #1312: what happens to an action's answer between the step that decides it and its flush.
+extension TransportAdapterActionJobTests {
+    /// Waits for `condition` while the domain's delivery is held. A core's settle waiters are
+    /// re-checked in a batch of that same delivery, so a held domain wakes none of them.
+    private func reachedBehindHeldDelivery(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
+        await withinHangBound {
+            while await !condition(), !Task.isCancelled {
+                await Task.yield() // wall-clock: not time: held delivery wakes no waiter, so there is no event to await; bounded, and a passing run leaves at once
+            }
+        }
+    }
+
+    /// Sends `requestID` and lets its result step while the domain holds an earlier, empty batch:
+    /// the answer is decided, and its flush waits. Opening the gate delivers.
+    private func decideAnswerBehindHeldDelivery(_ f: Fixture, _ requestID: String) async throws -> TestGate {
+        let key = AdapterJobGates.freshKey()
+        let result = HeldGate(), delivery = TestGate()
+        defer { result.open(); AdapterJobGates.gate(key).open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) { await result.arrive() }.hook)
+        try await sendReturning(f, requestID, AdapterJobHeldAction(key: key), from: s1)
+        AdapterJobGates.gate(key).open()
+        try await bounded("the result is held") { await result.waitUntilArrived() }
+        await f.adapter.waitForOutboundIdleForTesting()
+        await f.keeper.domain.holdNextDequeueForTesting { await delivery.arrive() }
+        await f.keeper.domain.enqueueHeldBatch {}
+        try #require(await delivery.waitForArrivals(1))
+        result.open()
+        // The step that decides the answer retires the action.
+        let decided = await reachedBehindHeldDelivery { await f.adapter.actionTablesEmpty() }
+        if !decided { delivery.open() }
+        try #require(decided, "the answer was never decided")
+        #expect(await f.keeper.domain.deferredWork.count == 2, "the answer waits behind the held batch")
+        return delivery
+    }
+
+    /// The session closes through the overflow fallback, which closes its inbound without an end
+    /// marker, so only the flush's own read stops the frame. Mutant: drop the read of
+    /// `actionOutboundEnded` in `flushActionAnswer`. The answer that encodes goes out; the one that
+    /// doesn't fails the land for a session that is gone.
+    @Test("An answer decided before an overflow fallback closes its session, and flushed after, isn't sent", arguments: [true, false])
+    func answerFlushedAfterOverflowFallback(encodes: Bool) async throws {
+        let f = await makeFixture(failingResolver: !encodes)
+        try await f.join(s1, c1, as: "p1")
+        let baseline = await f.answers(for: s1)
+        let delivery = try await decideAnswerBehindHeldDelivery(f, "A")
+        defer { delivery.open() }
+
+        await f.adapter.setErrorReplyEncodingFaultForTesting(true)
+        await f.adapter.parkFullQueue(s1)
+        try await sendReturning(f, "overflow", AdapterJobPlainAction(amount: 1), from: s1)
+        #expect(await f.adapter.inboundOverflowClosures == 1)
+        #expect(await f.adapter.isInboundClosed(s1))
+        #expect(await !f.adapter.hasEndMarker(s1), "enqueue's own check of ended sessions doesn't cover this close")
+        if encodes { await f.adapter.setErrorReplyEncodingFaultForTesting(false) }
+
+        delivery.open()
+        await f.keeper.domain.waitForDelivery()
+        #expect(await f.answers(for: s1) == baseline)
+        #expect(await f.adapter.staleActionAnswersDropped == 1)
+        #expect(!f.adapter.outputGate.isClosed, "the land goes on")
+    }
+
+    /// P-FIFO. The old connection's answer is the batch being delivered when the session
+    /// disconnects and its ID comes back as generation 2. Delivery is strict FIFO, so the answer
+    /// flushes before the new admission, while the session is still marked ended, and is dropped.
+    /// Mutant: let later batches pass the answer's (`TurnDomain.continueDelivery` clears `held`
+    /// and `scheduled` before its hold, for this row's second hold only): the new connection is admitted first and gets "old@2".
+    @Test("P-FIFO: an old connection's answer never reaches the next connection of its session ID")
+    func oldAnswerFlushesBeforeTheNextAdmission() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1", connectionGeneration: 1)
+        let earlier = try await decideAnswerBehindHeldDelivery(f, "old")
+        let answer = TestGate()
+        defer { earlier.open(); answer.open() }
+        // The next batch dequeued is the answer's own.
+        await f.keeper.domain.holdNextDequeueForTesting { await answer.arrive() }
+        earlier.open()
+        try #require(await answer.waitForArrivals(1))
+
+        let admitted = EventLog(), s1 = s1, c1 = c1
+        let next = Task {
+            await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+            try await f.join(s1, c1, as: "p1", connectionGeneration: 2)
+            admitted.append("admitted")
+            try await f.send("new", AdapterJobPlainAction(amount: 1), from: s1)
+        }
+        // Either the disconnect's own batches wait behind the answer (strict FIFO), or they pass
+        // it and the next connection is admitted (the mutant).
+        try #require(await reachedBehindHeldDelivery {
+            if await f.keeper.domain.deferredWork.count >= 2 { return true }
+            return !admitted.events.isEmpty
+        })
+        answer.open()
+        try await bounded("the reconnect and its action") { try await next.value }
+        await f.adapter.waitForOutboundIdleForTesting()
+        let sent = await f.transport.stampedResponses(), dropped = await f.adapter.staleActionAnswersDropped
+        #expect(sent == ["new@2"])
+        #expect(dropped == 1)
+    }
+
+    /// `.actionResponse` is reached once by each reader of a pending answer, so its arrivals count
+    /// the readers. Mutant: request `.actionAwait` twice in `.actionSubmitted`.
+    @Test("A pending action has exactly one reader, also when its connection ended during the submit", arguments: [false, true])
+    func oneReaderPerPendingAction(endsDuringSubmit: Bool) async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let readers = HoldRegistry<TransportAdapterHoldPoint>()
+        await f.adapter.installHolds(readers.hook)
+        let key = AdapterJobGates.freshKey(), submitted = HeldGate(), s1 = s1
+        defer { submitted.open(); AdapterJobGates.gate(key).open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: key), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        if endsDuringSubmit { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        submitted.open()
+        try await bounded("the send") { try await sending.value }
+        AdapterJobGates.gate(key).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        let settled = await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle()
+        #expect(settled.isSettled, "\(settled)")
+        #expect(readers.arrivalCount(at: .actionResponse) == 1)
+        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
+        #expect(await f.answers(for: s1) == (endsDuringSubmit ? [] : ["A"]))
+    }
+}
+#endif

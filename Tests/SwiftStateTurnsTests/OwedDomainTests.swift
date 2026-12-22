@@ -160,8 +160,15 @@ struct OwedDomainTests {
     }
     #endif
 
+    /// An optimized build drops the precondition's message (#1742), so there the control carries
+    /// the reason: the same child without the stale command exits normally. What release can't
+    /// tell apart: this precondition from another trap that only a stale command sets off.
     @Test("R12: an entry that begins with owed commands not handed off stops the process (0a C2)")
     func entryWithStaleListTraps() async {
+        await #expect(processExitsWith: .success, "control: the entry stopped the process without a stale command") {
+            let actor = OwedActor()
+            await actor.send(.script([.owe("a")]))
+        }
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let actor = OwedActor()
             await actor.stageOutsideAnyEntry("stale")

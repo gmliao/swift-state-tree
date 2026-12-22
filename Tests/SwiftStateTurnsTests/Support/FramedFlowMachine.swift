@@ -64,7 +64,8 @@ struct FramedFlowMachine: FlowHost {
     /// Handoffs whose caller the engine had already answered in the same step: an answer the
     /// caller would get twice (Review r1 on #1260). Zero on a correct engine.
     var doubleAnswers: Int = 0
-    /// #1746 §6.2: the conversations the host answered from a handoff, "<token> <value or -1>".
+    /// #1746 §6.2: the conversations the host answered from a handoff: "<token> <value>", or
+    /// "<token> refused <reason>" / "<token> failed <reason>".
     var conversed: [String] = []
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
@@ -103,7 +104,8 @@ struct FramedFlowMachine: FlowHost {
                 // #1746 §6.2: the host owes a conversation's answer from its handoff.
                 switch handoff.reply {
                 case .done(let value): conversed.append("\(token) \(value as! Int)")
-                case .refused, .failed: conversed.append("\(token) -1")
+                case .refused(let error): conversed.append("\(token) refused \(error)")
+                case .failed(let error): conversed.append("\(token) failed \(error)")
                 }
                 continue
             }

@@ -20,6 +20,16 @@
 # The libraries are built first, once: if they don't build, the script prints their errors and
 # stops before any snippet, which would otherwise each fail for that one reason.
 # Usage, from anywhere: scripts/check-must-not-compile.sh
+# A partial run while working on a snippet (#1748): MUST_NOT_COMPILE_ONLY names what to run, one or
+# more entries separated by spaces. An entry is a set (`tree`, `turns` or `flows`; `tree` is the
+# SwiftStateTree set) or a snippet's path under scripts/must-not-compile/. Name a changed snippet's
+# control with it:
+#   MUST_NOT_COMPILE_ONLY=flows scripts/check-must-not-compile.sh
+#   MUST_NOT_COMPILE_ONLY="turns/a.swift turns/a-compiles.swift" scripts/check-must-not-compile.sh
+# An entry that matches no snippet stops the script before any build, and so does an empty value.
+# The last line then says the run was partial, and how many of the snippets ran. The gate is the
+# run without the variable; CI doesn't set it. Without a `tree` snippet only SwiftStateTurns is
+# built, not SwiftStateTree.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,6 +49,69 @@ for dir in "$snippets_dir" "$turns_dir"; do
         snippets+=("$snippet")
     done
 done
+
+flow_snippets=()
+for snippet in "$flows_dir"/*.swift; do
+    [[ "$(basename "$snippet")" == Prelude.swift ]] && continue
+    flow_snippets+=("$snippet")
+done
+total=$((${#snippets[@]} + ${#flow_snippets[@]}))
+
+# A partial run (MUST_NOT_COMPILE_ONLY): keeps the snippets an entry names, in the full run's
+# order, and refuses an entry that names none.
+partial=0
+needs_tree=1
+if [[ -n "${MUST_NOT_COMPILE_ONLY+set}" ]]; then
+    partial=1
+    entries=()
+    read -r -d '' -a entries <<<"$MUST_NOT_COMPILE_ONLY" || true
+    if [[ ${#entries[@]} -eq 0 ]]; then
+        echo "check-must-not-compile: MUST_NOT_COMPILE_ONLY is set but names nothing; unset it for the full run" >&2
+        exit 2
+    fi
+    # Whether entry $1 names the snippet at path $2 under the snippets directory.
+    entry_names() {
+        case "$1" in
+            tree) [[ "$2" != */* ]] ;;
+            turns | flows) [[ "$2" == "$1"/* ]] ;;
+            *) [[ "$2" == "$1" ]] ;;
+        esac
+    }
+    unmatched=0
+    for entry in "${entries[@]}"; do
+        found=0
+        for snippet in "${snippets[@]}" "${flow_snippets[@]}"; do
+            if entry_names "$entry" "${snippet#"$snippets_dir"/}"; then found=1; break; fi
+        done
+        if [[ $found -eq 0 ]]; then
+            echo "check-must-not-compile: MUST_NOT_COMPILE_ONLY: no snippet matches '$entry' (a set: tree, turns, flows; or a path under scripts/must-not-compile/)" >&2
+            unmatched=1
+        fi
+    done
+    [[ $unmatched -eq 0 ]] || exit 2
+    selected() {
+        local entry
+        for entry in "${entries[@]}"; do
+            if entry_names "$entry" "${1#"$snippets_dir"/}"; then return 0; fi
+        done
+        return 1
+    }
+    kept=()
+    kept_flows=()
+    needs_tree=0
+    for snippet in "${snippets[@]}"; do
+        if selected "$snippet"; then
+            kept+=("$snippet")
+            if [[ "$(dirname "$snippet")" == "$snippets_dir" ]]; then needs_tree=1; fi
+        fi
+    done
+    for snippet in "${flow_snippets[@]}"; do
+        if selected "$snippet"; then kept_flows+=("$snippet"); fi
+    done
+    # Bash before 4.4 calls an empty array unbound under `set -u`, hence the `+` forms from here on.
+    snippets=(${kept[@]+"${kept[@]}"})
+    flow_snippets=(${kept_flows[@]+"${kept_flows[@]}"})
+fi
 
 is_turns() { [[ "$(dirname "$1")" == "$turns_dir" ]]; }
 
@@ -63,7 +136,7 @@ mkdir -p "$package/Sources"
     echo '    platforms: [.macOS(.v15)],'
     echo "    dependencies: [.package(path: \"$root\")],"
     echo '    targets: ['
-    for snippet in "${snippets[@]}"; do
+    for snippet in ${snippets[@]+"${snippets[@]}"}; do
         name="$(target_name "$snippet")"
         # A snippet that must compile must also compile without a warning: the macros' expansions
         # must not warn under -warnings-as-errors (a deprecated field read by @PlainData's check).
@@ -76,14 +149,17 @@ mkdir -p "$package/Sources"
         fi
     done
     # The libraries the snippets import, built once before them (`library_target`).
-    echo "        .target(name: \"$library_target\", dependencies: [.product(name: \"SwiftStateTree\", package: \"$identity\"), .product(name: \"SwiftStateTurns\", package: \"$identity\")]),"
+    # A partial run without a SwiftStateTree snippet needs only SwiftStateTurns.
+    tree_library=""
+    if [[ $needs_tree -eq 1 ]]; then tree_library=".product(name: \"SwiftStateTree\", package: \"$identity\"), "; fi
+    echo "        .target(name: \"$library_target\", dependencies: [$tree_library.product(name: \"SwiftStateTurns\", package: \"$identity\")]),"
     echo '    ],'
     echo '    swiftLanguageModes: [.v5]'
     echo ')'
 } > "$package/Package.swift"
 # The repository's pins, so the dependencies resolve to the versions it builds with.
 cp "$root/Package.resolved" "$package/Package.resolved"
-for snippet in "${snippets[@]}"; do
+for snippet in ${snippets[@]+"${snippets[@]}"}; do
     name="$(target_name "$snippet")"
     mkdir -p "$package/Sources/$name"
     cp "$(dirname "$snippet")/Prelude.swift" "$package/Sources/$name/Prelude.swift"
@@ -159,7 +235,7 @@ judge() {
     esac
 }
 
-for snippet in "${snippets[@]}"; do
+for snippet in ${snippets[@]+"${snippets[@]}"}; do
     target="$(target_name "$snippet")"
     set +e
     output="$(swift build --package-path "$package" --scratch-path "$scratch" --target "$target" 2>&1)"
@@ -170,11 +246,6 @@ done
 
 # The flows set: swiftc against the library build's modules, as this repository's package (its
 # identity, as SwiftPM spells a package name: every character outside [A-Za-z0-9_] becomes `_`).
-flow_snippets=()
-for snippet in "$flows_dir"/*.swift; do
-    [[ "$(basename "$snippet")" == Prelude.swift ]] && continue
-    flow_snippets+=("$snippet")
-done
 package_name="$(tr -c 'A-Za-z0-9_\n' '_' <<<"$identity")"
 # The build's products directory, and any directory under it that holds the turn library's module
 # (a build system that keeps modules apart in a subdirectory).
@@ -189,7 +260,7 @@ if [[ ${#module_dirs[@]} -eq 0 ]]; then
 fi
 # The toolchain on PATH, the one `swift build` above used (not `xcrun`, which may pick another).
 swiftc_command=(swiftc)
-for snippet in "${flow_snippets[@]}"; do
+for snippet in ${flow_snippets[@]+"${flow_snippets[@]}"}; do
     # As in the other sets, a snippet that must compile must compile without a warning.
     strict=()
     if [[ "$(head -n 1 "$snippet")" == "// expect: compiles" ]]; then strict=(-warnings-as-errors); fi
@@ -201,8 +272,17 @@ for snippet in "${flow_snippets[@]}"; do
     output="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output")"
     judge "$(basename "$snippet")" "$(head -n 1 "$snippet")" "$status" "$output"
 done
-snippets+=("${flow_snippets[@]}")
+snippets+=(${flow_snippets[@]+"${flow_snippets[@]}"})
 
+if [[ $partial -eq 1 ]]; then
+    ran="check-must-not-compile: PARTIAL run (MUST_NOT_COMPILE_ONLY=\"${entries[*]}\"), not the full check: ${#snippets[@]} of $total snippets ran"
+    if [[ $failures -ne 0 ]]; then
+        echo "$ran, $failures failed"
+        exit 1
+    fi
+    echo "$ran, all as expected"
+    exit 0
+fi
 if [[ $failures -ne 0 ]]; then
     echo "check-must-not-compile: $failures of ${#snippets[@]} snippets failed"
     exit 1
