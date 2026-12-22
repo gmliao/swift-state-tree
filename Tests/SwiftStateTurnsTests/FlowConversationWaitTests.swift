@@ -16,7 +16,9 @@ import Testing
 // - `callerFlowRefusesConversation` (a caller's flow refuses a conversation): w13;
 // - `handoffKeepsRepliedToken` (the commit's reply and the handoff both answer): w9;
 // - `conversationRunsSteps` (a conversation begins a stepping flow): w15;
-// - `rewaitReadsCaller` (a wake's re-filing loses the conversation's wait): w16.
+// - `rewaitReadsCaller` (a wake's re-filing loses the conversation's wait): w16;
+// A source mutant (not an env one, so the engine is unchanged): mint the waiter at the first
+// park instead of the begin (mutant S2 of the round's list): w17.
 
 private let token: UInt64 = 9
 
@@ -290,6 +292,44 @@ struct FlowConversationWaitTests {
         #expect(refiled?.waitKey == "leave" && refiled?.waitDeadline == deadline, "the conversation's wait wasn't filed again with its deadline")
         #expect(await actor.barrierWaiterCount == 1, "the conversation's wait was lost")
         await actor.send(.release("leave"))
+        #expect(await replies(actor) == ["reply \(token) answered 2"])
+        await actor.send(.end)
+    }
+
+    @Test("w17: the order is the begin's, not the park's: a conversation begun first parks after a request, behind a caller's join begun later, and is still released first")
+    func orderIsTheBeginsAcrossARequest() async {
+        let seen = Seen()
+        let request: FlowLink<FlowProbeMachine> = .prepare(
+            "fetch", deadline: nil, runsIn: .completion,
+            prepare: { _, value in ProbeRequest(gate: "fetch", value: value as! Int, hostAnswers: true) },
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, wake in
+            seen.note("\(value) \(wake.isFirst ? "first" : "released")")
+            return wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+        }
+        let exits = { (name: String, links: [FlowLink<FlowProbeMachine>]) in
+            FlowDefinition<FlowProbeMachine>(
+                name: name, links: links,
+                onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+                onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+                onCancelled: { _, _ in .failed(CancellationError()) },
+                onFailure: { _, _, error in .failed(error) })
+        }
+        let actor = FlowProbeActor([exits("fetchThenJoin", [request, gate]), exits("join", [gate])])
+        // The conversation begins first and waits in its request.
+        await actor.send(.converse(definition: 0, value: 2, token: token))
+        guard await actor.fixture.reach("at fetch") else { return }
+        // The caller's join begins later and parks at once.
+        let call = Task { try await actor.sendAndWait(.begin(definition: 1, value: 1), cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await parkedOnLeave(actor) == 1, "control: the caller's join didn't park first")
+        // The request's result: the conversation reaches the gate and parks second.
+        actor.fixture.open("fetch")
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+        #expect(seen.all == ["1 first", "2 first"], "control: the parks' order")
+        await actor.send(.release("leave"))
+        _ = await raceHangBound(call)
+        #expect(seen.all == ["1 first", "2 first", "2 released", "1 released"], "the release didn't follow the begins' order")
         #expect(await replies(actor) == ["reply \(token) answered 2"])
         await actor.send(.end)
     }
