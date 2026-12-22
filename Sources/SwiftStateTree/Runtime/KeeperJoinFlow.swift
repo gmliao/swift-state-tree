@@ -55,6 +55,8 @@ struct KeeperJoinFlowCall: FlowValue {
     let admitThroughTransport: Bool
     /// The router's attempt number (`KeeperJoinCall.routerAttempt`), nil when none (#548).
     let routerAttempt: UInt64?
+    /// The adapter's name of the attempt (`KeeperJoinCall.attemptID`).
+    let attemptID: KeeperAttemptID?
 
     init(attempt: UInt64, _ call: KeeperJoinCall) {
         self.attempt = attempt
@@ -67,6 +69,7 @@ struct KeeperJoinFlowCall: FlowValue {
         self.sessionID = call.sessionID
         self.admitThroughTransport = call.admitThroughTransport
         self.routerAttempt = call.routerAttempt
+        self.attemptID = call.attemptID
     }
 
     /// The session CanJoin is given, as the call carried it.
@@ -606,6 +609,7 @@ extension KeeperModel {
         let row = frame.joinRow(call.attempt, behavior)
         var entry = KeeperPlayerEntry(deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata)
         entry.routerAttempt = call.routerAttempt
+        entry.attemptID = call.attemptID
         entry.clientID = call.clientID
         entry.lastSessionID = call.sessionID
         let generation = entryGenerations.next()

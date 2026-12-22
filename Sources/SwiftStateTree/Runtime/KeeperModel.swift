@@ -11,7 +11,7 @@ import SwiftStateTurns
 /// it as `model`; field names are the ones the keeper's stored properties had.
 @PlainData
 @TurnMachine
-struct KeeperModel: FlowHost {
+struct KeeperModel: ConversationReplier {
     /// The land's generator: keeper state, advanced by the handlers that replay repeats from the
     /// record (#700 K1b-3, #765).
     var landRandom: DeterministicRng
@@ -587,6 +587,9 @@ struct KeeperPlayerEntry: Sendable {
     /// The router's attempt number of the join that inserted this entry, nil for a join no router
     /// numbered (#548): an older attempt's intake is refused against it (`joinIntake`).
     var routerAttempt: UInt64?
+    /// The adapter's name of the attempt that inserted this entry (#546 1b-3), nil for a join
+    /// that carried none: an end that doesn't know the generation matches it.
+    var attemptID: KeeperAttemptID?
 
     init(deviceID: String? = nil, isGuest: Bool = false, metadata: [String: String] = [:]) {
         clientID = nil
