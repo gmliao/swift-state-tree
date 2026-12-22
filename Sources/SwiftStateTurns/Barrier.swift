@@ -1,4 +1,5 @@
-// The barrier wait (#953): a caller whose reply is deferred until a step releases its key.
+// The barrier wait (#953): a caller whose reply is deferred until a step releases its key, or a
+// conversation's flow instance waiting as a waiter the flow engine minted (#1746 §6.2).
 
 import Foundation
 
@@ -267,7 +268,7 @@ extension Turn {
     @inlinable
     package mutating func registerWait(
         _ caller: InputID, on key: M.BarrierKey, holding payload: M.BarrierPayload, limit: WaitLimit?,
-        countsLater: Bool = false
+        countsLater: Bool = false, mintedWaiter: Bool = false
     ) -> WaitOutcome<M> {
         if TurnCore<M>.usesMailbox, core.mailReplay != nil {
             fatalError("TurnCore: a replaying core doesn't take barrier waits")
@@ -278,9 +279,14 @@ extension Turn {
         if core.rt.ended { return .refused(payload, .ended) }
         // A settled caller first: it has no waiter, or its answer is fixed (`Settling`), so it
         // can't wait, whatever it left staged.
-        guard core.waiters[caller] != nil, core.rt.settling[caller]?.answer == nil,
-              core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller) else {
-            return .refused(payload, .noWaiter)
+        // `mintedWaiter` (#1746 §6.2): a conversation's instance waits as a waiter the flow
+        // engine minted, with no continuation, no cancel and no staged reply: those checks are a
+        // caller's.
+        if !mintedWaiter {
+            guard core.waiters[caller] != nil, core.rt.settling[caller]?.answer == nil,
+                  core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller) else {
+                return .refused(payload, .noWaiter)
+            }
         }
         if core.rt.barrierWaiters[caller] != nil {
             fatalError("TurnCore: a caller waits on a barrier once at a time")
@@ -289,7 +295,7 @@ extension Turn {
             || core.rt.repliesAfter.values.contains(where: { $0.contains { $0.0 == caller } }) {
             fatalError("TurnCore: a caller with a staged reply can't wait")
         }
-        if core.isCancelled(caller) { return .refused(payload, .cancelled) }
+        if !mintedWaiter, core.isCancelled(caller) { return .refused(payload, .cancelled) }
         var timer: TimerTicket<InputID>?
         if let limit {
             let instant: Int64

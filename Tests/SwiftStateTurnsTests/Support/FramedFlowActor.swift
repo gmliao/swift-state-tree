@@ -4,10 +4,13 @@ actor FramedFlowActor: TurnActor {
     let core: TurnCore<FramedFlowMachine>
     nonisolated let fixture: Fixture
 
-    init() {
+    /// `mutations`: the flow engine's mutation run, `FLOW_PROBE_MUTANT` by default (#1746 w8).
+    init(mutations: FlowMutations = FlowProbeActor.mutationsFromEnvironment) {
         let fixture = Fixture()
         self.fixture = fixture
-        core = TurnCore(machine: FramedFlowMachine(), behavior: FramedBehavior(), queueLimit: 16, maxReleasesPerBatch: 4,
+        var machine = FramedFlowMachine()
+        machine.flows.mutations = mutations
+        core = TurnCore(machine: machine, behavior: FramedBehavior(), queueLimit: 16, maxReleasesPerBatch: 4,
                         clock: TestClock(fixture: fixture))
     }
 
@@ -19,9 +22,13 @@ actor FramedFlowActor: TurnActor {
     }
 
     func flush(_: consuming [Never]) {}
+    /// #1746 §6.2: the replies the engine owed to conversations, in hand-off order.
+    private(set) var owed: [String] = []
+    func runOwed(_ commands: [String]) { owed += commands }
     var frame: FramedFrame { core.read { $0.hostFrame } }
     var settledEntries: [String] { core.read { $0.settledEntries } }
     var handedOff: [Int] { core.read { $0.handedOff } }
+    var conversed: [String] { core.read { $0.conversed } }
     var doubleAnswers: Int { core.read { $0.doubleAnswers } }
     var stepSettled: Bool { core.read { $0.flows.stepSettled } }
 }

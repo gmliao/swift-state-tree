@@ -196,6 +196,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             // #1736 §5.4.
             "replySpentAtStaging": .replySpentAtStaging, "exitSkipsTerminalReply": .exitSkipsTerminalReply,
             "replySpentNotPersisted": .replySpentNotPersisted,
+            "tokenWaitNotMinted": .tokenWaitNotMinted,
+            "conversationAnswerOff": .conversationAnswerOff,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -329,6 +331,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
 
     func read<T>(_ body: (borrowing FlowProbeMachine) -> T) -> T { core.read(body) }
     var flows: FlowTable<FlowProbeMachine> { core.read { $0.flows } }
+    /// #1746: the barrier's registered waiters, callers and minted ones.
+    var barrierWaiterCount: Int { core.barrierWaitersForTesting }
     var log: [String] { core.read { $0.log } }
     var reservations: Int { core.read { $0.reservations } }
     var committed: [Int] { core.read { $0.committed } }

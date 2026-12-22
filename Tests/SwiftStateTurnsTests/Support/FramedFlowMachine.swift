@@ -29,6 +29,8 @@ struct FramedFlowMachine: FlowHost {
         case begin(Int, value: Int)
         /// Begins the typed flow (`FramedBehavior.typedStart`) through the typed `flowBegin`.
         case beginTyped(value: Int)
+        /// #1746 §6.2: begins `definition` for a conversation's request (no caller, `token`).
+        case converse(Int, value: Int, token: UInt64)
         /// Begins flow 7, the host's teardown (a request, then a commit link), through
         /// `flowBeginTeardown` (F5-core).
         case beginTeardown(value: Int)
@@ -48,6 +50,8 @@ struct FramedFlowMachine: FlowHost {
     typealias BarrierKey = Never
     typealias BarrierPayload = FlowWait<Never>
     typealias Frame = FramedFrame
+    /// #1746 §6.2: the engine's owed replies to conversations, "reply <token> …".
+    typealias Owed = String
 
     var flows: FlowTable<FramedFlowMachine> = FlowTable()
     var hostFrame: FramedFrame = FramedFrame()
@@ -60,6 +64,8 @@ struct FramedFlowMachine: FlowHost {
     /// Handoffs whose caller the engine had already answered in the same step: an answer the
     /// caller would get twice (Review r1 on #1260). Zero on a correct engine.
     var doubleAnswers: Int = 0
+    /// #1746 §6.2: the conversations the host answered from a handoff, "<token> <value or -1>".
+    var conversed: [String] = []
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
         switch input {
@@ -72,6 +78,10 @@ struct FramedFlowMachine: FlowHost {
             var result = FlowEntryResult()
             let start = turn.behavior.typedStart
             inFrame("begin") { m, frame in result = m.flowBegin(start, caller: caller, value: value, &frame, &turn) }
+            answer(result, &turn)
+        case let .converse(definition, value, token):
+            var result = FlowEntryResult()
+            inFrame("converse") { m, frame in result = m.flowBegin(definition, replyToken: token, value: value, &frame, &turn) }
             answer(result, &turn)
         case .beginTeardown(let value):
             inFrame("teardown") { m, frame in _ = m.flowBeginTeardown(7, value: value, &frame, &turn) }
@@ -89,6 +99,14 @@ struct FramedFlowMachine: FlowHost {
     /// The host's drain (plan §7.5): it answers each handoff in the entry's own step, once.
     mutating func answer(_ result: FlowEntryResult, _ turn: inout Turn<Self>) {
         for handoff in result.handoffs {
+            if case .conversation(let token) = handoff.target {
+                // #1746 §6.2: the host owes a conversation's answer from its handoff.
+                switch handoff.reply {
+                case .done(let value): conversed.append("\(token) \(value as! Int)")
+                case .refused, .failed: conversed.append("\(token) -1")
+                }
+                continue
+            }
             if turn.core.rt.replies.contains(where: { $0.0 == handoff.caller }) { doubleAnswers += 1 }
             switch handoff.reply {
             case .done(let value):
@@ -234,5 +252,21 @@ struct FramedBehavior: Sendable {
         let raw = FramedFlowMachine.makeDefinitions()
         definitions = raw + set.definitions
         typedStart = FlowStart(index: raw.count, name: start.name, owner: start.owner)
+    }
+}
+
+/// #1746 §6.2: the framed host replies in conversations. Its definitions that reply through the
+/// host hand a conversation's answer over; any reply the engine owes itself is recorded.
+extension FramedFlowMachine: ConversationReplier {
+    static func conversationReplyToken(of command: String) -> UInt64? {
+        let parts = command.split(separator: " ")
+        return parts.count >= 2 && parts[0] == "reply" ? UInt64(parts[1]) : nil
+    }
+    static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
+    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> String {
+        switch answer {
+        case .done(let value): "reply \(token) answered \(value)"
+        case .refused(let error), .failed(let error): "reply \(token) refused \(error)"
+        }
     }
 }

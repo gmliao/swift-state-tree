@@ -76,7 +76,8 @@ Declare the request and the reply in the lowest module both machines import. Giv
 - The mail consumer begins the replier's flow with no caller, the way `takeoverLeave` does (`Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift`: `caller: nil` in the flow begin). The instance holds only the request's plain token.
 - Preconditions (the replier is initializing; a hold for tests) are the flow's gate, not a host wait before the input.
 - The instance's last step owes `.reply(token, reply)`. The host runs it after the step's final check (rule 6), looks up the credit by its token, and posts.
-- Every exit made by the engine (the drain's end, `onFailure`, `flowEnd(where:)`, a framework exit) owes `.reply(token, terminal)` for a callerless instance with a token.
+- A callerless instance with a token answers it with its own outcome when it ends without its commit's reply (#1746 §6.2, the maintainer: a flow answers a caller, a conversation or nobody): a done exit with its value; an exit body's answer (`onDrain`, `onFailure`, `flowEnd(where:)`'s drain exit) with its refusal or failure and the reason. Only the engine's own exits, which run no exit body (a framework exit), owe `.reply(token, terminal)`.
+- Whoever has somebody to answer may wait: a conversation's instance waits at a gate on the one barrier, as a waiter the engine mints at its begin, in the barrier's order with callers. A definition that replies through its host hands the conversation's answer to its host (`FlowHandoff.target`, a `ReplyTarget`), which then owes it.
 
 `TODO(cut 1)`.
 

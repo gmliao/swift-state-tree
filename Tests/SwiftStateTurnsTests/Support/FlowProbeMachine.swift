@@ -347,6 +347,16 @@ struct FlowProbeMachine: FlowHost {
     /// #1736: the terminal reply, "reply <token> <end>".
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
 
+    /// #1746: a conversation's answer, its instance's own outcome: "reply <token> answered <value>",
+    /// or "refused" / "failed" with the reason.
+    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> String {
+        switch answer {
+        case .done(let value): "reply \(token) answered \(value)"
+        case .refused(let error): "reply \(token) refused \(error)"
+        case .failed(let error): "reply \(token) failed \(error)"
+        }
+    }
+
     /// #1266: the begin inputs name their definition, so the core stamps them at admission.
     func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
         switch input {
