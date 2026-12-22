@@ -413,18 +413,52 @@ struct LandFailureCloseCommandTests {
         #expect(await port.landFailureCloses == 1)
     }
 
-    @Test("g2: the call returns only after the closes returned, and leaves no task behind")
-    func theCallWaitsForTheCommand() async throws {
+    /// Who waits for the closes: a direct call, whose return is logged on the adapter's actor, or
+    /// the land's own failure, whose destroy handler is logged.
+    enum Waiter: String, CaseIterable { case call = "returned", destroy = "finalize" }
+
+    @Test("g2: with two closes held, neither the call's return nor the destroy comes until the last close returned, and no task is left behind", arguments: Waiter.allCases)
+    func theCallWaitsForEveryClose(waiter: Waiter) async throws {
         let land = await FailingLand()
         let port = AdapterTestPort(adapter: land.adapter)
-        defer { land.connection.release.open() }
-        let call = Task { [adapter = land.adapter, log = land.log] in await failOnTheAdapter(adapter, log) }
-        try #require(await land.connection.entered.waitForArrivals(1), "the 4016 close started")
-        #expect(land.log.entries == ["close-start"], "the call returned while the close was held")
+        // Both closes write to the land's log, so its order shows which of them the wait covers.
+        let second = HeldCloseConnection(log: land.log), secondSession = SessionID("contract-s2")
+        defer { land.connection.release.open(); second.release.open() }
+        _ = await land.transport.handleConnection(sessionID: secondSession, connection: second, authInfo: nil)
+        await land.adapter.onConnect(sessionID: secondSession, clientID: ClientID("contract-c2"))
+        let call: Task<Void, Never>?
+        switch waiter {
+        case .call: call = Task { [adapter = land.adapter, log = land.log] in await failOnTheAdapter(adapter, log) }
+        case .destroy:
+            call = nil
+            await land.keeper.failLandForTesting(testFailure)
+        }
+        try #require(await land.connection.entered.waitForArrivals(1), "the first 4016 close started")
+        try #require(await second.entered.waitForArrivals(1), "the second 4016 close started")
+        #expect(land.log.entries == ["close-start", "close-start"], "the wait ended while both closes were held")
         #expect(await port.landFailureCloseTasks == 0, "the waiting call didn't take its task")
+
         land.connection.release.open()
-        try #require(await withinHangBound { await call.value }, "the call never returned")
-        #expect(land.log.entries == ["close-start", "close-end", "returned"])
+        try #require(await land.log.waitFor { $0.contains("close-end") }, "the first close never ended")
+        // Lets a wait that ended with the first close show itself: its way to the log is a few
+        // jobs. Each round queues a new job behind those already queued, where a plain call to an
+        // idle actor would run in place and pass them. A correct wait can't end here, so the
+        // number of rounds can't make this row fail.
+        for _ in 0..<500 {
+            await Task { [adapter = land.adapter, session = land.session] in _ = await adapter.isEnded(session) }.value
+        }
+        #expect(land.log.entries == ["close-start", "close-start", "close-end"], "the wait ended while the second close was held")
+
+        second.release.open()
+        switch waiter {
+        case .call:
+            let running = try #require(call)
+            try #require(await withinHangBound { await running.value }, "the call never returned")
+        case .destroy: try await awaitDestroy(land.keeper, land.log)
+        }
+        #expect(land.log.entries == ["close-start", "close-start", "close-end", "close-end", waiter.rawValue])
+        #expect(await land.connection.closes == [SessionClose.Code.landFailed])
+        #expect(await second.closes == [SessionClose.Code.landFailed])
         await land.keeper.forceShutdown()
     }
 
@@ -452,6 +486,7 @@ struct LandFailureCloseCommandTests {
         let port = AdapterTestPort(adapter: land.adapter)
         await land.keeper.failLandForTesting(testFailure)
         try await awaitDestroy(land.keeper, land.log)
+        #expect(await port.landFailureCloseLaunches == 0, "a command ran for an empty set")
         #expect(await port.landFailureCloses == 0)
         #expect(await port.landFailureCloseTasks == 0)
     }

@@ -277,6 +277,11 @@ package struct AdapterTestPort: Sendable {
         get async { await Self.read(adapter) { $0.landFailureCloses } }
     }
 
+    /// Failure close commands that ran, an empty one included.
+    package var landFailureCloseLaunches: Int {
+        get async { await adapter.landFailureCloseLaunches }
+    }
+
     /// Failure closes launched and not yet taken by the call that awaits them.
     package var landFailureCloseTasks: Int {
         get async { await adapter.landFailureCloseTasks.count }

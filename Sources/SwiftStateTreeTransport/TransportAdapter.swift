@@ -301,6 +301,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 // the log line come before the first close. The caller awaits it by the ticket.
                 // Not counted as host work: the keeper's drain already waits for it through
                 // `landDidFail`, and a transport's slow close isn't a step this adapter still owes.
+                landFailureCloseLaunches += 1
                 landFailureCloseTasks[plan.ticket] = Task { await self.closeFailedSessions(plan.closes) }
             case let .flipTimedOut(session, ticket):
                 #if DEBUG
@@ -395,6 +396,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// A failed land's closes in flight, by their plan's ticket: put here by the command, taken
     /// once by the call that awaits them (`closeSessionsForLandFailure`).
     private(set) var landFailureCloseTasks: [UInt64: Task<Void, Never>] = [:]
+    /// `.landFailureClose` commands run, counted where they launch: a row reads it.
+    private(set) var landFailureCloseLaunches = 0
 
     /// Closes every session of the plan with 4016, at once and side by side; returns once every
     /// close returned.
