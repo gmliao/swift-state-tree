@@ -70,7 +70,9 @@ private struct TakeProbeFixture {
 
 @Suite("No mailbox take between a session end's start and its unbind (#546 B3-1c PR 1, #1069 r1)")
 struct TakesBeforeUnbindProbeTests {
-    @Test("caller act: a disconnect of a joining session with an armed flip timer (the detach)")
+    /// Since #546 B3-1c PR 4 the disconnect decides and applies in its flow's `detach` link, one
+    /// segment of the core: no host site is left to take the mailbox, and the probe records none.
+    @Test("caller flow: a disconnect of a joining session with an armed flip timer (the detach) has no host site")
     func detach() async throws {
         let f = try await TakeProbeFixture()
         guard await f.joining("s1", as: "p1") != nil else {
@@ -80,7 +82,8 @@ struct TakesBeforeUnbindProbeTests {
         }
         await f.adapter.onDisconnect(sessionID: SessionID("s1"), clientID: ClientID("s1"))
         let takes = await f.takesBeforeUnbind("detach")
-        #expect(takes == 0, "the detach took the mailbox \(String(describing: takes)) time(s) before its unbind")
+        #expect(takes == nil, "a host detach site reported \(String(describing: takes)) take(s)")
+        #expect(await !f.adapter.isConnected(sessionID: SessionID("s1")), "the disconnect didn't end the session")
         await f.keeper.forceShutdown()
     }
 

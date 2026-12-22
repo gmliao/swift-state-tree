@@ -83,17 +83,14 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case syncLagClose
     /// A terminal lag close's Task (#332), after the transport's close returned.
     case syncLagClosed
-    /// The disconnect's detach worker, after the disconnect's entry took the mailbox and before
-    /// its `interimAct` (#1069, Codex D3 on #1623): a removal can be appended in between, since
-    /// the flow fence's read takes no mail.
-    case disconnectBeforeDetach
-    /// A membership item, after its place on its session's lane is taken (its chain's `queued`
-    /// link), before it waits for its turn: the event that it is queued (#531).
-    case membershipQueued
     /// Worker entry after the session lane grant and before the ledger read.
     case joinStartEntry
     /// A successful bind has handed off its follow-up work.
     case joinFollowUpStarted
+    /// A disconnect's owed task, before its first answered entry (`.disconnectEnds`, #546 B3-1c
+    /// PR 4): the commit has prepared the join waiter's failure, and the land's permanent end
+    /// can take the transfer in between.
+    case disconnectEndsEntry
 }
 
 /// The session policy applied at admission (#531).
@@ -277,6 +274,28 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 #if DEBUG
                 commitSeamsForTesting.removeValue(forKey: .afterJoinLaunch)?(self)
                 #endif
+            case .keeperLeave(let end):
+                let run = startDisconnect(end)
+                Task {
+                    defer { self.endHostWork(run.work) }
+                    guard await self.disconnectEnds(run) else { return }
+                    let failure = await self.leaveKeeper(run)
+                    await self.finishDisconnectLeave(run, failure: failure)
+                }
+            case .endSessionKeys(let end):
+                let run = startDisconnect(end)
+                Task {
+                    defer { self.endHostWork(run.work) }
+                    await self.disconnectEnds(run)
+                }
+            case .disconnectsEnded(let keys):
+                // The land's permanent end (plan D6): each still-unanswered caller gets `.ended`
+                // here, in the handoff; its owed task, if any, finds its transfer gone.
+                for key in keys {
+                    guard let slot = disconnectSlots[key], slot.result == nil else { continue }
+                    disconnectsEndedDelivered += 1
+                    slot.resume(with: .failure(MembershipItemRefused.ended))
+                }
             case let .flipTimedOut(session, ticket):
                 #if DEBUG
                 commitSeamsForTesting.removeValue(forKey: .beforeFlipTimeoutDelivery)?(self)
@@ -1286,6 +1305,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     let profilerCounters: TransportProfilerCounters?
     /// Where the sync-lag counts go in the transport profile: `profilerCounters`, or a test's.
     private lazy var syncLagProfilerCounters: TransportProfilerCounters? = profilerCounters
+    /// Where a disconnect's count goes in the transport profile: `profilerCounters`, or a
+    /// test's (plan D16, `AdapterTestPort.countDisconnects`).
+    package lazy var disconnectProfilerCounters: TransportProfilerCounters? = profilerCounters
     /// Sample 1 in N latency measurements to reduce overhead. Used only when profiler is set.
     var latencySampleCounter: UInt64 = 0
 
@@ -1754,20 +1776,46 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// begun in this segment, so its place on the session's lane and `.membership` is taken
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
     /// was cleared, or the chain ended first (the core's end).
-    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+    /// Returns false when the land's permanent end answered the caller `.ended` (plan D6): its
+    /// leave was cut, not run to its result. A shutdown's progress counts only the others.
+    @discardableResult
+    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async -> Bool {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
         item.clientID = clientID
         item.generation = generation
+        // The caller's key, before the item gets its lane ID (plan D5): the owed work answers
+        // this slot, and only this one.
+        nextDisconnectKey += 1
+        let key = nextDisconnectKey
+        item.key = key
+        let slot = AnswerSlot<Void>()
+        disconnectSlots[key] = slot
+        defer { disconnectSlots.removeValue(forKey: key) }
         do {
             _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
+        } catch is DisconnectIgnored {
+            // An older connection's disconnect, or one without a client: nothing ended.
+            return true
+        } catch where slot.result != nil {
+            // The land's permanent end answered it `.ended` (plan D6): that answer wins over the
+            // refused exit's.
+            return false
         } catch {
-            logger.error("❌ The disconnect's leave chain failed", metadata: [
+            logger.error("❌ The disconnect's chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string(String(describing: error))
             ])
+            return true
         }
+        // Committed: the commit's owed work took the slot in its handoff, before this resumed,
+        // and answers it once its last entry ran and its logs are out (plan D5, D14).
+        if slot.result == nil {
+            _ = try? await withCheckedThrowingContinuation { slot.waiter = $0 }
+        }
+        if case .failure? = slot.result { return false }
+        return true
     }
 
     /// What a session's end removes that is the session's own, before any keeper call: its
@@ -1793,60 +1841,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         initialSyncingPlayers.remove(playerID)
         releasePlayerSlotIfUnused(playerID, endingAttemptOf: ending)
         return true
-    }
-
-    /// A disconnect's first part (B3-1b): the checks and the session's own state, one segment,
-    /// run by the leave chain's `detach` link through a fenced act. Returns the keeper leave to
-    /// make, or a plan with no player when the session wasn't joined or the disconnect is an
-    /// older connection's.
-    func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
-        let none = LeavePlan(sessionID: sessionID, clientID: clientID, playerID: nil, memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
-        // One query, the site's first statement (#546 B3-1c PR 1 commit 4c, plan §2.4, row
-        // D-mail): the older-connection checks (#911; #1097, I1: nil, nothing changes), the
-        // attempt's left mark, the unbind and the session's own state are its step, its join
-        // waiter's flip timer, inbound queue and lag too. Its actions end after it (PR 4 retires
-        // them in an answered entry). The waiter's arm is read here; the step ends it only while live.
-        #if DEBUG
-        noteTakeProbeForTesting("detach", "start")
-        #endif
-        // Read before the take (Review N8): if mail stepped there resolves this waiter and a new
-        // one arms under a reused ID, the step's `isLive` makes this arm a no-op, and the new
-        // waiter's arm fires into a round that finds no record (#546 B3-1c PR 2).
-        let arm = joinWaiters[sessionID]?.timeoutArm
-        #if DEBUG
-        noteTakeProbeForTesting("detach", "step")
-        #endif
-        // Refused, the land has failed: the arm fires into a failed land; its round finds no record.
-        guard case .sessionEnded(let facts?)? = modelQuery("disconnectDetach", .endSession(sessionID, generation: generation, marksAttemptLeft: true, flipArm: arm, entry: nil, clearsInboundClosed: true)) else { return none }
-        #if DEBUG
-        traceActionsEnded(sessionID, cause: "ownState", .count(facts.actionsEnded))
-        #endif
-        #if DEBUG
-        noteTakeProbeForTesting("detach", "after")
-        #endif
-        profilerCounters?.incrementDisconnects()
-        // The player's queued events its invalidate dropped, counted at the version the step
-        // read before it (K2).
-        let droppedPlayerEvents = facts.player.map { playerID in
-            pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
-                player == playerID ? facts.playerVersion == version : sessionsRead({ $0.isPlayerCurrent(player, expected: version) })
-            }
-        } ?? 0
-        finishSessionEnd(sessionID, facts, failingJoinWith: .disconnected)
-        #if DEBUG
-        noteTakeProbeForTesting("detach", "end")
-        #endif
-        guard let playerID = facts.player else {
-            logger.info("Client disconnected (was not joined): session=\(sessionID.rawValue)")
-            return none
-        }
-        let memberEntry = facts.memberEntry
-        let attemptInFlight = facts.attemptInFlight
-        if logger.logLevel <= .debug {
-            logger.debug("Player \(playerID.rawValue) disconnecting: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
-        }
-        return LeavePlan(sessionID: sessionID, clientID: clientID, playerID: playerID, memberEntry: memberEntry,
-                         attemptInFlight: attemptInFlight, droppedPlayerEvents: droppedPlayerEvents)
     }
 
     /// The keeper's leave of a disconnect's plan, which triggers the leave's sync. Awaited by the
@@ -1878,13 +1872,117 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         }
     }
 
-    /// A disconnect's last part, after the keeper's leave (B3-1b): the leave's failure logged,
-    /// then the player's state cleared when this was its last session (G6: re-read here, in
-    /// the segment that clears). Run by `keeperLeave`'s worker through a fenced act.
-    func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
-        guard let playerID = plan.playerID else { return }
+    /// The callers' answer slots of disconnects, by key (plan D5).
+    private(set) var disconnectSlots: [UInt64: AnswerSlot<Void>] = [:]
+    /// Disconnect callers answered `.ended` by the land's permanent end (plan D6), counted when
+    /// the handoff resumes each slot: a row reads it before awaiting the callers.
+    private(set) var disconnectsEndedDelivered = 0
+    private var nextDisconnectKey: UInt64 = 0
+
+    /// A disconnect's owed work in flight (plan D4): what its task carries by value.
+    struct DisconnectRun {
+        let end: DisconnectEnd
+        let work: HostWork
+        let plan: LeavePlan
+        /// The join waiter's prepared failure (plan D3.4, Q2): notified once, by `disconnectEnds`
+        /// (its only caller, once per run), after the first entry, whatever the transfer's fate:
+        /// it resumes the waiter's continuation, so a second call would resume it twice. nil
+        /// when no waiter was left to fail.
+        let failed: (() -> Void)?
+        /// The joining session's targeted events the handoff dropped and counted, with the total
+        /// after them: logged by `disconnectEnds`, outside the handoff (#1740 MF3, C5).
+        let droppedEvents: (count: Int, total: Int)
+        /// The caller's answer slot, owned by this run from the handoff (plan D5).
+        let slot: AnswerSlot<Void>?
+    }
+
+    /// The player's queued targeted events stamped at `version`, the player's version the end's
+    /// apply read before it invalidated the membership (K2, plan D15). Counted at that captured
+    /// version, not the live one: the invalidate moved the player's version on, so a live read
+    /// counts none.
+    static func droppedPlayerEvents(_ events: PendingEventManager, of playerID: PlayerID, at version: UInt64?) -> Int {
+        events.currentPlayerEventCount(for: playerID) { player, stamped in player == playerID && stamped == version }
+    }
+
+    /// A disconnect's owed work (#546 B3-1c PR 4, plan D3, D4), in the commit's handoff: its host
+    /// work is acquired before its task's launch and closed once, when the task exits; the host
+    /// parts of the session's end run here. No core entry and no log here: the task makes them,
+    /// after the handoff (C5).
+    private func startDisconnect(_ end: DisconnectEnd) -> DisconnectRun {
+        let work = beginHostWork(category: .leave)
+        let facts = end.facts
+        disconnectProfilerCounters?.incrementDisconnects()
+        // The player's queued events its invalidate dropped, counted at the version the apply
+        // read before it (K2).
+        let droppedPlayerEvents = facts.player.map { playerID in
+            Self.droppedPlayerEvents(pendingEventManager, of: playerID, at: facts.playerVersion)
+        } ?? 0
+        let host = finishSessionEndHost(end.session, facts, failingJoinWith: .disconnected, deferringDropLog: true)
+        let plan = LeavePlan(sessionID: end.session, clientID: end.clientID, playerID: facts.player,
+                             memberEntry: facts.memberEntry, attemptInFlight: facts.attemptInFlight,
+                             droppedPlayerEvents: droppedPlayerEvents)
+        return DisconnectRun(end: end, work: work, plan: plan, failed: host.failed?.notify,
+                             droppedEvents: (host.droppedEvents, eventsDroppedForJoiningSessions),
+                             slot: end.key.flatMap { disconnectSlots[$0] })
+    }
+
+    /// The task's first answered entry (`.disconnectEnds`), then the waiter's notify and its log,
+    /// outside the core. A playerless end finishes here: its log, then its caller's answer.
+    @discardableResult
+    private func disconnectEnds(_ run: DisconnectRun) async -> Bool {
+        await JoinWorkContext.$current.withValue(run.work) {
+            await holds.at(.disconnectEndsEntry)
+            let end = run.end
+            let acked = modelQuery("disconnectEnds", .disconnectEnds(ticket: end.ticket))
+            // The join waiter the host part prepared is the session's own: it is answered
+            // whatever became of the transfer, or a routed join's flip waits for good.
+            if run.droppedEvents.count > 0 { logJoiningEventDrop(run.droppedEvents.count, total: run.droppedEvents.total) }
+            if let failed = run.failed {
+                failed()
+                logFailedJoin(end.session, reason: .disconnected)
+            }
+            // A transfer the land's permanent end took (plan D6): its caller has `.ended`; no
+            // keeper call, no log, no second answer.
+            guard case .applied(true)? = acked else { return false }
+            #if DEBUG
+            traceActionsEnded(end.session, cause: "ownState", .count(end.facts.actionsEnded))
+            #endif
+            guard end.facts.player == nil else { return true }
+            logger.info("Client disconnected (was not joined): session=\(end.session.rawValue)")
+            if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
+            return true
+        }
+    }
+
+    /// The keeper's leave of a joined disconnect, every outcome caught (plan D4).
+    private func leaveKeeper(_ run: DisconnectRun) async -> (any Error)? {
+        let keeper = self.keeper
+        return await JoinWorkContext.$current.withValue(run.work) { await Self.keeperLeave(run.plan, keeper: keeper) }
+    }
+
+    /// The task's last answered entry (`.leaveCompleted`), reached once whatever the leave's
+    /// outcome, then the logs, then the caller's answer (plan D5, D14).
+    private func finishDisconnectLeave(_ run: DisconnectRun, failure: (any Error)?) async {
+        await JoinWorkContext.$current.withValue(run.work) {
+            guard let playerID = run.plan.playerID else { return }
+            // A stale or ended ticket (plan D5, D6): nothing written, no log, no answer.
+            guard case .applied(true)? = modelQuery("leaveCompleted", .leaveCompleted(ticket: run.end.ticket, player: playerID)) else { return }
+            logDisconnectLeave(run.plan, playerID, failure: failure)
+            if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
+        }
+    }
+
+    /// The flush of `.clearPlayerAfterDisconnect`: the player's last-session clear (G6: re-read
+    /// in the segment that clears).
+    func clearPlayerAfterDisconnect(_ session: SessionID, _ player: PlayerID) {
+        _ = clearPlayerStateIfLastSession(player)
+    }
+
+    /// The disconnect's logs, after its last entry, on the actor (no core borrow): the leave's
+    /// outcome, then whether the player's state went with it.
+    private func logDisconnectLeave(_ plan: LeavePlan, _ playerID: PlayerID, failure: (any Error)?) {
         let sessionID = plan.sessionID
-        switch leaveFailure {
+        switch failure {
         case nil:
             if logger.logLevel <= .debug {
                 logger.debug("Successfully called keeper.leave() for player \(playerID.rawValue)")
@@ -1904,23 +2002,17 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 "error": .string(String(describing: error))
             ])
         }
-        // The per-player state (sync cache and firstSync mark, initial-sync marker, player
-        // slot) belongs to the player, not to this session. Checked after the keeper's leave,
-        // in the synchronous segment of the clearing: another session of the player (a re-join
-        // admitted meanwhile, or one still in its initial sync) keeps using it, so only the
-        // player's last session clears it.
-        if clearPlayerStateIfLastSession(playerID) {
+        let otherSessions = members.sessionIDs(for: playerID)
+        if otherSessions.isEmpty {
             logger.info("Client disconnected: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         } else {
-            let otherSessions = members.sessionIDs(for: playerID)
-            // Not reached since #531: a newer session of the player supersedes the older one
-            // at its registration, so the older one has left the membership and its
-            // disconnect runs no leave. Kept for several sessions per player (#539).
             logger.info("Client disconnected; player still has another session, its state is kept", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "playerID": .string(playerID.rawValue),
                 "otherSessions": .stringConvertible(otherSessions.count),
-                "droppedPlayerEvents": .stringConvertible(plan.droppedPlayerEvents)
+                "droppedPlayerEvents": .stringConvertible(plan.droppedPlayerEvents),
+                // Logged after the leave's completion entry only, so always true.
+                "leaveCompleted": .stringConvertible(true)
             ])
         }
     }
@@ -2082,8 +2174,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     package private(set) var teardownTicketEnds = 0
 
     /// Ends every session ticket, at the land's teardown: work still holding one (an initial
-    /// sync) commits nothing for the destroyed land.
-    package func endSessionTicketsForTeardown() {
+    /// sync) commits nothing for the destroyed land. `permanent` (only `onLandDestroyed`, #546
+    /// B3-1c PR 4 plan D6): the same step first ends the membership for good
+    /// (`AdapterMachine.endMembershipForLand`), before the ticket sweep; the epoch-only caller
+    /// (a host's abandonment) never passes it.
+    package func endSessionTicketsForTeardown(permanent: Bool = false) {
         teardownTicketEnds += 1
         // Z (§R6.3): latched before the core send, which steps pending mail first, so a join
         // answer decided in that step reads the land as closing (C-M4).
@@ -2095,7 +2190,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // (G1: a join start that hasn't run never runs), every lag record and inbound queue
         // (a frame a drain has popped is dropped when its dispatch's entry check finds its
         // queue gone), and the joins' failed marks, in its step; no take between them.
-        if case .count(let dropped)? = modelQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing)) {
+        if case .count(let dropped)? = modelQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing, permanent: permanent)) {
             inboundDroppedForJoiningSessions += dropped
         }
         for sessionID in failing {
@@ -2276,7 +2371,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         Task { await self.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
-    /// The timer's admission waits its turn on the session and membership lanes.
+    /// The timer's admission waits its turn on its session's lane.
     private func runFlipTimeout(sessionID: SessionID, ticket: SessionTicket) async {
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.flipTimeout = true
@@ -2767,6 +2862,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// authentication, the inbound count, and the join waiter's failure (`reason`), whose log
     /// runs here, after the query (#1705).
     private func finishSessionEnd(_ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?) {
+        guard let failed = finishSessionEndHost(sessionID, facts, failingJoinWith: reason).failed, let reason else { return }
+        failed.notify()
+        logFailedJoin(sessionID, reason: reason)
+    }
+
+    /// `finishSessionEnd`'s host parts without the waiter's notify and its log: the join waiter's
+    /// failure is prepared and counted, and returned with its flip arm, for a caller that notifies
+    /// and logs after its handoff (the disconnect's task, plan D3.4).
+    /// `deferringDropLog` (the disconnect's owed handoff, #1740 MF3): the dropped targeted events
+    /// are counted here and returned for the caller's task to log: a user log handler can enter
+    /// a core, so no line is emitted in a handoff (C5). Otherwise they're logged here.
+    private func finishSessionEndHost(
+        _ sessionID: SessionID, _ facts: SessionEndFacts, failingJoinWith reason: JoinFlipError?,
+        deferringDropLog: Bool = false
+    ) -> (failed: (arm: UInt64?, notify: () -> Void)?, droppedEvents: Int) {
+        var droppedEvents = 0
         if let key = facts.startedAttemptKey { joinAttemptHosts[key]?.handle?.cancel() }
         if let host = joiningHosts.removeValue(forKey: sessionID), let decision = facts.joining, decision.ticket == host.ticket {
             var count = host.heldEvents.count
@@ -2776,17 +2887,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     endingBefore: pendingEventManager.targetedEventCount, before: facts
                 ).count
             }
-            if count > 0 { noteEventsDroppedForJoiningSessions(count) }
+            if deferringDropLog {
+                eventsDroppedForJoiningSessions += count
+                droppedEvents = count
+            } else if count > 0 {
+                noteEventsDroppedForJoiningSessions(count)
+            }
             inboundDroppedForJoiningSessions += host.deferredInbound.count
         }
         dropRouterAnswerHost(facts.owedKey)
         authInfoBySession.removeValue(forKey: sessionID)
         inboundDroppedForJoiningSessions += facts.inboundDropped
-        if let reason, let waiter = joinWaiters[sessionID], waiter.result == nil, let delivery = waiter.prepare(.failure(reason)) {
-            inTurnJoinFailures[reason, default: 0] += 1
-            delivery.notify()
-            logFailedJoin(sessionID, reason: reason)
-        }
+        guard let reason, let waiter = joinWaiters[sessionID], waiter.result == nil,
+              let delivery = waiter.prepare(.failure(reason)) else { return (nil, droppedEvents) }
+        inTurnJoinFailures[reason, default: 0] += 1
+        return (delivery, droppedEvents)
     }
 
     /// A close decided outside the membership queue (a land failure, a lag close, the outbound
@@ -3359,6 +3474,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1
             return nil
+        } catch JoinError.landShuttingDown {
+            // Refused before any lane after the land's permanent end (#1740 F1): the keeper's
+            // answer on a destroyed land, so the caller maps it as one.
+            throw JoinError.landShuttingDown
         } catch {}
         let started = flowBehavior.joinStartHosts.withLock { $0[key] }
         guard let completion = started?.completion else {
@@ -3387,17 +3506,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
 
     /// Actor-local, installed before launching either task arm. The decision may complete
     /// synchronously in the query's flush or later, after its leave.
-    private final class JoinAnswerSlot {
-        var result: Result<JoinResult?, any Error>?
-        var waiter: CheckedContinuation<JoinResult?, any Error>?
+    /// A caller's answer, kept until the caller consumes it (#546 B3-1c PR 3; generalized over its
+    /// result for the disconnect in PR 4, plan D5): a result that arrives before the caller looks
+    /// is kept, one that arrives after resumes it. One result only.
+    final class AnswerSlot<Value: Sendable> {
+        var result: Result<Value, any Error>?
+        var waiter: CheckedContinuation<Value, any Error>?
 
-        func resume(with result: Result<JoinResult?, any Error>) {
+        func resume(with result: Result<Value, any Error>) {
             precondition(self.result == nil)
             self.result = result
             waiter?.resume(with: result)
             waiter = nil
         }
     }
+
+    private typealias JoinAnswerSlot = AnswerSlot<JoinResult?>
 
     private var answerSlots: [UInt64: JoinAnswerSlot] = [:]
     /// A user-thrown error's object for its caller (#546 B3-3d 1c-2c, P16.4-b), by the attempt's

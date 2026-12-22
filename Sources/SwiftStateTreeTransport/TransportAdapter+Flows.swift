@@ -11,8 +11,8 @@ import SwiftStateTurns
 package enum AdapterFlows {
     /// The lag timer's sync request: a ticket, then a sync under it.
     package static let lagSync = "lagSync"
-    /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
-    /// and the last link.
+    /// A disconnect's chain (#546 B3-1c PR 4): its lanes, then `detach`, the commit and the last
+    /// link; the keeper leave is owed work after it.
     package static let disconnect = "disconnect"
     /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
     /// the last link.
@@ -40,17 +40,6 @@ package struct AdapterAccess {
     /// One sync-only turn on the keeper under `ticket` (`AdapterKeeperPort.syncTurnNow`).
     package func syncTurnNow(reason: SyncTurnReason, ticket: SyncTurnTicket) -> InTurnSyncResult {
         adapter.assumeIsolated { $0.keeperSyncTurnNow(reason: reason, ticket: ticket) }
-    }
-
-    /// A disconnect's first part, on the adapter's state (`disconnectDetach`, B3-1b's interim:
-    /// the state stays on the actor until B3-1c, reached only through fenced acts).
-    package func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
-        adapter.assumeIsolated { $0.disconnectDetach(sessionID: sessionID, clientID: clientID, generation: generation) }
-    }
-
-    /// A disconnect's clear after the keeper's leave (`disconnectClear`, G6's re-read).
-    package func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
-        adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
 }
 
@@ -154,7 +143,7 @@ package final class AdapterFlowBehavior: Sendable {
         let holds = holds
         var set = FlowSet<AdapterMachine>()
         lagSyncStart = set.add(Self.lagSync(holds: holds))
-        disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
+        disconnectStart = set.add(Self.disconnect(holds: holds))
         joinStartStart = set.add(Self.joinStart(transport: transport, holds: holds))
         flipTimeoutStart = set.add(Self.flipTimeout(holds: holds))
         definitions = set.definitions
@@ -210,18 +199,16 @@ package final class AdapterFlowBehavior: Sendable {
 }
 
 extension AdapterFlowBehavior {
-    /// A join's flip timeout (#546 B3-2c): the lane links every membership chain starts with
-    /// (B3-1, plan §3.1.1; Review on #1262):
-    /// - `lane` and `membership`, back to back in the begin's step: the item takes, or queues for,
-    ///   its session's lane and then the land-wide `.membership` lane, so both places are taken
-    ///   in enqueue order (a ticket lock's). The join start's chain shares these links; its
-    ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
-    /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
-    ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
-    /// - `run` validates the admission with both lanes held. A duplicate timer still matches
+    /// A join's flip timeout (#546 B3-2c), on its session's lane only, as a join's start is
+    /// (#546 end-to-end cut 1, PR 1a):
+    /// - `lane`, in the begin's step: the item takes, or queues for, its session's lane. It takes
+    ///   no `.membership` place: its commit reads and marks only its own session's admission, by
+    ///   ticket, and calls no keeper, so another session's held leave doesn't delay it.
+    /// - `wait`: a gate that opens once the item owns the lane.
+    /// - `run` validates the admission with the lane held. A duplicate timer still matches
     ///   a failed record. The waiter decides whether it needs another notification.
     static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
+        sessionLaneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<SessionTicket> in
                 let item = gated.value
                 guard let ticket = item.flipTicket, model.sessions.joining[item.session]?.ticket == ticket else {
@@ -240,39 +227,30 @@ extension AdapterFlowBehavior {
             // Its caller ignores cancellation (`runFlipTimeout`).
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
-            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .acquires(MembershipHolds.session)
             .end()
     }
 
-    /// A disconnect's leave chain (B3-1b, plan §3.1.2 "Leave"): its session's lane and
-    /// `.membership` (held across OnLeave, as main's queue was), then
-    /// - `detach`: a fenced act runs the disconnect's synchronous first part on the adapter's
-    ///   state and returns the keeper leave to make;
-    /// - `keeperLeave`, the commit and the last link: its worker awaits the keeper's leave
-    ///   through the keeper port, then clears the player's state in one fenced act that re-reads
-    ///   membership (G6).
-    ///
-    /// The interim exception to the reentrancy rule (Review on B3-1b): `keeperLeave`'s worker
-    /// resumes after an await and acts on actor state, fenced by the flow's seam, until B3-1c
-    /// moves the state into the model and the clear becomes the result link's apply. An ended
-    /// flow's worker acts on nothing: its clear doesn't run (the core's end; the teardown
-    /// doesn't end disconnects).
-    static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+    /// A disconnect's chain (#546 B3-1c PR 4, plan D1): its session's lane and `.membership`,
+    /// then `detach`, one owing validate link and the commit: with both lanes held it decides
+    /// (plan D2) and applies the session's end in the model (`detachApply`). A joined session's
+    /// lanes go to its leave (`.leaving`), which keeps them past this exit, through the keeper's
+    /// leave, until `.leaveCompleted`; the leave and the rest of the end are the owed
+    /// `.keeperLeave` (or `.endSessionKeys` without a player). No wait between the decision and its apply; the flow ends at commit.
+    static func disconnect(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self), holds: holds)
-            .prepare("detach", resolving: LeavePlan.self, yields: LeavePlan.self) { _, gated in gated.value } run: { item, worker in
-                let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
-                                     memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
-                guard let clientID = item.clientID else { return none }
-                await holds.at(.disconnectBeforeDetach)
-                return await worker.interimAct { access in
-                    access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
-                } ?? none
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
-            .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
-                guard plan.playerID != nil else { return false }
-                let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
-                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, cleared, _ in cleared }
+            .validate("detach", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<Void> in
+                let item = gated.value
+                guard item.clientID != nil else { return .refuse(DisconnectIgnored.noClient) }
+                guard !model.sessions.isOlderConnection(item.session, generation: item.generation) else {
+                    return .refuse(DisconnectIgnored.olderConnection)
+                }
+                return .accept(())
+            } apply: { model, gated, _ in
+                let (end, endingKeys) = model.detachApply(gated.value)
+                return FlowOwing(gated.value, owes: [end.facts.player != nil ? .keeperLeave(end) : .endSessionKeys(end)],
+                                 endingKeys: endingKeys)
+            }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`_onDisconnectImpl`).
@@ -320,17 +298,16 @@ extension AdapterFlowBehavior {
     }
 
     /// The index of the lane links' `wait` gate in a flow on both lanes (`lane`, `membership`,
-    /// `queued`, `wait`): the link that honors an optional lane deadline (#1291).
-    static let laneWaitLink = 3
+    /// `wait`): the link that honors an optional lane deadline (#1291).
+    static let laneWaitLink = 2
 
     /// The index of the `wait` gate in a join start's flow, on its session's lane only (`lane`,
-    /// `queued`, `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
-    static let joinStartLaneWaitLink = 2
+    /// `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
+    static let joinStartLaneWaitLink = 1
 
-    /// The lane links every membership item but a join's start begins with (#546 B3-3d D1):
-    /// `lane` and `membership` (back to back in
-    /// the begin's step, so both places are taken there), `queued` (the test hold
-    /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.
+    /// The lane links a disconnect begins with, the only item on `.membership`:
+    /// `lane` and `membership` (back to back in the begin's step, so both places are taken
+    /// there), then `wait`.
     private static func laneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
@@ -342,16 +319,16 @@ extension AdapterFlowBehavior {
                 model.takeOrQueueLandLane(item, free: free)
                 return item
             }
-        return queuedAndWait(laned, holds: holds)
+        return queuedAndWait(laned)
     }
 
-    /// A join start's lane links (#546 B3-3d D1): `lane`, then `queued` and `wait`, with no
-    /// `.membership` place.
+    /// A join start's lane links (#546 B3-3d D1), and a flip timeout's: `lane`, then `wait`, with
+    /// no `.membership` place.
     private static func sessionLaneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
         holds: AdapterHoldBox
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
-        queuedAndWait(sessionLane(flow), holds: holds)
+        queuedAndWait(sessionLane(flow))
     }
 
     private static func sessionLane(
@@ -366,17 +343,13 @@ extension AdapterFlowBehavior {
             }
     }
 
-    /// `queued` (the test hold `.membershipQueued`, after the places are taken and before the
-    /// gate) and `wait`, which opens once the item owns its lanes (`ownsLanes`).
+    /// `wait`, which opens once the item owns its lanes (`ownsLanes`). No hold between the
+    /// places and the gate (#546 B3-1c PR 4, plan D7): a test waits for an item's place as an
+    /// event (`AdapterTestPort.waitForLanes`).
     private static func queuedAndWait(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,
-        holds: AdapterHoldBox
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>, FlowNoSignals> {
         flow
-            .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
-                await holds.at(.membershipQueued)
-                return item
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, item, _ in item }
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
                 if model.ownsLanes(item) { return .open(item) }
                 // #1291: an item with a deadline waits until its instant

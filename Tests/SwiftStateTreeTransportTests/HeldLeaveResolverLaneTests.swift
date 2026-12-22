@@ -74,10 +74,10 @@ struct HeldLeaveResolverLaneTests {
         await keeper.forceShutdown()
     }
 
-    /// Through the adapter, one more op while A's leave resolver is held. The op's item reaches
-    /// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
-    /// the lanes' snapshot then says whether it waits behind A: the land lane owned by A's
-    /// leave with the op queued. Nothing is timed: the lanes are read at that event.
+    /// Through the adapter, one more op while A's leave resolver is held. A leave's item queues
+    /// on `.membership` behind A's leave, which owns it (`.leaving`, #546 B3-1c PR 4); the lane
+    /// snapshot is the event (plan D7). A join's start takes only its session's lane and ends.
+    /// Nothing is timed.
     @Test("adapter: while player A's OnLeave resolver is held, another player's leave is queued behind it (known issue #363); a join isn't (#546 D1)",
           arguments: ["join", "leave"])
     func adapterQueuesBehindTheLeave(op: String) async throws {
@@ -97,12 +97,8 @@ struct HeldLeaveResolverLaneTests {
         }
         await join("pZ", "hZ-\(op)")
         await join("pB0", "cB0")
-        // Observe only: an open gate counts the arrival and lets the item go on.
-        let opQueued = TestGate()
-        opQueued.open()
-        let holds = HoldRegistry<TransportAdapterHoldPoint>()
-        holds.on(.membershipQueued, arrival: 2) { await opQueued.arrive() }
-        await adapter.installHolds(holds.hook)
+        // The lanes' places as events (#546 B3-1c PR 4 plan D7), read while A's leave holds them.
+        let places = LanePlaces(adapter: adapter)
 
         let aLeave = Task { await adapter.onDisconnect(sessionID: SessionID("hZ-\(op)"), clientID: ClientID("hZ-\(op)")) }
         #expect(await gate.waitForArrivals(1), "A's leave resolver is held")
@@ -113,7 +109,13 @@ struct HeldLeaveResolverLaneTests {
                 await adapter.onDisconnect(sessionID: SessionID("cB0"), clientID: ClientID("cB0"))
             }
         }
-        #expect(await opQueued.waitForArrivals(1), "the other player's op reached the membership queue")
+        if op == "leave" {
+            // B0's disconnect queues on `.membership` behind A's `.leaving` owner (known issue #363).
+            #expect(await places.waitFor { !$0.land.queue.isEmpty }, "the other player's op never queued")
+        } else {
+            // A join's start takes only its session's lane: it ends without waiting on A.
+            #expect(await withinHangBound { _ = await other.value }, "B's join waited for A's held leave")
+        }
         let lanes = await adapter.membershipLanesForTesting()
         if op == "join" {
             // Since #546 B3-3d D1 (1c-2d) a join's start takes only its session's lane.

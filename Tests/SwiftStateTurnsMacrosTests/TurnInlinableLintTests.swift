@@ -11,6 +11,7 @@ private enum TurnInlinableLint {
     static let exceptions = [
         "TurnActor.recordingInvalid": "Replay validity diagnostic",
         "TurnActor.reserveMail()": "Nonisolated credit reservation before entry",
+        "TurnActor.reserveReply()": "Nonisolated reply-credit reservation before entry (#1736)",
         "TurnActor.finishReplay()": "One final replay consistency check",
         "TurnActor.beginHostWork(category:)": "Calls internal HostWorkRegistry.begin and private hostWorkChanged",
         "TurnActor.endHostWork(_:)": "Calls internal HostWorkRegistry.end and private hostWorkChanged",
@@ -30,8 +31,8 @@ private enum TurnInlinableLint {
         "TurnActor.flowActPlain(_:stale:before:_:)": "Worker fence with a test hold",
         "TurnActor.flowAct(_:stale:_:)": "Worker return through a package flow seam",
         "TurnActor.flowAct(_:before:_:)": "Worker return with a test hold",
-        "TurnCore.init(_:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:mailCreditLimit:)": "Core construction",
-        "TurnCore.init(machine:behavior:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:mailCreditLimit:)":
+        "TurnCore.init(_:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:mailCreditLimit:replyCreditLimit:)": "Core construction",
+        "TurnCore.init(machine:behavior:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:mailCreditLimit:replyCreditLimit:)":
             "Core construction with behavior",
         "TurnCore.bind(to:)": "One-time domain binding",
         "TurnCore.stats": "Diagnostic snapshot",

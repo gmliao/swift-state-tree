@@ -671,8 +671,7 @@ extension TakeoverRetiresOldSessionTests {
         let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         let id = SessionID("held-direct-\(UUID())")
-        let gate = RetireHeldLoads.gate(for: id), queued = TestGate()
-        queued.open()
+        let gate = RetireHeldLoads.gate(for: id)
         defer { gate.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
         let routed = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("routed")) }
@@ -680,7 +679,7 @@ extension TakeoverRetiresOldSessionTests {
         let landID = try #require(await router.getBoundLandID(for: id))
         let land = try #require(await manager.getLand(landID: landID))
         let adapter = land.transportAdapter
-        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+        let queued = LanePlaces(adapter: adapter)
         let direct = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "direct"), clientID: ClientID("direct"),
                                         sessionID: id, authInfo: nil,

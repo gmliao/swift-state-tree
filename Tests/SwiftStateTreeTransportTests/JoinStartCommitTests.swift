@@ -141,6 +141,112 @@ private struct JoinAnswerOwnershipTests {
         try await h.land.finish()
     }
 
+    /// #1730 A2: the cancel doesn't end the keeper's ownership. The join waits as an input turn,
+    /// which the cancel's wake leaves to the tick, so its answer stays exempt until then. Marked
+    /// replied at the cancel, a driver that settles before it steps would wait for good.
+    @Test("A cancelled join held for its tick stays the keeper's until the tick, then its answer is busy until posted")
+    func cancelledTickJoinFollowsKeeperOwnership() async throws {
+        let definition = Land("cancelled-tick-join", using: SettleFixtureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
+        let fixture = FixtureSettle(FixtureCores(keeper: h.keeper, adapter: h.adapter))
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await gate.arrive() })
+        let call = h.begin(join: "p", session: "s")
+        try #require(await h.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        try #require(await h.adapter.hostWork[.joinAnswer].busy == 0, "the parked join's answer work wasn't handed to the keeper")
+
+        await h.adapter.cancelJoinAttemptForClose(SessionID("s"), generation: nil)
+        let cancelled = await h.adapter.hostWork[.joinAnswer]
+        #expect(cancelled.outstanding == 1)
+        // Before any settle: a busy answer here would hold the settle to its hang bound.
+        try #require(cancelled.busy == 0, "the cancel ended the keeper's ownership")
+        #expect(await fixture.settle().isSettled)
+        #expect(await h.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        #expect(gate.arrivalCount == 0)
+        #expect(!call.isEnded)
+
+        await h.keeper.stepTickOnce() // keeper-entry: allow the tick that ends the cancelled join
+        try #require(await gate.waitForArrivals(1))
+        #expect(await h.adapter.hostWork[.joinAnswer].busy == 1)
+        #expect(!call.isEnded)
+        gate.open()
+        await #expect(throws: CancellationError.self) { _ = try await h.reply(of: call) }
+        #expect(await fixture.settle().isSettled)
+        #expect(await h.adapter.hostWork.outstanding == 0)
+        #expect(try await h.land.state.joins == 0)
+        try await h.land.finish()
+    }
+
+    /// #1730 A3, queued: the join's begin leaves it waiting in the keeper (here for its tick).
+    @Test("A launched join's answer is busy until the keeper's intake takes the join, then the keeper's")
+    func launchStaysBusyUntilQueuedIntake() async throws {
+        let definition = Land("queued-intake", using: SettleFixtureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
+        let intake = TestGate()
+        defer { intake.open() }
+        await h.keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
+        let call = h.begin(join: "p", session: "s")
+        try #require(await intake.waitForArrivals(1))
+        let launched = await h.adapter.hostWork
+        #expect(launched[.joinAnswer].outstanding == 1)
+        #expect(launched[.joinAnswer].busy == 1, "exempt before the keeper took the join")
+        intake.open()
+        try #require(await h.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        let taken = await h.adapter.hostWork
+        #expect(taken[.joinAnswer].outstanding == 1)
+        #expect(taken[.joinAnswer].busy == 0)
+        #expect(taken.progress == launched.progress + 1, "the acceptance is the one transfer")
+        #expect(try await h.reply(of: call) != nil)
+        try await h.land.finish()
+    }
+
+    /// #1730 A3, immediate: the join's begin ends it in the same step, so the keeper never owns
+    /// its answer. The transfers count it: the reply alone, no acceptance before it.
+    @Test("A join its own begin ends is never the keeper's: the reply is its answer's one transfer", arguments: [false, true])
+    func immediateIntakeNeverAccepts(refused: Bool) async throws {
+        let definition = Land("immediate-intake", using: SettleFixtureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: SettleFixtureState())
+        let fixture = FixtureSettle(FixtureCores(keeper: h.keeper, adapter: h.adapter))
+        if refused {
+            // The player's entry is live: the next session's join is refused at intake.
+            try #require(try await h.join("p", session: "s0") != nil)
+            try #require(await fixture.settle().isSettled)
+        }
+        let intake = TestGate(), gate = TestGate()
+        defer { intake.open(); gate.open() }
+        await h.keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
+        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await gate.arrive() })
+        let call = h.begin(join: "p", session: "s")
+        try #require(await intake.waitForArrivals(1))
+        let launched = await h.adapter.hostWork
+        #expect(launched[.joinAnswer].busy == 1)
+        // Cancelled before its call steps, the join is void at its begin.
+        if !refused { await h.adapter.cancelJoinAttemptForClose(SessionID("s"), generation: nil) }
+        intake.open()
+        try #require(await gate.waitForArrivals(1))
+        let replied = await h.adapter.hostWork
+        #expect(replied[.joinAnswer].busy == 1)
+        #expect(replied.progress == launched.progress + 1, "the keeper accepted a join its begin had ended")
+        gate.open()
+        if refused {
+            await #expect(throws: JoinError.self) { _ = try await h.reply(of: call) }
+        } else {
+            await #expect(throws: CancellationError.self) { _ = try await h.reply(of: call) }
+        }
+        #expect(await fixture.settle().isSettled)
+        #expect(await h.adapter.hostWork.outstanding == 0)
+        try await h.land.finish()
+    }
+
     @Test("Two direct starts of one session retain independent answers across a fixture pass")
     func twoDirectStarts() async throws {
         let definition = Land("two-starts", using: SettleFixtureState.self) {

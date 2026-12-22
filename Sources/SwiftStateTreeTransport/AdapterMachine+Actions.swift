@@ -85,12 +85,36 @@ extension AdapterMachine {
     }
 
     private mutating func retireAction(_ id: UInt64, _ turn: inout Turn<AdapterMachine>) {
-        guard let instance = actions.removeValue(forKey: id) else { return }
+        guard removeAction(id) else { return }
+        turn.end(.action(id))
+    }
+
+    /// The model part of an action's retirement: false when it was gone already.
+    @discardableResult
+    private mutating func removeAction(_ id: UInt64) -> Bool {
+        guard let instance = actions.removeValue(forKey: id) else { return false }
         actionsBySession[instance.sessionID]?.remove(id)
         if actionsBySession[instance.sessionID]?.isEmpty == true {
             actionsBySession.removeValue(forKey: instance.sessionID)
         }
-        turn.end(.action(id))
+        return true
+    }
+
+    /// A disconnect's apply (#546 B3-1c PR 4, plan D3.2), with no turn: marks every action of
+    /// the session `connectionEnded`, so none answers from here on, and retires the awaiting
+    /// ones from the model now. Their keys are returned for the commit to end in its own step
+    /// (#1679 `endingKeys`). A submitting action keeps its key until its submission arrives,
+    /// which retires it (`.actionSubmitted`).
+    mutating func retireActionsForDisconnect(_ sessionID: SessionID) -> (ended: Int, keys: [Key]) {
+        let ids = actionsBySession[sessionID]?.sorted() ?? []
+        var keys: [Key] = []
+        for id in ids {
+            actions[id]?.connectionEnded = true
+            guard actions[id]?.awaiting == true else { continue }
+            removeAction(id)
+            keys.append(.action(id))
+        }
+        return (ids.count, keys)
     }
 
     /// A submit stays live until it reports whether there is a slot to consume.

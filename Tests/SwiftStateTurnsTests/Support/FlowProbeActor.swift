@@ -193,6 +193,9 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "owesOutsideCommitStaged": .owesOutsideCommitStaged,
             "endingKeysOneStepLate": .endingKeysOneStepLate, "endingKeysBeforeFinalCheck": .endingKeysBeforeFinalCheck,
             "endingKeysOutsideCommitStaged": .endingKeysOutsideCommitStaged, "endingKeysEngineKeyStaged": .endingKeysEngineKeyStaged,
+            // #1736 §5.4.
+            "replySpentAtStaging": .replySpentAtStaging, "exitSkipsTerminalReply": .exitSkipsTerminalReply,
+            "replySpentNotPersisted": .replySpentNotPersisted,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

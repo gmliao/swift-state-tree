@@ -1,0 +1,230 @@
+# commit 5cb39bdcc9ed330cb1967938626b5692ea514d7b · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+# P6 at 5cb39bdcc
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:174:            .observe(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:176:            .reach(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:223:            .observe(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:225:            .reach(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:432:            .observe(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:438:                let queued = run.holds.gate(.adapter(.membershipQueued))?.arrivalCount ?? -1
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:442:            .reach(.adapter(.membershipQueued)),
+5cb39bdcc:Tests/SwiftStateTreeNIOTests/Differential/DiffScenarios.swift:444:            .reach(.adapter(.membershipQueued), count: 2),
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/DifferentialHarnessHooksTests.swift:257:        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) {
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/FlipTimeoutCommitTests.swift:243:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued) { await gate.arrive() }.hook)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:78:    /// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:104:        holds.on(.membershipQueued, arrival: 2) { await opQueued.arrive() }
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/InitializeResolversLandFailureHostedTests.swift:66:        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:492:            .on(.membershipQueued) { await queued.arrive() }
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift:617:            .on(.membershipQueued) { await queued.arrive() }
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift:609:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectBeforeDetach, arrival: 1) { await detach.arrive() }.hook)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift:520:            .on(.membershipQueued) { await queued.arrive() }
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:684:        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterDisconnectOwnershipTests.swift:124:    await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:145:    /// Installs adapter holds whose `.membershipQueued` arrivals pass an open gate, and returns
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:147:    func queuedSignal(on holds: HoldRegistry<TransportAdapterHoldPoint> = HoldRegistry()) async -> TestGate {
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:150:        holds.on(.membershipQueued) { await queued.arrive() }
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:282:        let queued = await f.queuedSignal(on: adapterHolds)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:309:        let queued = await f.queuedSignal(on: holds)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:350:    /// A join start held before its gate (at `.membershipQueued`, the lane links' `queued` link
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:357:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:413:        let queued = await f.queuedSignal(on: holds)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:430:        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 0)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:436:        #expect(holds.arrivalCount(at: .disconnectBeforeDetach) == 2)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:446:        let queued = await f.queuedSignal(on: adapterHolds)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:468:        #expect(adapterHolds.arrivalCount(at: .disconnectBeforeDetach) == 1)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:516:        let queued = await f.queuedSignal()
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:542:        let queued = await f.queuedSignal()
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:580:        let queued = await f.queuedSignal()
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:639:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:731:        let queued = await f.queuedSignal(on: holds)
+5cb39bdcc:Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:904:        #expect(sc.holds.arrivalCount(at: .membershipQueued) == 1, "the ended attempt's start was queued")
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:194:                let ticket = await worker.interimAct { access in access.syncTurnTicket() } ?? nil
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:197:                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:267:                return await worker.interimAct { access in
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:274:                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:290:                     beforeRun: { await holds.at(.joinStartEntry) }) { _, gated in
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:376:            .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter.swift:311:                outboundWriter.enqueueMapping(session, for: player, generation: generation)
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3522:            caller.resume(with: queued == .droppedAfterFinish ? .failure(JoinFlipError.landClosed) : answerResult)
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3687:        plan.mappingRequested = record.mappingRequested
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3739:        let mapping = plan.mappingRequested.map { generation in
+5cb39bdcc:Sources/SwiftStateTreeTransport/TransportAdapter.swift:3740:            outboundWriter.enqueueMapping(plan.sessionID, for: plan.playerID, generation: generation)
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/ActFreezeLintTests.swift:16:        "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift": 4,
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:210:    static let adapterFlows = "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift"
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:215:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:216:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:217:        Interim(site: Site(path: adapterFlows, link: "sync", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 5 (lagSync)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:218:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:219:        Interim(site: Site(path: adapterFlows, link: "detach", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:220:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "TransportAdapter.keeperLeave"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:221:        Interim(site: Site(path: adapterFlows, link: "keeperLeave", callee: "worker.interimAct"), issue: "#546", removedBy: "B3-1c PR 4 (disconnect)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:222:        Interim(site: Site(path: adapterFlows, link: "queued", callee: "holds.at"), issue: "#546", removedBy: "B3-1c PR 2 and PR 4 (the lane links flipTimeout and disconnect share; the later one removes it)"),
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:366:        try #require(files.contains { $0.0 == LinkWorkerAwaitLint.adapterFlows })
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:669:        CommandKey(path: adapterPath, command: "startJoin"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:672:        CommandKey(path: adapterPath, command: "flipTimedOut"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:674:        CommandKey(path: adapterPath, command: "registerMapping"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:676:        CommandKey(path: adapterPath, command: "supersedeClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:679:        CommandKey(path: adapterPath, command: "finalClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:681:        CommandKey(path: adapterPath, command: "droppedWriterClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:688:        Launcher(path: adapterPath, command: "startJoin", callee: "beginHostWork"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:690:        Launcher(path: adapterPath, command: "startJoin", callee: "end?.advance"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:692:        Launcher(path: adapterPath, command: "startJoin", callee: "keeper.makeJoin"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:694:        Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:697:        Launcher(path: adapterPath, command: "registerMapping", callee: "outboundWriter.enqueueMapping"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:699:        Launcher(path: adapterPath, command: "supersedeClose", callee: "self.launchSupersedeClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:701:        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueue"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:703:        Launcher(path: adapterPath, command: "supersedeClose", callee: "outboundWriter.enqueueClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:705:        Launcher(path: adapterPath, command: "finalClose", callee: "outboundWriter.enqueue"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:707:        Launcher(path: adapterPath, command: "finalClose", callee: "closeSessionBehindQueuedFrames"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:709:        Launcher(path: adapterPath, command: "finalClose", callee: "closeSessionDetached"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:711:        Launcher(path: adapterPath, command: "droppedWriterClose", callee: "closeSessionDetached"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:816:        Lint.CommandKey(path: path, command: "registerMapping"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:818:        Lint.CommandKey(path: path, command: "supersedeClose"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:820:        Lint.CommandKey(path: path, command: "startJoin"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:823:        Lint.CommandKey(path: path, command: "keeperLeave"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:834:        Lint.Launcher(path: path, command: "startJoin", callee: "outboundWriter.enqueueMapping"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:836:        Lint.Launcher(path: path, command: "startJoin", callee: "keeper.makeJoin"):
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:857:        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "registerMapping")] == [])
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:858:        #expect(scan.tasks[Lint.CommandKey(path: Self.path, command: "keeperLeave")] == [["core.disconnectEnds", "leaveWithoutThrowing", "core.leaveCompleted"]])
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:1000:        let key = Lint.CommandKey(path: Self.path, command: "keeperLeave")
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:1012:        let key = Lint.CommandKey(path: Self.path, command: "registerMapping")
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:1016:        let launcher = Lint.Launcher(path: Self.path, command: "startJoin", callee: "keeper.makeJoin")
+5cb39bdcc:Tests/SwiftStateTurnsMacrosTests/LinkWorkerAwaitLintTests.swift:1026:        try #require(files.contains { $0.0 == LinkWorkerAwaitLint.adapterFlows })
+# P8 at 5cb39bdcc
+SwiftStateTree/Runtime/KeeperDrainFlow.swift:87:                if let failure = progress.failure { await port?.landDidFail(failure) }
+SwiftStateTree/Runtime/KeeperDrainFlow.swift:125:                await ports.captured?.onLandDestroyed()
+SwiftStateTree/Runtime/KeeperOwner.swift:694:    func forceShutdown() async {
+SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:1028:                await transport?.onLandDestroyed()
+SwiftStateTree/Runtime/LandKeeper.swift:2260:    public func forceShutdown() async {
+SwiftStateTree/Runtime/LandKeeper.swift:2262:        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.forceShutdown() }
+SwiftStateTree/Runtime/LandKeeperTransport.swift:57:    func onLandDestroyed() async
+SwiftStateTree/Runtime/LandKeeperTransport.swift:66:    func landDidFail(_ failure: LandFailure) async
+SwiftStateTree/Runtime/LandKeeperTransport.swift:400:    public func landDidFail(_ failure: LandFailure) async {}
+SwiftStateTree/Runtime/LandKeeperTransport.swift:516:    func onLandDestroyed() async { drop("onLandDestroyed") }
+SwiftStateTree/Runtime/LandKeeperTransport.swift:517:    func landDidFail(_ failure: LandFailure) async { drop("landDidFail") }
+SwiftStateTreeNIO/NIOLandHost.swift:902:                    ended.add(await participant.endSessions(ofAbandoned: abandoned))
+SwiftStateTreeNIO/NIOLandServer.swift:257:        await instance.keeper.forceShutdown()
+SwiftStateTreeNIO/NIOLandServer.swift:377:    func endSessions(ofAbandoned instances: Set<ShutdownLandProgress.Key>) async -> Int
+SwiftStateTreeNIO/NIOLandServer.swift:412:            await land.keeper.forceShutdown()
+SwiftStateTreeNIO/NIOLandServer.swift:421:    func endSessions(ofAbandoned instances: Set<ShutdownLandProgress.Key>) async -> Int {
+SwiftStateTreeNIO/NIOLandServer.swift:425:            await adapter.endSessionTicketsForTeardown()
+SwiftStateTreeTransport/AdapterMachine+Membership.swift:196:    mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
+SwiftStateTreeTransport/AdapterMachine.swift:516:            endMembershipEpoch(&turn)
+SwiftStateTreeTransport/AdapterMachine.swift:710:            endMembershipEpoch(&turn)
+SwiftStateTreeTransport/LandManager.swift:640:                await self.removeLand(landID: landID, epoch: epoch, cause: cause)
+SwiftStateTreeTransport/LandManager.swift:879:    func removeLand(landID: LandID, epoch: Epoch, cause: LandDestructionCause? = nil) async {
+SwiftStateTreeTransport/LandManager.swift:979:                group.addTask { await keeper.forceShutdown() }
+SwiftStateTreeTransport/LandManager.swift:982:                group.addTask { await land.keeper.forceShutdown() }
+SwiftStateTreeTransport/LandRouter.swift:410:                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+SwiftStateTreeTransport/LandRouter.swift:595:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+SwiftStateTreeTransport/LandRouter.swift:1213:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+SwiftStateTreeTransport/LandRouter.swift:1720:            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:123:    public func landDidFail(_ failure: LandFailure) async {
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:131:    public func onLandDestroyed() async {
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:134:        await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
+SwiftStateTreeTransport/TransportAdapter.swift:2083:    package func endSessionTicketsForTeardown() {
+SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:69:        await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+5cb39bdcc:Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift:1528:        reads.drainLinkFailureForTesting = { link in failed.append(link); return CancellationError() }
+# anchors -> 5cb39bdcc
+D1 F                         70a667ed0 TransportAdapter+Flows.swift:260-282 -> 260-282  changed=0/23
+D1 optB                      70a667ed0 TransportAdapter.swift:3427-3427 -> 3522-3522  changed=0/1
+D1 optB                      70a667ed0 TransportAdapter.swift:3592-3592 -> 3687-3687  changed=0/1
+D1 optB                      70a667ed0 TransportAdapter.swift:3642-3646 -> 3737-3741  changed=0/5
+D2 M                         70a667ed0 AdapterMachine+Membership.swift:264-287 -> 264-287  changed=0/24
+D2 S pred                    70a667ed0 AdapterMachine+Sessions.swift:640-647 -> 655-661  changed=1/8
+D3.1 S endSession            70a667ed0 AdapterMachine+Sessions.swift:640-675 -> 655-689  changed=2/36
+D3.1 AM lag                  70a667ed0 AdapterMachine.swift:676-681 -> 722-728  changed=2/6
+D3.2 A                       70a667ed0 AdapterMachine+Actions.swift:48-104 -> 48-104  changed=0/57
+D3.3 TA                      70a667ed0 TransportAdapter.swift:1755-1774 -> 1824-1839  changed=5/20
+D3.3 PEM                     70a667ed0 PendingEventManager.swift:44-55 -> 44-55  changed=0/12
+D4 TA                        70a667ed0 TransportAdapter.swift:1791-1811 -> 1856-1876  changed=0/21
+D5 slot                      70a667ed0 TransportAdapter.swift:3296-3308 -> 3391-3403  changed=0/13
+D5 slot2                     70a667ed0 TransportAdapter.swift:3638-3654 -> 3733-3746  changed=3/17
+D5 M key                     70a667ed0 AdapterMachine+Membership.swift:33-34 -> 33-34  changed=0/2
+D5 M key2                    70a667ed0 AdapterMachine+Membership.swift:158-163 -> 158-163  changed=0/6
+D5 AM329                     70a667ed0 AdapterMachine.swift:329-329 -> 351-351  changed=0/1
+D5 AM760                     70a667ed0 AdapterMachine.swift:760-765 -> 807-812  changed=0/6
+D5 TA cancel                 70a667ed0 TransportAdapter.swift:1692-1706 -> 1754-1768  changed=0/15
+D5 S naming                  70a667ed0 AdapterMachine+Sessions.swift:487-490 -> 488-491  changed=0/4
+D5 TA clear                  70a667ed0 TransportAdapter.swift:1721-1730 -> 1783-1792  changed=0/10
+M4b Flow                     70a667ed0 Flow.swift:3013-3024 -> 3037-3048  changed=0/12
+M4b Flow                     70a667ed0 Flow.swift:2640-2740 -> 2657-2764  changed=0/101
+M4b Flow                     70a667ed0 Flow.swift:2754-2946 -> 2778-2970  changed=0/193
+M4b Flow                     70a667ed0 Flow.swift:1615-1722 -> 1622-1729  changed=0/108
+M4b Flow                     70a667ed0 Flow.swift:3244-3285 -> 3273-3314  changed=0/42
+M4b Flow                     70a667ed0 Flow.swift:3633-3699 -> 3662-3728  changed=0/67
+M4b TurnActor                70a667ed0 TurnActor.swift:329-350 -> 329-350  changed=0/22
+M4b TurnActor                70a667ed0 TurnActor.swift:592-615 -> 592-615  changed=0/24
+M4b AM teardown              70a667ed0 AdapterMachine.swift:665-674 -> 708-717  changed=0/10
+M4b TA340                    70a667ed0 TransportAdapter.swift:340-345 -> 386-391  changed=0/6
+D6 M                         70a667ed0 AdapterMachine+Membership.swift:120-300 -> 120-300  changed=0/181
+D6 JEC                       70a667ed0 JoinEndChainTests.swift:641-643 -> 637-639  changed=0/3
+D6 AM477                     70a667ed0 AdapterMachine.swift:477-477 -> 499-499  changed=0/1
+D6b TA disc                  b94159e4d TransportAdapter.swift:1586-1603 -> 1750-1767  changed=0/18
+D6b F                        b94159e4d TransportAdapter+Flows.swift:245-265 -> 255-275  changed=0/21
+D6b LKT                      b94159e4d TransportAdapter+LandKeeperTransport.swift:131-139 -> 131-139  changed=0/9
+D6b TA teardown              b94159e4d TransportAdapter.swift:1954-1971 -> 2083-2100  changed=10/18
+D6b AM                       b94159e4d AdapterMachine.swift:448-449 -> 515-516  changed=0/2
+D6b M                        b94159e4d AdapterMachine+Membership.swift:176-200 -> 175-199  changed=0/25
+D6 KO                        b94159e4d KeeperOwner.swift:276-295 -> 278-297  changed=0/20
+D6 NIOLS                     b94159e4d NIOLandServer.swift:240-329 -> 240-329  changed=0/90
+D6 LR                        b94159e4d LandRouter.swift:404-664 -> 404-664  changed=0/261
+D6 LR                        b94159e4d LandRouter.swift:1213-1213 -> 1213-1213  changed=0/1
+D6 LR                        b94159e4d LandRouter.swift:1712-1712 -> 1720-1720  changed=0/1
+D6 KM                        b94159e4d KeeperMachine.swift:3271-3303 -> 3271-3303  changed=0/33
+D6 KDF                       b94159e4d KeeperDrainFlow.swift:120-166 -> 120-166  changed=0/47
+D6 LM                        b94159e4d LandManager.swift:709-795 -> 709-795  changed=0/87
+D7 F                         70a667ed0 TransportAdapter+Flows.swift:290-385 -> 290-385  changed=0/96
+D7 FB                        70a667ed0 FlowBuilder.swift:1329-1346 -> 1329-1348  changed=8/18
+D8 TATA                      70a667ed0 TransportAdapter+TurnActor.swift:57-57 -> 57-57  changed=0/1
+D9 ATP                       70a667ed0 AdapterTestPort.swift:27-151 -> 27-149  changed=3/125
+D9 SW                        70a667ed0 SettleWait.swift:17-136 -> 17-136  changed=0/120
+D9 TurnActor                 70a667ed0 TurnActor.swift:1310-1324 -> 1310-1324  changed=0/15
+D9 AM548                     70a667ed0 AdapterMachine.swift:548-548 -> 570-570  changed=0/1
+P5                           70a667ed0 TransportAdapter.swift:1721-1730 -> 1783-1792  changed=0/10
+P5                           70a667ed0 TransportAdapter.swift:3673-3678 -> 3770-3775  changed=0/6
+P5                           70a667ed0 TransportAdapter.swift:5600-5623 -> 5736-5759  changed=0/24
+P5                           70a667ed0 TransportAdapter+TurnActor.swift:40-43 -> 40-43  changed=0/4
+P5                           70a667ed0 TransportAdapter+TurnActor.swift:55-60 -> 55-60  changed=0/6
+P5                           70a667ed0 TurnCore.swift:751-756 -> 751-756  changed=0/6
+P5                           70a667ed0 TurnCore.swift:770-774 -> 770-774  changed=0/5
+P5                           70a667ed0 TurnDomain.swift:189-208 -> 189-208  changed=0/20
+P5                           70a667ed0 TurnActor.swift:80-83 -> 80-83  changed=0/4
+P5                           70a667ed0 TurnActor.swift:169-185 -> 169-185  changed=0/17
+P5                           70a667ed0 TurnActor.swift:237-245 -> 237-245  changed=0/9
+P5                           70a667ed0 TurnActor.swift:282-286 -> 282-286  changed=0/5
+P5                           70a667ed0 TurnActor.swift:345-349 -> 345-349  changed=0/5
+P5                           70a667ed0 TurnActor.swift:595-606 -> 595-606  changed=0/12
+P5                           70a667ed0 TurnActor.swift:1358-1384 -> 1358-1384  changed=0/27
+P5                           70a667ed0 KeeperOwner.swift:48-56 -> 48-56  changed=0/9
+P5                           70a667ed0 KeeperOwner.swift:276-301 -> 278-303  changed=0/26
+P5                           70a667ed0 KeeperOwner.swift:757-764 -> 759-766  changed=0/8
+P5                           70a667ed0 KeeperOwner.swift:847-853 -> 849-855  changed=0/7
+P5                           70a667ed0 LiveLandTurns.swift:390-394 -> 390-394  changed=0/5
+P5                           70a667ed0 KeeperMachine.swift:1105-1113 -> 1105-1113  changed=0/9
+P5                           70a667ed0 KeeperMachine.swift:3798-3830 -> 3798-3830  changed=0/33
+P5                           70a667ed0 LandKeeper.swift:2794-2806 -> 2796-2808  changed=0/13
+P5                           70a667ed0 LandKeeper.swift:5442-5451 -> 5444-5453  changed=0/10
+P5                           70a667ed0 LandKeeper.swift:5466-5484 -> 5468-5486  changed=0/19
+P5                           70a667ed0 LandKeeper.swift:5807-5818 -> 5809-5820  changed=0/12
+P5                           c38d982bc TransportAdapter.swift:1643-1653 -> 1783-1793  changed=1/11
+P5                           c38d982bc TransportAdapter.swift:5613-5626 -> 5736-5749  changed=0/14
+P5                           c38d982bc TransportAdapter+Flows.swift:258-265 -> 268-275  changed=0/8
+P5                           c38d982bc LandKeeper.swift:5437-5446 -> 5444-5453  changed=0/10
+P5                           c38d982bc LandKeeper.swift:5461-5479 -> 5468-5486  changed=0/19
+P5                           c38d982bc SyncStreamLeaveReplayTests.swift:306-318 -> 308-320  changed=0/13
+P5                           c38d982bc SyncStreamLeaveReplayTests.swift:334-349 -> 336-351  changed=0/16
+P5                           c38d982bc RecordTurnBoundaryLiveTests.swift:171-178 -> 171-178  changed=0/8
+P7                           c38d982bc TransportAdapter.swift:1586-1604 -> 1750-1768  changed=0/19
+P7                           c38d982bc TransportAdapter.swift:1752-1768 -> 1881-1897  changed=0/17
+P7                           c38d982bc TransportAdapter.swift:1779-1784 -> 1908-1913  changed=1/6
+P7                           c38d982bc TransportAdapter.swift:1954-1971 -> 2083-2100  changed=10/18
+P7                           c38d982bc TransportAdapter+LandKeeperTransport.swift:119-140 -> 119-140  changed=0/22
+P7                           c38d982bc AdapterMachine.swift:445-452 -> 512-519  changed=0/8
+P7                           c38d982bc AdapterMachine+Membership.swift:176-181 -> 175-180  changed=0/6
+P7                           c38d982bc AdapterMachine+Membership.swift:197-200 -> 196-199  changed=0/4
+P7                           c38d982bc KeeperOwner.swift:276-301 -> 278-303  changed=0/26
+P7                           c38d982bc TransportAdapterRegisterSessionTests.swift:484-502 -> 484-502  changed=0/19
+P7                           c38d982bc TransportAdapterRegisterSessionTests.swift:557-593 -> 557-593  changed=0/37
+P7                           c38d982bc LandFailureCloseContractTests.swift:600-623 -> 600-623  changed=0/24
+P7                           c38d982bc MembershipModelTests.swift:504-527 -> 504-527  changed=0/24

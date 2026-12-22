@@ -107,3 +107,35 @@ final class SyncHold: @unchecked Sendable {
         }
     }
 }
+
+/// The membership items holding a place on the adapter's lanes, as events (#546 B3-1c PR 4, plan
+/// D7): the flows' `queued` hold is gone, so a test waits on the lane snapshot instead, re-checked
+/// at each of the core's segment ends. `waitForArrivals(n)`: at least `n` distinct items own or
+/// queue on a lane; true once they do, false at the hang bound. A count of places, not of
+/// arrivals: a row reads it while a predecessor holds its lane, so no item leaves in between.
+struct LanePlaces: Sendable {
+    let adapter: TransportAdapter
+
+    static func count(_ lanes: MembershipLanesSnapshot) -> Int {
+        var ids = Set<UInt64>()
+        for lane in lanes.sessions.values + [lanes.land] { // unordered: into-set-or-dict
+            switch lane.owner {
+            case .item(let id)?, .leaving(let id)?: ids.insert(id)
+            case nil: break
+            }
+            ids.formUnion(lane.queue)
+        }
+        return ids.count
+    }
+
+    func waitForArrivals(_ count: Int) async -> Bool {
+        let port = AdapterTestPort(adapter: adapter)
+        return await withinHangBound { await port.waitForLanes { Self.count($0) >= count } }
+    }
+
+    /// Waits until `check` holds for the lanes.
+    func waitFor(_ check: @escaping @Sendable (MembershipLanesSnapshot) -> Bool) async -> Bool {
+        let port = AdapterTestPort(adapter: adapter)
+        return await withinHangBound { await port.waitForLanes(check) }
+    }
+}
