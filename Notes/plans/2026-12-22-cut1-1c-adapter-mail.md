@@ -1,6 +1,6 @@
 # Cut 1, step 1c: the adapter sends an attempt's messages by mail, per land (#546)
 
-Status: open · revision 0.1 (Review's first read: `JoinAttemptEnd` stays as the mailbox, the expiry before the admission, a success answered at J's reply, the mode in 1c-2, the adapter's settle, sessions bound without a start, the router's clean-up after a stale admission) · revision 0 (Code-2; for Review before any code) · read at main `3a389f48` (#1760 merged; #1764, 1c-0's budget step, in CI). Base documents: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9, and `2026-12-22-cut1-1b-keeper-side.md` (1b's keeper half). This plan holds only what 1c adds: how a land chooses its mode, the adapter's half, the pull requests and their rows. Where they differ, this one holds for 1c.
+Status: open · revision 0.2 (Main: one rule for an end that comes before the admission, the expiry's and the router's removal alike, kept by Review; the last arrived attempt and who removes it; the call's segment refuses an expiring attempt; the stop's and the shutdown's removals carry the number; C6 answered; Code-1's reply type; the second model's report: the answer's branches as a table, a second end of an attempt, the settle's words, C2, what stays of the disconnect and of the start, A2's ends, a third record, rows, the split) · revision 0.1 (Review's first read: `JoinAttemptEnd` stays as the mailbox, the expiry before the admission, a success answered at J's reply, the mode in 1c-2, the adapter's settle, sessions bound without a start, the router's clean-up after a stale admission) · revision 0 (Code-2; for Review before any code) · read at main `3a389f48` (#1760 merged; #1764, 1c-0's budget step, in CI). Base documents: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9, and `2026-12-22-cut1-1b-keeper-side.md` (1b's keeper half). This plan holds only what 1c adds: how a land chooses its mode, the adapter's half, the pull requests and their rows. Where they differ, this one holds for 1c.
 
 `T/` is `Sources/SwiftStateTreeTransport/`. "Assumption" names the row or the probe that settles it.
 
@@ -9,7 +9,23 @@ Status: open · revision 0.1 (Review's first read: `JoinAttemptEnd` stays as the
 - **O1. Where the mode is chosen** (agreed by Review, in 1c-2). A `package` parameter, `membershipChannel: .calls | .mail`, on `TransportAdapter.init` and on `LandManager`'s land creation (`T/LandManager.swift:631`). The default is `.calls`, and nothing public changes in 1c. 1c-flip changes the default; a public setting, if any, is 1c-flip's question.
 - **O2. J's reply type before 1b-4** (Review: yes from its side; Code-1's call, asked). 1c-1 writes the adapter's attempt record against both replies' types. E's type comes with 1b-3. Can J's type also land in 1b-3 (the type only, no path), so that 1c-1 needn't wait for 1b-4? Code-1's call.
 - **O3. What names the attempt for the router in mail mode** (agreed by Review). The router's attempt number (`routerAttempt`, #548): the router has it, and it is unique per router. The budget's query in mail mode is `.joinBudgetExpired(session, routerAttempt:)`.
-  - **The expiry before the admission** (Review's must-fix 2). The router binds the adapter first, then awaits (`preparePlayerSession`, the encoding), then calls `admitJoin`; the budget can run out in between. Today the expiry marks the shared end and `admitJoin` refuses when it finds the mark (#242). In mail mode the expiry's step finds no record. So it writes the attempt down as ended, by session and attempt number (`expiredBeforeAdmission[session] = attempt`), and `admitJoin`'s step refuses an attempt it finds there, posting no J. The mark goes when that admission arrives and is refused, or when the session's next attempt (a higher number) starts, or when the session's disconnect is applied: at most one per session. Row C5.
+  - **An end before the admission: one rule** (Review's must-fix 2, generalized at Main's question in rev 0.2). The router binds the adapter, awaits (`preparePlayerSession`, the encoding), checks `isCurrent` and calls `admitJoin` in that segment (`T/LandRouter.swift:1172`). Two ends can reach the adapter before that admission does:
+    - the budget's expiry;
+    - the session's removal (`removeSession`): its forward is a Task, and Swift's actor queue doesn't promise that the admission's first job runs before it.
+
+    Today the synchronous `markEnded` covers both: `admitJoin` refuses an ended attempt before it queues a start (#242). In mail mode either end finds no record.
+  - **The rule:** the router marks its attempt `admissionInFlight` in the segment that passes `isCurrent` and calls `admitJoin`, and clears it when `admitJoin` returns. An end while that mark is set carries the attempt number:
+    - the expiry's query;
+    - the removal's forward (`onDisconnect(…, endedAdmission: attempt)`);
+    - for the removals by a land's stop and by the shutdown, `leaveAndClose`'s `disconnectRanToResult` (`T/LandRouter.swift:548`, `:630`), which carries it the same way (Review).
+  - **That segment also refuses when the attempt is `expiring`** (Review, rev 0.2). Otherwise an expiry sent before the flag was set (its query carries no number, since nothing is in flight) can be waiting at the adapter while the handler returns from `preparePlayerSession`, finds its attempt still current, sets the flag and calls `admitJoin`: the adapter has answered "timed out" with no mark, and the join starts. `isCurrent` doesn't see it, since the phase is still `.joining` with only `expiring` set. With the refusal, the handler stops and leaves the answer to the expiry. So every end is either decided before the call, and the handler stops, or falls into the flight and leaves the mark. The adapter's step for that end compares the attempt with the last attempt whose admission arrived (`lastArrivedAttempt[session]`, a plain per-session number written by `admitJoin`'s first statement and dropped with the session's state; Review's must-fix on 31c715b98):
+    - **at or below it:** the admission came. Its record may already be gone (refused, its denial on its way to the router), so "no record" doesn't mean "not yet". The end is left to the join's handler, as today's `leftToHandler`;
+    - **above it:** the admission hasn't come. The step writes `endedBeforeAdmission[session] = attempt`.
+    - `admitJoin`'s first statement (before its reserved-ID check, so no path out of it skips the read) takes the mark. If it names this attempt, the admission is refused (`stale`): the mark is removed, no number is written to `lastArrivedAttempt`, and no start and no J are made. Otherwise it writes its number to `lastArrivedAttempt`.
+    - The session's end (its disconnect, applied) clears `lastArrivedAttempt`. A marked admission that arrives after that writes nothing, so no entry stays for a dead session (Review).
+    - Why the reader always comes (the second model, Review): `admitJoin` is an actor call, so a call that was made runs its first statement, also when the router's task is cancelled or the land stops. That first statement (find the mark, or write the number) precedes every check that can throw. The adapter's permanent end clears both tables.
+    - An end while the mark isn't set needs no mark: the router hasn't called `admitJoin` and won't, because the attempt is no longer current at its check.
+    - So every mark has exactly one reader, the admission already on its way, and there is at most one per session.
 - **O4. Every end of a router's session reaches the adapter.** In mail mode the router's synchronous `markEnded` (B2) goes away, and an attempt's end reaches the adapter only through the forward. `removeSession` has four callers (`T/LandRouter.swift:389` disconnect, `:548` shutdown, `:630` a land's stop, `:1799` a refused handshake). Each forwards to the adapter of the instance the session was bound to (`forwardDisconnect`'s Task, or `leaveAndClose`'s `disconnectRanToResult`). A session that is still in its land lookup has no adapter, and no attempt there. Review reads the same. Census P1 checks it at 1c-2's base, including that no caller removes a session with an attempt but no `bound`. The other way a bound session ends its attempt, `endAttempt` (`T/LandRouter.swift:1423`, sixteen calls), runs only before the binding or after the adapter answered the admission (the handler's outcome, or the budget's decision), so the adapter's attempt has already settled there. From the source; P1 lists each call.
 - **O5. Bug #1763's rule, if the maintainer chooses it:** "when a land fails, the adapter ends its membership in the step that learns of the failure; from then on nothing in the adapter waits for an answer from that keeper". #1746 §5.3.1's exception for the land's permanent end then also covers its failure, whichever the adapter learns first. Today's path has a fix of about ten lines with six rows (Main, in #1763), which can land on its own before 1c. 1c then owes only the mail-mode part (rows D1–D4, D3 above all). If the rule isn't chosen, section D drops out, and mail mode keeps today's behaviour at a failure.
 
@@ -23,18 +39,43 @@ So "no two channels side by side" holds per land, and the default's behaviour do
 
 ## 2. What the adapter has to change (mail mode)
 
-**A1. The attempt's record** (#1746 §5.3.1). A plain record in `AdapterSessions`, by session and start key: the stage, "end posted", J's reply, E's reply, and g once inserted. After a success it becomes the member's record and stays until the member's E settles. Today's code drops the record at the first answer (`.dropJoinAttempt` in `decideJoinAnswer`), so in mail mode the drop moves to "settled". This is the attempt's one writer (B2, B4): its stage, `ended` and start key are written only in the adapter's steps.
+**A1. The attempt's record** (#1746 §5.3.1). It begins at the start's commit; before that the queued start is named by its key, as today (`joinStarts`). A plain record in `AdapterSessions`, by session and start key: the stage, "end posted", J's reply, E's reply, and g once inserted. After a success it becomes the member's record and stays until the member's E settles. Today's code drops the record at the first answer (`.dropJoinAttempt` in `decideJoinAnswer`), so in mail mode the drop moves to "settled". This is the attempt's one writer (B2, B4): its stage, `ended` and start key are written only in the adapter's steps.
 
-**A2. Posting J and E.** J is posted by the start's step, once the start's checks pass. E is posted by the step that decides the end: a disconnect, a supersede, the budget's expiry past `ledgerRead`, the router's end, or S4's `refusedAtAnswer`. A second end of the same attempt is a DEBUG assert there (§5.3), and a release build counts it. Both are owed commands, so an end can't overtake its join (§5.3, "Order").
+**A2. Posting J and E.** J is posted by the start's step, once the start's checks pass. E is posted by the step that decides the end: a disconnect, a supersede, the budget's expiry past `ledgerRead`, the router's end, S4's `refusedAtAnswer`, the lag close, the writer's drop, or the final frame (#1746 §5.4).
+- **A second end of an attempt is normal** (the budget posts E, then the connection closes, and the disconnect ends the same attempt). Deciding twice is allowed; **posting twice** is the DEBUG assert (release counts it). The later end posts nothing and waits for the first E's reply.
+  - Who waits: the disconnect (`onDisconnect` returns when the reply settles), and the stop's and the shutdown's `leaveAndClose` through `disconnectRanToResult`.
+  - A disconnect of a session with two records (a member and its rejoin) waits for both replies.
+  - For the shutdown, "ran to its result" is E's `voided`, `leftEntry(g)` or `nothing`. `landClosed` and `replierEnded` read as cut.
+- **A third record is refused** (the second model). A session whose older attempt still waits on its end's reply starts no new attempt: the admission is refused as `alreadyJoined`, retryable, until that reply settles. So the bound of two records per session holds. Row r8.
+- **What stays of the start:** its place on the session's lane, the ledger read (`validateStart`'s `connectionLive`), and a direct join's deadline (#1295 R2). Only `makeJoin`'s call becomes J. Both are owed commands, so an end can't overtake its join (§5.3, "Order").
 - **A session bound without a start** (a host's direct registration, `registerSession`, test-only): it has no start key. Its end is an E that names the entry's generation alone (#1746 §5.3, "Identity and match"). Row r6.
 
-**A3. The replies as inputs.** The adapter issues both conversations, and the keeper replies. J's reply and E's reply are inputs whose step writes A1's record, and answers the router when the attempt settles (§5.3.1). A late reply after the land's end is dropped and counted.
+**A3. The replies as inputs.** The adapter issues both conversations, and the keeper replies. Both replies are one type, `KeeperAttemptReply` (1b-3, Code-1): `.join(Join)`, `.end(End)`, or `.replierEnded(ConversationEnd)`. A `replierEnded` doesn't say which message it answers, so A1's record keeps each token's kind. The attempt is named `KeeperAttemptID(sessionID:startKey:)`. J's reply and E's reply are inputs whose step writes A1's record, and answers the router when the attempt settles (§5.3.1). A late reply after the land's end is dropped and counted.
 
-**A4. The router's answer, by case** (Review's must-fix 3).
-- **A success** (`inserted(g, admitted: true)`, no E posted): answered at J's reply. The record becomes the member's and settles with the member's end, possibly hours later (#1746 §5.3.1, row 5e).
-- **A refusal or an ended attempt:** if E was posted, the answer waits for E's reply (H1: a refusal whose entry is being left is answered after that leave, so a retry on the same session finds the entry gone). If not, it goes out at J's reply.
-- The router's shutdown reads E's reply for `disconnectRanToResult` (`T/LandRouter.swift:596`).
-- **What stays in the router after the admission** (Review's should). When the attempt is no longer current after `admitJoin` returns (`T/LandRouter.swift:1206`, after `.afterAdmit`), the router calls the adapter's disconnect for this connection. In mail mode that is the cover for a session that ended after the binding, whose forward reached the adapter before the admission did (the forward found no record, and the admission's step found no mark). Today the synchronous `markEnded` voids that join. In mail mode the player joins and then leaves: OnJoin, then OnLeave, a consistent pair like row 5a. Row C6.
+**A4. The router's answer, by branch** (Review's must-fix 3; the second model's must-fix 1). Today's decision is `decideJoinAnswer` (`T/TransportAdapter.swift:3574` at `8084693d`) and its cells (`T/JoinAnswerDecision.swift`). Its flags stay the adapter's own reads in J's reply step: T (the admission's ticket is current), C (closed outside the lanes), W (the flip's waiter failed), L (the disconnect cleaned the connection), and the flipped slot. Only I and A come from J's reply (`inserted(g, admitted:)`) instead of the keeper's outcome.
+
+| Today's branch | Today's answer | Mail mode: E | Mail mode: answer, and when |
+|---|---|---|---|
+| a failure, nothing inserted (`decideFailedJoin`) | the error; stale if the connection left and it was a cancellation | none (nothing to leave) | at J's reply |
+| 1, not inserted: deny, stale at CanJoin, or the connection left | `nil` (deny) or stale | none, unless an ender posted one | at J's reply; if an ender's E is out, after its reply (`voided`) |
+| 2, retired: inserted, admitted, the binding ended by its ender | the flipped success if it flipped, else the waiter's failure or stale | the ender's E, already posted | flipped: success at J's reply. Else after E's reply (H1) |
+| 3, terminal admitted: closed or the ledger ended after the admission | the flipped success if flipped; else the waiter's failure; else answered by close (stale) or `nil` | the disconnect's E, or `refusedAtAnswer` if none is out | flipped: success at J's reply. Else after E's reply |
+| 4a, the waiter failed (timeout, overflow, the session's close) | that failure | `refusedAtAnswer`, unless out | the failure, after E's reply |
+| 4b, failed after the admission (only a failing land) | as 2 | none: the land's end removes every entry | `failedAfterAdmission`'s reason, at J's reply |
+| 5, bound | success | none | success at J's reply; the record becomes the member's |
+| 6, 7, 8: inserted, not admitted (detached, terminal, retryable) | stale; or `nil` after the admission's ledger refusal | the ender's E, or `refusedAtAnswer` (S4's owed leave, 5b) | after E's reply |
+
+- **A flipped join stays a success** (cells 2 and 3, the second model's 1a). Its commit's tick flipped it before J's reply came, so the client already has its JoinResponse, whatever ended the session meanwhile. The state table's 5a′ is the not-flipped case only.
+- **A waiter that failed** (4a, the second model's 1b) gets that failure as its answer, and the attempt gets its end.
+- **Today's H1 rule stays:** a refusal whose entry is left waits for that leave (`cell != .bound`, a leave owed, and the answer a refusal); in mail mode the leave is E, so the answer waits for E's reply.
+- **What replaces `isInserted` in the router.** The router reads the shared end's `isInserted` in `cancelVoidedBeforeInsert` (`T/LandRouter.swift:1558`), which feeds `expiring`, `unanswered.voided` and `budgetCancelled`. In mail mode the adapter's answer to `admitJoin` carries `inserted: Bool` from A1's record (g known). "Voided before the insert" is E's `voided` reply, or J's drain exit with no insert. The router's branches read that, not the shared end.
+- The router's shutdown reads E's reply for `disconnectRanToResult` (`T/LandRouter.swift:596`), as in A2.
+- **What stays in the router after the admission** (Review's should). When the attempt is no longer current after `admitJoin` returns (`T/LandRouter.swift:1206`, after `.afterAdmit`), the router calls the adapter's disconnect for this connection, as today. In mail mode O3's rule already refused the admission when the removal came first, so this clean-up finds nothing. It stays for the order where the admission came first: then the forward found the record and posted E behind J.
+- **Can OnJoin and OnLeave run for somebody already gone?** (Main, rev 0.2.) Without O3's rule, yes:
+  - the router removes the session after its `isCurrent` check, and the forward reaches the adapter before the admission;
+  - and the start's connection read still finds the connection live. That holds for the router's own removals (a refused handshake, a land's stop, the shutdown), where the connection is closed only after the removal. A client's own disconnect is refused at the start's read in both modes (`validateStart`, `connectionLive == false`, `T/AdapterMachine+Sessions.swift:327`), an **assumption** pinned by C6's second half.
+
+  Then J's begin can insert in its first step (no CanJoin resolvers), before E is taken, and the other players see a join and a leave. Calls mode voids it, because the keeper reads the synchronous flag at each step. O3's rule makes mail mode the same as calls: no J is posted. One rule, not two.
 
 **A5. The budget in mail mode** (1c-0's step, B1). The same step reads A1's stage instead of `JoinAttemptEnd`'s:
 - at `ledgerRead` it ends the queued start, as today;
@@ -50,14 +91,17 @@ The void's wake goes away: E's input ends the parked join (1b's k3). Before the 
   - `isAnsweredByClose`;
   - the start key, which `takeRouterAnswer`, `forgetFlipWaiter` and the final frame compare.
 - **Mail mode doesn't touch:** `ended` (`markEnded`, `isEnded`), the stage (`advance(to:)`, `stage`), `expire()`, `markInserted`/`isInserted`, and the two closures (`attemptEnded`, `inserted`). The attempt's stage and its end live in A1's record instead.
-- **Nor the old disconnect:** in mail mode a disconnect takes no place on the land-wide lane and starts no Task that awaits the keeper's leave. Its end is E.
+- **Nor the old disconnect's keeper leave.** What stays of the disconnect: the session's end in the model, the flip timer, the actions, the lag state, the host's clean-up and the failed waiter's notice. Only the keeper's leave and the Task that awaits it become E, so a mail-mode disconnect takes no place on the land-wide lane.
 - **Nor the rest of the old path:** no `wakeVoidedJoins`, no `.membership` lane item for a join, no Task that posts J or E.
 
 C2 pins that no mail-mode path reads or writes the second group, and that a mail-mode disconnect takes no land-lane place.
 
-**A7. What the adapter's settle reads in mail mode** (Review's should). The harness settle of a mail-mode land isn't settled while:
-- a conversation the adapter issued has no reply yet (its outstanding replies, #1741's credit table);
-- an input of the adapter's core is released but not yet stepped, behind a full release batch (64 waits per batch). #1765 gives the keeper that check; Code-1's probe showed the keeper's settle answered too early with more than 64 released joins. The adapter's half is 1c's, pinned by Q3's row of 100 ends at once (r7).
+**A7. What the adapter's settle reads in mail mode** (Review's should; worded by the second model's must-fix 3). An accepted request is the keeper's to settle (#1746 G2). So the adapter's harness settle of a mail-mode land isn't settled while:
+- a credit is in transit: J or E posted, not yet taken by the keeper's mailbox;
+- a reply is posted to the adapter and not yet taken by its core;
+- an input of the adapter's core is released but not yet stepped, behind a full release batch (64 waits per batch). #1765 gives the keeper that check; Code-1's probe showed the keeper's settle answered too early with more than 64 released joins. The adapter's half is 1c's.
+
+**Two cores and a reply that crosses between the reads.** The fixture settle (`Notes/plans/2026-12-16-settle-helper.md`, "One pass") waits for each executor in a fixed order, keeper core then adapter core, and then reads every one again without waiting. It is settled only if none has moved. In mail mode that re-read includes both credit tables (in transit, and posted but not taken), so a reply posted after the keeper's read and before the adapter's is seen on the second read. That is the rule; row r7 pins it.
 
 ## 3. Pull requests
 
@@ -66,9 +110,8 @@ Each leaves the default (calls) behaviour unchanged. Each adds rows in mail mode
 | # | Content | Needs |
 |---|---|---|
 | 1c-1 | A1's record and A3's reply inputs as pure adapter-machine steps, driven directly the way 1b drives the keeper: the state table's adapter half. No mode yet: nothing selects these steps outside the rows (Review's should). | 1b-3 (E's reply type, the credit), and J's reply type (O2) |
-| 1c-2 | The mode (O1), with the path it selects: A2's posts, A4's router answer, A5's budget, O3's attempt name and its mark, A7's settle, B2 and B4 in mail mode. Mail mode is open to tests and opted-in lands. | 1b-4 (J by mail), 1c-1, census P1 |
+| 1c-2 | The mode (O1), with the path it selects: A2's posts, A4's router answer, A5's budget, O3's attempt name and its mark, A7's settle, B2 and B4 in mail mode. The smallest two-mode fixture its own rows need. If #1763's rule is chosen, its mail rows (D1–D4) come with it, so that no mail land exists without them. Mail mode is open to tests and opted-in lands. | 1b-4 (J by mail), 1c-1, #1764, #1765, census P1, P6 |
 | 1c-3 | The test fixtures run both modes (a parameter on the shared fixtures). The c1 rows, G1, G2, B6's held-reply row, Q3's real-path row and lint S1–S4 run in mail mode. | 1c-2 |
-| (1c-D) | #1763's mail-mode rows, if O5 is chosen. They go with 1c-2 if the calls-mode fix has merged by then, and otherwise follow it. | O5 |
 
 1c-flip (the default becomes mail) and 1d (the old path's deletion) are their own pull requests (§5.9). §5.7's W1–W5 gate 1c-flip, not 1c (agreed by Review, since calls stay the default). #1746 §5.7 still says "before 1c merges" (`2026-12-22-authority-map-cut1.md:332`); that line changes to 1c-flip in the next pull request that edits that file (#1765 or a later one), not here, to keep this one free of the conflict on it.
 
@@ -94,27 +137,42 @@ One mutant per rule; the mutant must turn the row red for its own reason. "Both"
 - C1–C4, the attempt's one writer:
   - **C1 (both):** a disconnect lands between J's start and its `keeperStarted`/`admitted`. Never admitted after the end, one answer, no player left with no session.
     - Mutant, calls: drop `markEnded` in `removeSession`.
-    - Mutant, mail: post E from a Task.
-  - **C2 (mail, lint or structural):** no `JoinAttemptEnd`, no closures, no void wake, no lane item for a join in a mail-mode land.
-    - Mutant: construct a `JoinAttemptEnd` in mail mode.
+    - Mutant, mail: post E from a Task, with a hold on that Task so the post lands after J's insert (the order the mutant allows, forced).
+  - **C2 (mail, lint or structural):** in a mail-mode land, no path reads or writes `JoinAttemptEnd`'s end and stage group (A6: `ended`, the stage, `expire()`, the inserted mark, the two closures), and there is no void wake and no lane item for a join. The mailbox group (the flip, the frames, answered-by-close, the start key) is still used.
+    - Mutant: a mail-mode path calls `markEnded` (or `advance`).
   - **C3 (both):** the budget against J's progress in A5's three windows. One answer each, and past `ledgerRead` the router gets the timeout.
     - Mutant, mail: the stage written outside the reply's step.
-  - **C4 (mail):** J's reply and the budget in the same window, both orders. The first step decides.
+  - **C4a (mail):** J's reply is a refusal or a not-admitted insert, and the budget's expiry lands in the same window, both orders. The first step decides; the router gets one answer.
     - Mutant: decide `outcomeReceived` outside the reply's step.
-  - **C5 (mail):** the budget expires between the router's binding and the admission. One timeout, no J posted, the mark gone after the refused admission.
+  - **C4b (mail):** an admitted success. The budget doesn't decide it at all, in either order: the success is the answer.
+    - Mutant: the expiry posts E for an admitted attempt.
+  - **C5 (mail):** the budget expires while the admission is in flight (held at `.admitJoinEntry`): one timeout, no start and no J, the mark gone after the refused admission. And the budget expires before the router's `isCurrent` check: no mark is written.
+    - Third case: the admission arrives and is refused (CanJoin denies), its record dropped, and the budget expires before `admitJoin` returns to the router. The expiry finds no record and leaves the join to its handler, so the denial is the one answer, not a timeout.
+    - Mutant: `lastArrivedAttempt` not read (that expiry answers a timeout and closes).
+    - Fourth case: the expiry's query is held at the adapter while the handler reaches the call. One timeout, no J.
+    - Mutant: the call's segment checks only `isCurrent`, not `expiring`.
+    - Every case ends with neither `endedBeforeAdmission` nor `lastArrivedAttempt` left for the session.
+    - Mutant: a refused marked admission writes its number.
     - Mutant: no mark (the late admission posts J).
-  - **C6 (mail):** the session ends after the binding, and its forward reaches the adapter before the admission. The join is admitted, then left by the router's clean-up (A4): OnJoin then OnLeave, one answer, no player left with no session.
-    - Mutant: the router skips its clean-up when the attempt isn't current.
+    - Mutant: a mark without `admissionInFlight` (an end before the check leaves a mark nobody reads; the row reads the table empty).
+  - **C6 (both):** the router refuses the handshake of a session whose admission is in flight, and the forward reaches the adapter first (the admission held at `.admitJoinEntry`). No OnJoin, no OnLeave, one answer. The same through a land's stop (`leaveAndClose`). Second half: the same with the client's own disconnect, refused at the start's connection read.
+    - Mutant, mail: the forward carries no attempt number.
+    - Mutant, calls: drop `markEnded` in `removeSession` (this is C1's).
   - **C2 also:** a mail-mode disconnect takes no land-lane place and starts no Task awaiting the keeper's leave.
     - Mutant: queue the disconnect on the land lane.
 - **r6 (mail):** a session bound without a start (`registerSession`) ends: E names the entry's generation alone, and the entry leaves once.
   - Mutant: E carries no match.
-- **r7 (mail), the adapter's settle:** 100 bound sessions end at once (Q3's real-path row, more than 64 released inputs). The harness settle returns only after every E's reply has arrived and every released input has stepped; every player leaves once.
-  - Mutant: the settle ignores released inputs behind a full batch.
-  - Mutant: the settle ignores outstanding replies.
+- **r7 (mail), the adapter's settle:** 100 bound sessions end at once (Q3's real-path row, more than 64 released inputs). The harness settle returns only after every E's reply has arrived and every released input has stepped; every player leaves once. Two held states besides:
+  - only a released input behind a full batch keeps the settle open (every credit taken). Mutant: the settle ignores released inputs;
+  - only a credit in transit, or a reply posted but not taken, keeps it open (no input released). Mutant: the settle ignores the credit tables;
+  - a reply that crosses between the keeper's read and the adapter's: the second read sees it. Mutant: one read, no re-read.
+- **r8 (mail), a third record:** a member rejoins while an older attempt's end still waits for its reply. The new admission is refused `alreadyJoined`, and a retry after that reply is admitted.
+  - Mutant: no refusal (three records).
+- **r9 (mail), a second end:** the budget posts E, then the session disconnects. One E is posted, the disconnect waits for its reply, and the shutdown reads `ran to result` from it.
+  - Mutant: assert on deciding twice instead of posting twice (the DEBUG assert fires on a normal order: cloud).
 - The budget rows of #1764 (`JoinBudgetStepTests`, R1-b among `JoinStartEndTests`) in both modes.
 
-**1c-D, if O5 is chosen (both, D3 mail only):**
+**With 1c-2, if O5 is chosen (both, D3 mail only):**
 - **D1:** the land fails while an OnLeave resolver is held. The others are closed with 4016, finalize and destroy run, and the land ID can be joined again.
   - Mutant: membership ends after the held leave.
 - **D2:** a join in flight at the failure is answered once, `landClosed`. Its late reply is counted.
@@ -122,6 +180,7 @@ One mutant per rule; the mutant must turn the row red for its own reason. "Both"
 - **D3:** E posted before the failure. The record drops at the failure without waiting for E's reply; a late reply is counted.
   - Mutant: keep the record until E's reply.
 - **D4:** a stop while a leave is held, then the failure. Destroyed once.
+  - Mutant: the stop's held leave keeps the land's end waiting after the failure.
 
 ## 5. What waits for 1b-3 and 1b-4
 
@@ -132,9 +191,11 @@ One mutant per rule; the mutant must turn the row red for its own reason. "Both"
 ## Probes
 
 - To run before 1c-2 (not run yet):
-  - P1, the census for O4: every `removeSession` caller at 1c-2's base, whether it forwards an end to the adapter, and whether any removes a session that has an attempt but no `bound`.
+  - P1, the census for O4: every `removeSession` caller at 1c-2's base, whether it forwards an end to the adapter, and whether any removes a session that has an attempt but no `bound`; and the lookup that finds no live adapter (`liveAdapter(of:)` nil, `T/LandRouter.swift:92`) while an attempt exists.
   - #1746's P6: the copies of the start key after a record settles.
   - #1746's P7: the rows that need an end not yet taken.
+
+Probes: none — revision 0.2 is source reading at `3a389f48` and `8084693d` (`decideJoinAnswer` and its cells for A4's table; the settle helper's one pass for A7) (the router's segment from `isCurrent` to `admitJoin`, `validateStart`'s connection read); its rule is pinned by C5 and C6 with their mutants, and C6's second half pins the one assumption.
 
 Probes: none — revision 0.1 folds Review's first read, from the source at `d48353483`'s base; its new claims (O3's mark, A4's cases, A6's split, A7's settle) are each pinned by a row with a mutant (C5, C6, C2, r6, r7), and P1 remains before 1c-2.
 
