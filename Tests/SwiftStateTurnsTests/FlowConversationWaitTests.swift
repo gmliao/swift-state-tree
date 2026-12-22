@@ -18,7 +18,8 @@ import Testing
 // - `conversationRunsSteps` (a conversation begins a stepping flow): w15;
 // - `rewaitReadsCaller` (a wake's re-filing loses the conversation's wait): w16;
 // A source mutant (not an env one, so the engine is unchanged): mint the waiter at the first
-// park instead of the begin (mutant S2 of the round's list): w17.
+// park instead of the begin (mutant S2 of the round's list): w17; look for a step in the first
+// link only (S5): w15b. Without the begin's origin check, w14's first link runs: red.
 
 private let token: UInt64 = 9
 
@@ -175,7 +176,7 @@ struct FlowConversationWaitTests {
     func refusalThroughTheHost() async {
         let actor = FramedFlowActor()
         await actor.send(.converse(3, value: -1, token: 4))
-        #expect(await actor.conversed == ["4 -1"])
+        #expect(await actor.conversed == ["4 failed \(ProbeRefusal.superseded)"])
         let owed = await actor.owed
         #expect(owed.isEmpty, "the engine answered a handed-over token: \(owed)")
         await actor.send(.end)
@@ -234,13 +235,25 @@ struct FlowConversationWaitTests {
         await actor.send(.end)
     }
 
-    @Test("w14: the same caller's flow begun with nobody to answer is refused at the begin")
+    @Test("w14: a caller's flow begun with nobody to answer is refused at the begin, before its first link runs")
     func callersFlowRefusesNobody() async {
         var set = FlowSet<FlowProbeMachine>()
-        _ = set.add(callerJoin())
+        _ = set.add(FlowProbeMachine.flow("NotedJoin", call: Int.self)
+            .apply("intake", yields: Int.self) { model, value in
+                model.committed.append(value)
+                return value
+            }
+            .gate("takeover", yields: Int.self, maxRuns: 2) { _, value, wake in wake.isFirst ? .wait("leave") : .open(value) }
+            .apply("commit", yields: Int.self, commits: .cancelContract) { _, gated in gated.value }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .end())
         let actor = FlowProbeActor(set.definitions)
         await actor.send(.trigger(definition: 0, value: 3))
         #expect(await actor.flows.mismatches == 1)
+        #expect(await actor.committed.isEmpty, "the first link ran for an instance with nobody to answer")
         #expect(await parkedOnLeave(actor) == 0)
         #expect(await actor.owedRun.isEmpty)
         await actor.send(.end)
@@ -331,6 +344,34 @@ struct FlowConversationWaitTests {
         _ = await raceHangBound(call)
         #expect(seen.all == ["1 first", "2 first", "2 released", "1 released"], "the release didn't follow the begins' order")
         #expect(await replies(actor) == ["reply \(token) answered 2"])
+        await actor.send(.end)
+    }
+
+    @Test("w15b: a step link after another link: the conversation is refused at the begin, before that first link runs")
+    func conversationRefusesALaterStep() async {
+        let stepping = FlowProbeMachine.flow("ValidateThenSteps", call: Int.self)
+            .apply("intake", yields: Int.self) { model, value in
+                model.committed.append(value)
+                return value
+            }
+            .step("wait", yields: Int.self) { _, _, step, wake, _ in
+                let start = step.call as! Int
+                let kind = wake.kind
+                _ = consume wake
+                return kind == .first ? .wait("leave") : .exit(.done(start))
+            }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .end()
+        var set = FlowSet<FlowProbeMachine>()
+        let start = set.add(stepping)
+        let actor = FlowProbeActor(set.definitions)
+        await actor.send(.converseCall(start, value: 2, token: token))
+        #expect(await actor.flows.mismatches == 1, "a conversation began a definition with a later step link")
+        #expect(await actor.committed.isEmpty, "the link before the step ran")
+        #expect(await replies(actor) == ["reply \(token) ended"])
         await actor.send(.end)
     }
 
