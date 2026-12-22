@@ -126,6 +126,8 @@ final class DomainDelivery: @unchecked Sendable {
         guard top == nil, !draining, !scheduled else { return }
         draining = true
         var remaining = limit
+        // Strict FIFO. The adapter's action replies rely on it: an old connection's answer
+        // flushes before the admission of the next one on its session ID (#1312).
         while remaining > 0, let batch = queue.pop() {
             #if DEBUG
             if hold != nil {
