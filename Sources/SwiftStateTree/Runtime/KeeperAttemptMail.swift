@@ -142,13 +142,24 @@ extension KeeperModel {
         .attemptReply(token: token, .replierEnded(end))
     }
 
-    /// A flow's own exit. A leave's answer goes through the host (`leaveFlowAnswers`), so only its
-    /// refusals come here.
-    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> KeeperOwed {
-        if case let .refused(error) = answer, error as? LandInputRejection == .landClosed {
-            return .attemptReply(token: token, .end(.landClosed))
+    /// A flow's own exit, decided by the flow that ended (#1767). A leave's answer goes through
+    /// the host (`leaveFlowAnswers`), so only its refusals come here. The join answers no
+    /// conversation yet (a join arrives by call until 1b-4, which maps its answer here), so it
+    /// keeps the terminal reply. Any other name is a bug: an assert in debug, the terminal reply
+    /// in release.
+    static func conversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> KeeperOwed {
+        switch flow {
+        case leaveFlowName:
+            if case let .refused(error) = answer, error as? LandInputRejection == .landClosed {
+                return .attemptReply(token: token, .end(.landClosed))
+            }
+            return .attemptReply(token: token, .replierEnded(.failed))
+        case joinFlowName:
+            return .attemptReply(token: token, .replierEnded(.failed))
+        default:
+            assertionFailure("KeeperModel: a conversation's answer from an unknown flow '\(flow)' (#1767)")
+            return .attemptReply(token: token, .replierEnded(.failed))
         }
-        return .attemptReply(token: token, .replierEnded(.failed))
     }
 
     /// An attempt's end taken as mail. It steps behind `.land`, in the order it was taken, so

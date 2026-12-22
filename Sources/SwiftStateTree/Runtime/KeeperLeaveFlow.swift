@@ -100,11 +100,14 @@ struct KeeperLeaveResolverInputs: Sendable {
 // MARK: - The definitions
 
 extension KeeperModel {
+    /// The leave flow's name, which `conversationAnswer(token:flow:_:)` reads (#1767).
+    static let leaveFlowName = "leave"
+
     /// `leave`: a leave call whose OnLeave resolvers run. intake (the window, acquired), resolve
     /// (the resolvers, a failure as a value), append (the commit and the last link; its answer
     /// goes to the host).
     static func leaveFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
-        flow("leave", call: KeeperLeaveFlowStart.self)
+        flow(leaveFlowName, call: KeeperLeaveFlowStart.self)
             .validate("intake", yields: KeeperLeaveFlowStart.self, acquires: "leaveWindow") { _, _, _ -> FlowVerdict<Void> in
                 .accept(())
             } apply: { m, _, start, _ in
