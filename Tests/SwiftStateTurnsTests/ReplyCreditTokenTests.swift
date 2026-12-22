@@ -29,26 +29,32 @@ private struct TokenMail: RepliesTo, Hashable {
 
 @Suite("#1767: a reply names the request it answers", .timeLimit(.minutes(2)))
 struct ReplyCreditTokenTests {
-    @Test("the issuer's mailbox makes each credit's token, and never makes one twice, for both kinds of credit")
+    @Test("a credit carries the token its issuer reserved it for; a token is free again once its credit is spent or cancelled")
     func tokensAreTheIssuers() throws {
-        let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
-        let a = try #require(mailbox.reserveReply(wake: noWake))
-        let g = mailbox.reserveGuaranteedReply(wake: noWake)
+        let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 1, assertsOnReplyBackstop: false)
+        let a = try #require(mailbox.reserveReply(for: 3, wake: noWake))
+        // At the limit: nil, and no token is used, so the issuer may reserve for 4 later.
+        #expect(mailbox.reserveReply(for: 4, wake: noWake) == nil)
+        let g = mailbox.reserveGuaranteedReply(for: 4, wake: noWake)
+        #expect(a.token == 3 && g.token == 4)
         a.post(.done(1))
         g.post(.done(2))
-        _ = mailbox.removeAll()
-        // The slot a's reply held is free again: a reservation after it still gets a new token.
-        let b = try #require(mailbox.reserveReply(wake: noWake))
-        #expect(Set([a.token, g.token, b.token]).count == 3, "a token was made twice: \(a.token), \(g.token), \(b.token)")
+        #expect(mailbox.removeAll() == [TokenMail(reply: .done(1), for: 3), TokenMail(reply: .done(2), for: 4)])
+        // Out of order is fine (a host's command may reserve after the next step's), and a spent
+        // credit's token is no longer outstanding.
+        let b = try #require(mailbox.reserveReply(for: 2, wake: noWake))
         b.cancel()
+        let c = try #require(mailbox.reserveReply(for: 2, wake: noWake))
+        #expect(c.token == 2)
+        c.cancel()
     }
 
     @Test("two requests outstanding, answered in reverse order: each reply names its own token")
     func repliesInReverseOrder() throws {
         let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
         let table = ReplyCreditTable<TokenReply>()
-        let first = try #require(mailbox.reserveReply(wake: noWake))
-        let second = try #require(mailbox.reserveReply(wake: noWake))
+        let first = try #require(mailbox.reserveReply(for: 1, wake: noWake))
+        let second = try #require(mailbox.reserveReply(for: 2, wake: noWake))
         table.register(first)
         table.register(second)
         #expect(table.reply(second.token, .done(2)))
@@ -60,12 +66,12 @@ struct ReplyCreditTokenTests {
     func teardownNamesEachToken() throws {
         let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 3, assertsOnReplyBackstop: false)
         let table = ReplyCreditTable<TokenReply>()
-        let a = try #require(mailbox.reserveReply(wake: noWake))
-        let b = try #require(mailbox.reserveReply(wake: noWake))
+        let a = try #require(mailbox.reserveReply(for: 1, wake: noWake))
+        let b = try #require(mailbox.reserveReply(for: 2, wake: noWake))
         table.register(b)
         table.register(a)
         table.teardown()
-        let late = try #require(mailbox.reserveReply(wake: noWake))
+        let late = try #require(mailbox.reserveReply(for: 3, wake: noWake))
         table.register(late)
         let mails = mailbox.removeAll()
         #expect(Set(mails) == [
@@ -78,8 +84,8 @@ struct ReplyCreditTokenTests {
     @Test("the backstop of a credit released unspent names its own token, a guaranteed credit's too")
     func backstopNamesItsToken() throws {
         let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
-        var a = mailbox.reserveReply(wake: noWake)
-        var g: ReplyCredit<TokenReply>? = mailbox.reserveGuaranteedReply(wake: noWake)
+        var a = mailbox.reserveReply(for: 1, wake: noWake)
+        var g: ReplyCredit<TokenReply>? = mailbox.reserveGuaranteedReply(for: 2, wake: noWake)
         let keptA = try #require(a).token, keptG = try #require(g).token
         a = nil
         g = nil
@@ -95,9 +101,32 @@ struct ReplyCreditTokenTests {
     func secondReplyTraps() async {
         await #expect(processExitsWith: .failure) {
             let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 1)
-            let credit = mailbox.reserveReply(wake: {})!
+            let credit = mailbox.reserveReply(for: 1, wake: {})!
             credit.post(.done(1))
             credit.post(.done(2))
+        }
+    }
+
+    /// On the cloud only (an exit test). The issuer's model makes the token, so the mailbox
+    /// guards that no two outstanding credits share one, of either kind. Mutant: drop
+    /// `useReplyTokenLocked`'s precondition.
+    @Test("a reservation for a token already outstanding stops the process")
+    func reusedTokenTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
+            let first = mailbox.reserveReply(for: 5, wake: {})
+            _ = mailbox.reserveReply(for: 5, wake: {})
+            _ = first
+        }
+    }
+
+    @Test("a guaranteed reservation for a token already outstanding stops the process")
+    func reusedTokenTrapsGuaranteed() async {
+        await #expect(processExitsWith: .failure) {
+            let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
+            let first = mailbox.reserveReply(for: 5, wake: {})
+            _ = mailbox.reserveGuaranteedReply(for: 5, wake: {})
+            _ = first
         }
     }
     #endif

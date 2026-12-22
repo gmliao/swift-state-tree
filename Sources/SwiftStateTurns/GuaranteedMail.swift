@@ -36,15 +36,16 @@ extension TurnActor where M.Mail: TakesGuaranteedMail {
 
 extension TurnActor where M.Mail: RepliesTo {
     /// Reserves the reply credit of a request posted with `post(guaranteed:)`: never nil, and
-    /// outside `replyCreditLimit`, which keeps counting `reserveReply()`'s credits alone. A request
+    /// outside `replyCreditLimit`, which keeps counting `reserveReply(for:)`'s credits alone. `token`
+    /// is the issuer model's, as `reserveReply(for:)`'s (#1767). A request
     /// that can't be refused must not lose its answer to that limit.
     ///
     /// Only for the reply to such a request: what bounds the requests is then the only bound on
     /// these credits, and nothing in the core enforces it. A conversation that can refuse before
-    /// its commit uses `reserveReply()`. In every other way the two credits are the same
+    /// its commit uses `reserveReply(for:)`. In every other way the two credits are the same
     /// (`ReplyCredit`): the settle's count, `accept()`, `cancel()`, the backstop.
-    public nonisolated func reserveGuaranteedReply() -> ReplyCredit<M.Mail.Reply> {
+    public nonisolated func reserveGuaranteedReply(for token: UInt64) -> ReplyCredit<M.Mail.Reply> {
         guard let mailbox else { fatalError("TurnActor: reserveGuaranteedReply on an actor whose machine takes no mail") }
-        return mailbox.reserveGuaranteedReply(wake: creditWake)
+        return mailbox.reserveGuaranteedReply(for: token, wake: creditWake)
     }
 }

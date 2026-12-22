@@ -5,9 +5,10 @@ import Foundation
 // credit on its own mailbox, typed by the contract's reply. The replier holds it and posts the
 // reply through it; the issuer's mail wraps the reply with the request's token
 // (`RepliesTo.init(reply:for:)`), converted at the post. No closure converts or posts, and
-// nothing erases the reply type. The token is the issuer's (#1767): its mailbox makes it at the
-// reservation and never reuses it, and every reply through the credit names it, the ones the core
-// makes included (the replier table's teardown, a registration after it, the backstop).
+// nothing erases the reply type. The token is the issuer's (#1767): its model makes it in the
+// step that decides the request, its host reserves the credit for it, the mailbox refuses a token
+// outstanding, and every reply through the credit names it, the ones the core makes included (the
+// replier table's teardown, a registration after it, the backstop).
 
 /// Why a replier ended a conversation without deciding: the reply a credit's backstop posts.
 /// Plain data (#1741 MF4): an adopter's `@PlainData` reply carries it in an owed command.
@@ -42,7 +43,7 @@ public protocol RepliesTo: Sendable {
     init(reply: Reply, for token: UInt64)
 }
 
-/// One reply, owed to the issuer that reserved it (`TurnActor.reserveReply()`). The replier
+/// One reply, owed to the issuer that reserved it (`TurnActor.reserveReply(for:)`). The replier
 /// holds it, marks it accepted in the step that takes the request, and posts the reply once.
 /// The post is never refused: the credit holds a slot in the issuer's mailbox, past its
 /// ordinary capacity and apart from its standing credits. A second post traps. A credit
@@ -53,8 +54,9 @@ public protocol RepliesTo: Sendable {
 /// replier's own settle covers the request then), and busy again from its post until the
 /// issuer takes the reply.
 public class ReplyCredit<Reply: ConversationReply>: @unchecked Sendable {
-    /// The request's token: made by the issuer's mailbox at the reservation, unique on that
-    /// mailbox and never reused (#1767). The issuer puts it in its request; the replier's table
+    /// The request's token (#1767): made by the issuer's model in the step that decided the
+    /// request, reserved for (`TurnActor.reserveReply(for:)`), and not outstanding on its mailbox at the
+    /// reservation. The issuer puts it in its request; the replier's table
     /// keys the credit by it; every reply through the credit names it. The replier can't change
     /// it: `post` takes no token.
     public let token: UInt64
@@ -80,7 +82,7 @@ public class ReplyCredit<Reply: ConversationReply>: @unchecked Sendable {
 /// reservation, so the replier needs only the reply type.
 final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unchecked Sendable {
     let mailbox: TurnMailbox<Mail>
-    /// Reserved outside `replyCreditLimit` (`reserveGuaranteedReply()`): it counts apart.
+    /// Reserved outside `replyCreditLimit` (`reserveGuaranteedReply(for:)`): it counts apart.
     let guaranteed: Bool
     /// Guarded by the mailbox's lock: the edge wake, taken at the spend.
     var wakeLocked: (@Sendable () -> Void)?

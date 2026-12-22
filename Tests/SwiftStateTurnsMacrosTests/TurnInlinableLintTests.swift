@@ -11,8 +11,8 @@ private enum TurnInlinableLint {
     static let exceptions = [
         "TurnActor.recordingInvalid": "Replay validity diagnostic",
         "TurnActor.reserveMail()": "Nonisolated credit reservation before entry",
-        "TurnActor.reserveReply()": "Nonisolated reply-credit reservation before entry (#1736)",
-        "TurnActor.reserveGuaranteedReply()": "Nonisolated reply-credit reservation before entry (#546)",
+        "TurnActor.reserveReply(for:)": "Nonisolated reply-credit reservation before entry (#1736)",
+        "TurnActor.reserveGuaranteedReply(for:)": "Nonisolated reply-credit reservation before entry (#546)",
         "TurnActor.finishReplay()": "One final replay consistency check",
         "TurnActor.beginHostWork(category:)": "Calls internal HostWorkRegistry.begin and private hostWorkChanged",
         "TurnActor.endHostWork(_:)": "Calls internal HostWorkRegistry.end and private hostWorkChanged",

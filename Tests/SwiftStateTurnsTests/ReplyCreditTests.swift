@@ -31,10 +31,10 @@ struct ReplyCreditTests {
     func separateLimit() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, creditLimit: 1, replyCreditLimit: 2, assertsOnReplyBackstop: false)
         let standing = try #require(mailbox.reserve(wake: noWake))
-        let a = mailbox.reserveReply(wake: noWake)
-        let b = mailbox.reserveReply(wake: noWake)
+        let a = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
+        let b = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(a != nil && b != nil)
-        #expect(mailbox.reserveReply(wake: noWake) == nil, "a third reply credit past its limit")
+        #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) == nil, "a third reply credit past its limit")
         #expect(mailbox.reserve(wake: noWake) == nil, "control: the standing limit is its own")
         _ = (standing, a, b)
     }
@@ -42,7 +42,7 @@ struct ReplyCreditTests {
     @Test("rc2: a reply posts as the issuer Mail's wrap, in post order with other mail")
     func postConvertsAndKeepsOrder() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 2, replyCreditLimit: 1)
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         _ = mailbox.append(.note("a"))
         credit.post(.done(7))
         _ = mailbox.append(.note("b"))
@@ -53,7 +53,7 @@ struct ReplyCreditTests {
     func transferStates() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1, assertsOnReplyBackstop: false)
         #expect(mailbox.outstandingReplies == 0)
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         #expect(mailbox.outstandingReplies == 1, "in transit")
         credit.accept()
         #expect(mailbox.outstandingReplies == 0, "accepted: the replier's settle covers it")
@@ -61,17 +61,17 @@ struct ReplyCreditTests {
         #expect(mailbox.outstandingReplies == 0, "a second accept changes nothing")
         credit.post(.done(1))
         #expect(mailbox.outstandingReplies == 1, "replied, not taken")
-        #expect(mailbox.reserveReply(wake: noWake) == nil, "the slot is held until the take")
+        #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) == nil, "the slot is held until the take")
         #expect(mailbox.removeHead(atOrBelow: mailbox.watermark) == .reply(.done(1)))
         _ = mailbox.closeCheck()
         #expect(mailbox.outstandingReplies == 0, "taken")
-        #expect(mailbox.reserveReply(wake: noWake) != nil, "the slot came back at the take")
+        #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) != nil, "the slot came back at the take")
     }
 
     @Test("rc3b: a reply posted without an accept still counts once, from the post until the take")
     func postFromTransit() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
-        try #require(mailbox.reserveReply(wake: noWake)).post(.done(2))
+        try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)).post(.done(2))
         #expect(mailbox.outstandingReplies == 1)
         _ = mailbox.removeAll()
         #expect(mailbox.outstandingReplies == 0)
@@ -90,7 +90,7 @@ struct ReplyCreditTests {
     @Test("rc5 (tier 3): a reply credit dropped unspent posts the terminal reply, counted as a backstop")
     func droppedCreditPostsTerminal() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1, assertsOnReplyBackstop: false)
-        var credit = mailbox.reserveReply(wake: noWake)
+        var credit = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(credit != nil)
         credit?.accept()
         credit = nil
@@ -103,7 +103,7 @@ struct ReplyCreditTests {
     @Test("rc6: a spent credit's drop posts nothing more")
     func spentCreditDropsSilently() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1, assertsOnReplyBackstop: false)
-        var credit = mailbox.reserveReply(wake: noWake)
+        var credit = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         credit?.post(.done(3))
         credit = nil
         #expect(mailbox.replyBackstopCount == 0)
@@ -115,7 +115,7 @@ struct ReplyCreditTests {
         let woke = WakeCount()
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let wake: @Sendable () -> Void = { woke.add() }
-        let credit = try #require(mailbox.reserveReply(wake: wake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: wake))
         credit.post(.done(4))
         #expect(woke.value == 1)
     }
@@ -134,7 +134,7 @@ struct ReplyCreditTableTests {
     func registerAcceptReply() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let table = ReplyCreditTable<LeaveReply>()
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         table.register(credit)
         #expect(mailbox.outstandingReplies == 1)
         table.accept(credit.token)
@@ -148,7 +148,7 @@ struct ReplyCreditTableTests {
     func secondReplyPostsNothing() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let table = ReplyCreditTable<LeaveReply>()
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         table.register(credit)
         #expect(table.reply(credit.token, .done(1)))
         #expect(!table.reply(credit.token, .done(1)))
@@ -160,13 +160,13 @@ struct ReplyCreditTableTests {
     func teardownAnswersTheRest() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 3, assertsOnReplyBackstop: true)
         let table = ReplyCreditTable<LeaveReply>()
-        let second = try #require(mailbox.reserveReply(wake: noWake))
-        let first = try #require(mailbox.reserveReply(wake: noWake))
+        let second = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
+        let first = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         table.register(second)
         table.register(first)
         table.accept(first.token)
         table.teardown()
-        table.register(try #require(mailbox.reserveReply(wake: noWake)))
+        table.register(try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)))
         #expect(mailbox.replyBackstopCount == 0, "a tier-2 answer reached the backstop")
         #expect(mailbox.removeAll() == [.reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown))])
         #expect(!table.reply(first.token, .done(1)), "an owed reply run after the teardown answered its credit")
@@ -195,12 +195,12 @@ struct ReplyCreditWithdrawTests {
     @Test("MF3: a cancelled credit gives its slot back with no post, no backstop, counted apart")
     func cancelPostsNothing() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
-        var credit = mailbox.reserveReply(wake: noWake)
+        var credit = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(mailbox.outstandingReplies == 1)
         credit?.cancel()
         #expect(mailbox.outstandingReplies == 0)
         // Held, then cancelled: a credit dropped unspent would reach the backstop and assert.
-        let second = mailbox.reserveReply(wake: noWake)
+        let second = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(second != nil, "the cancelled credit's slot wasn't given back")
         second?.cancel()
         credit?.post(.done(1))
@@ -213,7 +213,7 @@ struct ReplyCreditWithdrawTests {
     @Test("MF3: a cancel after the post changes nothing")
     func cancelAfterPostIsANoOp() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         credit.post(.done(2))
         credit.cancel()
         #expect(mailbox.replyCancelCount == 0)
@@ -224,14 +224,14 @@ struct ReplyCreditWithdrawTests {
     func acceptAfterCancelIsANoOp() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let calls = Mutex(0)
-        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         credit.cancel()
         mailbox.observeReplySettleChanges { calls.withLock { $0 += 1 } }
         credit.accept()
         #expect(mailbox.outstandingReplies == 0, "an accept after a cancel lowered the transit count again")
         #expect(mailbox.replyCancelCount == 1)
         #expect(calls.withLock { $0 } == 0, "an accept after a cancel notified the settle observer")
-        let again = mailbox.reserveReply(wake: noWake)
+        let again = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(again != nil, "the cancelled credit's slot wasn't free")
         again?.cancel()
     }
@@ -240,8 +240,8 @@ struct ReplyCreditWithdrawTests {
     func tableWithdraw() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 2)
         let table = ReplyCreditTable<LeaveReply>()
-        let one = try #require(mailbox.reserveReply(wake: noWake))
-        let two = try #require(mailbox.reserveReply(wake: noWake))
+        let one = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
+        let two = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
         table.register(one)
         table.register(two)
         table.accept(two.token)
@@ -262,8 +262,9 @@ struct ReplyCreditWithdrawTests {
     @Test("MF4: a @PlainData reply enum carries ConversationEnd and posts through a credit")
     func plainDataReply() throws {
         let mailbox = TurnMailbox<PlainIssuerMail>(capacity: 1, replyCreditLimit: 1)
-        try #require(mailbox.reserveReply(wake: noWake)).post(.replierEnded(.teardown))
-        #expect(mailbox.removeAll() == [PlainIssuerMail(reply: .ended(.teardown), for: 1)])
+        let credit = try #require(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake))
+        credit.post(.replierEnded(.teardown))
+        #expect(mailbox.removeAll() == [PlainIssuerMail(reply: .ended(.teardown), for: credit.token)])
     }
 }
 

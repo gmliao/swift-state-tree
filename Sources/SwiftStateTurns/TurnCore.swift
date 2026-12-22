@@ -547,7 +547,7 @@ public final class TurnCore<M: TurnMachine> {
     ///   - mailCreditLimit: how many mail credits (`TurnActor.reserveMail()`) may be outstanding
     ///     at once, each a slot past `mailboxCapacity` (#546 D0); 0, the default, reserves none.
     ///     Ignored for a machine without mail.
-    ///   - replyCreditLimit: how many conversations' reply credits (`TurnActor.reserveReply()`,
+    ///   - replyCreditLimit: how many conversations' reply credits (`TurnActor.reserveReply(for:)`,
     ///     #1736) may be outstanding at once, each a slot past the other two, with a limit of its
     ///     own so conversations can't take the standing credits; 0, the default, reserves none.
     ///     Ignored for a machine without mail.

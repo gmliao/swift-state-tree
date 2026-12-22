@@ -67,7 +67,7 @@ struct ReplyCreditSettleTests {
     func acceptWakesSettleWaiter() async throws {
         let f = Fixture()
         let a = ReplySettleActor(fixture: f)
-        let credit = try #require(a.reserveReply())
+        let credit = try #require(a.reserveReply(for: nextTestReplyToken()))
         let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
         defer { settled.cancel() }
         guard await f.reach("registered #1") else { return }
@@ -82,7 +82,7 @@ struct ReplyCreditSettleTests {
     func cancelWakesSettleWaiter() async throws {
         let f = Fixture()
         let a = ReplySettleActor(fixture: f)
-        let credit = try #require(a.reserveReply())
+        let credit = try #require(a.reserveReply(for: nextTestReplyToken()))
         let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
         defer { settled.cancel() }
         guard await f.reach("registered #1") else { return }
@@ -97,7 +97,7 @@ struct ReplyCreditSettleTests {
         let f = Fixture()
         let a = ReplySettleActor(fixture: f)
         let table = ReplyCreditTable<CountReply>()
-        let credit = try #require(a.reserveReply())
+        let credit = try #require(a.reserveReply(for: nextTestReplyToken()))
         table.register(credit)
         let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
         defer { settled.cancel() }
@@ -111,7 +111,7 @@ struct ReplyCreditSettleTests {
     func endedIssuerCountsNone() async throws {
         let f = Fixture()
         let a = ReplySettleActor(fixture: f)
-        let credit = try #require(a.reserveReply())
+        let credit = try #require(a.reserveReply(for: nextTestReplyToken()))
         await a.go(.endAll)
         let inTransit = await a.settle { "\($0.outstandingReplies)" }
         #expect(inTransit == "0", "an ended issuer counted a credit in transit")
@@ -126,7 +126,7 @@ struct ReplyCreditSettleTests {
         LockSpyMail.mailbox = mailbox
         LockSpyMail.lockWasFree = []
         defer { LockSpyMail.mailbox = nil }
-        var credit = mailbox.reserveReply(wake: {})
+        var credit = mailbox.reserveReply(for: nextTestReplyToken(), wake: {})
         #expect(credit != nil)
         credit = nil
         #expect(LockSpyMail.lockWasFree == [true], "the backstop's init(reply:for:) ran under the mailbox's lock")

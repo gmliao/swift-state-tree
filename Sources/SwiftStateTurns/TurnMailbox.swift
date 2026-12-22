@@ -42,7 +42,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyTransit = 0
     private var replyAccepted = 0
     private var replyQueued = 0
-    /// Guaranteed reply credits (`TurnActor.reserveGuaranteedReply()`), guarded by `lock`: apart,
+    /// Guaranteed reply credits (`TurnActor.reserveGuaranteedReply(for:)`), guarded by `lock`: apart,
     /// because they don't count against `replyCreditLimit`. An accepted one is counted nowhere:
     /// it has no limit to count against, and the replier's settle covers it.
     private var guaranteedReplyTransit = 0
@@ -53,8 +53,10 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyBackstops = 0
     /// Reply credits the issuer withdrew with no reply (#1741 MF3).
     private var replyCancels = 0
-    /// The reply credits' tokens made so far, guarded by `lock` (#1767): the last token made.
-    private var replyTokensMade: UInt64 = 0
+    /// The tokens of the reply credits outstanding, of either kind, guarded by `lock` (#1767): a
+    /// reservation's token must not be one of them. Entered at the reservation, left at the
+    /// credit's spend (its reply, the table's teardown, the backstop) or cancel.
+    private var outstandingReplyTokens: Set<UInt64> = []
     /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
     /// accept moves a credit out of the issuer's count from the replier's thread, with no input
     /// that would step the issuer, so it notifies. Guarded by `lock`.
@@ -482,29 +484,36 @@ struct MailReplayStage<Mail: Sendable> {
 // MARK: - Reply credits (#1736 §5): the issuer's side
 
 extension TurnMailbox where Mail: RepliesTo {
-    /// Reserves one reply slot past the ordinary capacity and the standing credits, or nil when
-    /// `replyCreditLimit` reply credits are outstanding. `wake` is the post's, as `reserve`'s.
-    package func reserveReply(wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply>? {
+    /// Reserves one reply slot past the ordinary capacity and the standing credits, for the
+    /// request `token` names, or nil when `replyCreditLimit` reply credits are outstanding (no token
+    /// is used then). `wake` is the post's, as `reserve`'s. `token` must not be outstanding on
+    /// this mailbox (`useReplyTokenLocked`).
+    package func reserveReply(for token: UInt64, wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply>? {
         lock.lock()
         defer { lock.unlock() }
         guard replyTransit + replyAccepted + replyQueued < replyCreditLimit else { return nil }
+        useReplyTokenLocked(token)
         replyTransit += 1
-        return MailboxReplyCredit(mailbox: self, token: nextReplyTokenLocked(), wake: wake)
+        return MailboxReplyCredit(mailbox: self, token: token, wake: wake)
     }
 
-    /// Reserves a reply outside `replyCreditLimit`, so never nil (`TurnActor.reserveGuaranteedReply()`).
-    package func reserveGuaranteedReply(wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply> {
+    /// Reserves a reply outside `replyCreditLimit`, so never nil (`TurnActor.reserveGuaranteedReply(for:)`).
+    package func reserveGuaranteedReply(for token: UInt64, wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply> {
         lock.lock()
         defer { lock.unlock() }
+        useReplyTokenLocked(token)
         guaranteedReplyTransit += 1
-        return MailboxReplyCredit(mailbox: self, token: nextReplyTokenLocked(), guaranteed: true, wake: wake)
+        return MailboxReplyCredit(mailbox: self, token: token, guaranteed: true, wake: wake)
     }
 
-    /// The next reply credit's token, under `lock` (#1767): one counter for both kinds of credit,
-    /// so a token is never made twice on this mailbox. It starts at 1.
-    private func nextReplyTokenLocked() -> UInt64 {
-        replyTokensMade += 1
-        return replyTokensMade
+    /// A reservation's token, under `lock` (#1767): the issuer's model makes it, and no credit
+    /// outstanding on this mailbox, of either kind, may have it, so a reply names one request
+    /// only. One that does stops the process: two requests would share replies. The check is by
+    /// membership, not order: the core runs owed commands in commit order, but a host's command
+    /// may reserve later than the next step's (a task it starts), so tokens needn't arrive in order.
+    private func useReplyTokenLocked(_ token: UInt64) {
+        let (fresh, _) = outstandingReplyTokens.insert(token)
+        precondition(fresh, "TurnMailbox: reply token \(token) is already outstanding (#1767)")
     }
 
     /// A credit left transit or its acceptance, under `lock`: its own class's count goes down.
@@ -559,6 +568,7 @@ extension TurnMailbox where Mail: RepliesTo {
         credit.cancelledLocked = true
         let leftTheCount = !credit.acceptedLocked
         leaveStateLocked(credit)
+        outstandingReplyTokens.remove(credit.token)
         replyCancels += 1
         let wake = credit.wakeLocked.take()
         let observer = leftTheCount ? replySettleObserver : nil
@@ -596,6 +606,7 @@ extension TurnMailbox where Mail: RepliesTo {
         credit.spentLocked = true
         let wake = credit.wakeLocked.take()
         leaveStateLocked(credit)
+        outstandingReplyTokens.remove(credit.token)
         if credit.guaranteed { guaranteedReplyQueued += 1 } else { replyQueued += 1 }
         return (wake, enqueueLocked(mail, as: credit.guaranteed ? .guaranteedReply : .reply))
     }
