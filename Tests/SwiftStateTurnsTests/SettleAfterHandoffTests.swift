@@ -148,7 +148,7 @@ struct SettleAfterHandoffTests {
         guard await a.fixture.reach("registered") else { return }
         await a.send(.script([.owe("x")]))
         #expect(await raceHangBound(settled) == .success("settled"), "no check ran after the hand-off")
-        #expect(await a.waitersAtHandOff == ["settle=1 quiescence=0"])
+        #expect(await a.waitersAtHandOff == ["settle=1 quiescence=0"], "the waiter was answered before the hand-off")
     }
 
     @Test("a clean step after a step of the same entry that owed: its leaveStep check waits for the hand-off")
