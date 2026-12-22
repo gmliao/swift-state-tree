@@ -28,7 +28,7 @@ struct LeaveReplyTargetTests {
     private static func leave(_ keeper: LandKeeper<LeaveTargetState>, _ player: String, _ log: EventLog) -> Task<Void, Never> {
         Task {
             do {
-                try await keeper.leave(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"))
+                try await keeper.leave(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)")) // keeper-entry: allow the leave waits across the core's end
                 log.append("\(player) done")
             } catch {
                 log.append("\(player) \(error as? LandInputRejection == .landClosed ? "landClosed" : "\(error)")")
@@ -43,12 +43,13 @@ struct LeaveReplyTargetTests {
     /// p1's record is taken); do neither (p2's leave runs on the ended core and is answered done).
     @Test("k13: the core's end leaves an applied leave to its record, and answers a pending one landClosed")
     func endLeavesAnAppliedLeaveToItsRecord() async throws {
-        let keeper = LandKeeper<LeaveTargetState>(definition: makeLeaveTargetLand(), initialState: LeaveTargetState(),
+        let keeper = LandKeeper<LeaveTargetState>( // keeper-entry: allow the row records turns and ends the core while a record is held, which the harness can't
+                                                  definition: makeLeaveTargetLand(), initialState: LeaveTargetState(),
                                                   enableLiveStateHashRecording: true, autoStartLoops: false,
                                                   landID: "leave-target:\(UUID().uuidString)")
         await keeper.awaitInitialization()
         for player in ["p1", "p2"] {
-            try await keeper.join(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"))
+            try await keeper.join(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)")) // keeper-entry: allow the row's players, on its own keeper
         }
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
