@@ -138,8 +138,14 @@ struct JoinInitializationGateTests {
         var joins: [Task<String, Never>] = []
         for (i, player) in players.enumerated() { joins.append(try await Self.park(player, "c\(i)", on: core, behind: i)) }
         gate.open()
-        var answers: [String] = []
-        for join in joins { answers.append(await Self.answer(join)) }
+        // One deadline over all of them: a gate that loses joins goes red at once, not one by one.
+        let waiting = joins
+        let answers = await raceDeadline(.seconds(10), {
+            var answers: [String] = []
+            for join in waiting { answers.append(await join.value) }
+            return answers
+        })
+        guard case .finished(.success(let answers)) = answers else { Issue.record("a join was never answered"); return }
         #expect(answers == ["\(JoinError.superseded)"] + Array(repeating: "joined", count: 99))
         #expect(await keeper.currentState().log == ["init"] + (1 ..< 100).map { "join \(players[$0]) c\($0)" })
         #expect(await withinHangBound { await keeper.forceShutdown() })

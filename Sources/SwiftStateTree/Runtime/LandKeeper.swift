@@ -1402,6 +1402,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         // the core through their wakes, so they retire here too, or the core is never freed. Its
         // joins and failures end with it; idempotent with the destruction's retirement.
         liveTurns?.keeperBehavior.flowReads?.credits.retire()
+        liveTurns?.keeperBehavior.flowReads?.attemptReplies.teardown()
     }
 
     // MARK: - Debug Freeze

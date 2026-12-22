@@ -228,12 +228,16 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
 
     /// The replier host's teardown (§5.4 tier 2): every credit left gets
     /// `Reply.replierEnded(.teardown)`, and later registrations are answered the same way.
-    public func teardown() {
+    public func teardown() { teardown(keeping: []) }
+
+    /// `teardown()`, except for the tokens in `keeping`: the replier still answers those, after
+    /// its core's end (a request it applied, whose record is in flight).
+    package func teardown(keeping: Set<UInt64>) {
         let left: [ReplyCredit<Reply>] = lock.withLock {
             tornDown = true
-            let left = credits.sorted { $0.key < $1.key }.map(\.value)
-            credits.removeAll()
-            return left
+            let left = credits.filter { !keeping.contains($0.key) }.sorted { $0.key < $1.key }
+            for (token, _) in left { credits[token] = nil }
+            return left.map(\.value)
         }
         for credit in left { credit.post(.replierEnded(.teardown)) }
     }

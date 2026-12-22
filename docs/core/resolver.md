@@ -186,6 +186,8 @@ Lifetime {
 
 When an `OnFinalize` resolver throws, `apply` still runs. Its output is `nil`, and `ctx.resolverFailure` says why (`failure.code` is `"threw"`). The land is ending, so this is the last place to react, for example to log that the results weren't saved.
 
+When a land has [failed](failure-handling.md), its end doesn't wait for an `OnLeave` resolver that is still running. For example, a player leaves, and the land fails while that player's `OnLeave` resolver is saving their profile. `OnFinalize` can run, and the land can be destroyed, before the save ends. When the resolver returns, its result is dropped and `OnLeave` doesn't run. What the resolver already did outside the land, here the save, isn't undone.
+
 Limit: in `OnInitialize`, `ctx.metadata` is empty. The land's creation metadata doesn't reach it.
 
 ### Join Resolvers

@@ -171,7 +171,7 @@ struct ModelMoveRowsTests {
         let sends = try sourceLines({ _ in true }).filter { _, line in
             (line.contains("coreSend(") || line.contains("checkedSend(") || line.contains("send(."))
                 && (line.contains(".sessions(") || line.contains(".endSession(") || line.contains(".endSuperseded(")
-                    || line.contains(".closeEnds(") || line.contains(".teardownEnds(") || line.contains(".finalClose(")
+                    || line.contains(".closeEnds(") || line.contains(".teardownEnds(") || line.contains(".landFailedEndsMembership") || line.contains(".landFailed)") || line.contains(".finalClose(")
                     || line.contains(".writersDropped(") || line.contains(".closeInboundQueue("))
         }
         #expect(sends.isEmpty, "a moved-state write through a send: \(sends.map(\.file))")

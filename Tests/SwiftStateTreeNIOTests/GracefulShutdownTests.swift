@@ -2175,3 +2175,126 @@ struct StopLatchTests {
         #expect(flights.latchCountForTesting == 1)
     }
 }
+
+// MARK: - A land that fails while a leave is held in its resolver (#1763)
+
+@PlainData
+private struct HeldLeaveOutput: ResolverOutput {}
+
+/// The gates of the sessions whose OnLeave resolver is held.
+private enum HeldLeaves {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [SessionID: Gate] = [:]
+    static func gate(_ session: SessionID?) -> Gate? { lock.withLock { session.flatMap { gates[$0] } } }
+    static func hold(_ session: SessionID, _ gate: Gate?) { lock.withLock { gates[session] = gate } }
+}
+
+private struct HeldLeaveResolver: ContextResolver {
+    typealias Output = HeldLeaveOutput
+    static func resolve(ctx: ResolverContext) async throws -> HeldLeaveOutput {
+        await HeldLeaves.gate(ctx.sessionID)?.arrive()
+        return HeldLeaveOutput()
+    }
+}
+
+private func heldLeaveLand(_ events: Events) -> LandDefinition<ShutdownState> {
+    Land(landType, using: ShutdownState.self) {
+        Rules {
+            OnJoin { state, ctx in state.players.append(ctx.playerID.rawValue) }
+            OnLeave(resolvers: HeldLeaveResolver.self) { _, _, ctx in events.append("leave:\(ctx.playerID.rawValue)") }
+        }
+        Lifetime { OnFinalize { _, _ in events.append("finalize") } }
+    }
+}
+
+/// Returns once no ended flow's worker is out: the held resolver's late result was taken.
+private func waitForLateFlowResults(_ core: isolated LiveLandTurns) async {
+    _ = await core.waitForSettle { view -> Bool? in view.machine.flows.retiring.isEmpty ? true : nil }
+}
+
+/// #1763. The keeper answers a leave whose resolver was running when the land failed only at the
+/// land's end, and the land's end waits for the failure's notice. Nothing the notice waits for
+/// may wait for that leave, or the land never ends.
+@Suite("A land that fails while a leave is held in its resolver (#1763)", .joinBudgetOff, .resolverDeadlinesOff, .timeLimit(.minutes(2)))
+struct FailedLandHeldLeaveTests {
+    /// Who already waits for the held leave when the land fails.
+    enum Waiting: String, CaseIterable {
+        /// Only the client whose disconnect began it.
+        case nobody
+        /// An admin stop, queued behind a client's leave.
+        case adminStop
+        /// An admin stop whose own leave of the player is the held one: nothing is queued.
+        case adminStopsOwnLeave
+        /// The host's shutdown, whose steps have no deadline here. A guard: it held before #1763,
+        /// because the shutdown had taken the sessions already.
+        case hostShutdown
+    }
+
+    @Test("a held leave: the others are closed and the land ends without it, its late result changes nothing, and the ID takes a new instance",
+          arguments: Waiting.allCases)
+    func theLandEndsWithoutTheHeldLeave(_ waiting: Waiting) async throws {
+        let events = Events()
+        let f = try await Fixture.make(land: heldLeaveLand(events))
+        let host = f.host, server = f.server, landID = f.landID
+        let (leaver, leaverConnection) = try await f.join("held-leaver-\(waiting.rawValue)")
+        let stays: RecordingConnection? = waiting == .adminStopsOwnLeave ? nil : try await f.join("held-stays-\(waiting.rawValue)").1
+        let container = try #require(await server.landManager.getLand(landID: landID))
+        let keeper = container.keeper
+        let port = AdapterTestPort(adapter: container.transportAdapter)
+        let gate = Gate()
+        HeldLeaves.hold(leaver, gate)
+        defer { gate.open(); HeldLeaves.hold(leaver, nil) }
+
+        // The leave is in its resolver, and `waiter` waits for it.
+        let stopped = StopResultRecorder()
+        let waiter: Task<Void, Never>?
+        if waiting != .adminStopsOwnLeave { await server.transport.handleDisconnection(sessionID: leaver) }
+        switch waiting {
+        case .nobody: waiter = nil
+        case .adminStop, .adminStopsOwnLeave: waiter = Task { stopped.set(await server.stopLand(landID: landID)) }
+        case .hostShutdown: waiter = Task { try? await host.shutdown() }
+        }
+        try #require(await gate.waitForArrivals(1), "control: the leave never reached its resolver")
+        if waiting == .adminStop || waiting == .hostShutdown {
+            try #require(await bounded { await port.waitForLanes { !$0.land.queue.isEmpty } } != nil, "control: the waiter isn't behind the held leave")
+        }
+
+        await keeper.failLandForTesting(testFailure())
+        guard await bounded({ await keeper.forceShutdown() }) != nil else {
+            // A hung teardown would hang the host's shutdown too: end the test here.
+            Issue.record("the teardown waits for the held leave"); return
+        }
+        // The gate is still closed: all of this is before the resolver returns.
+        #expect(events.all == ["finalize"], "one destroy, and no OnLeave on a failed land")
+        let code = waiting == .hostShutdown ? SessionClose.goingAway.code : SessionClose.Code.landFailed
+        let closing = stays ?? leaverConnection
+        #expect(await closing.waitUntilClosed())
+        #expect(await closing.closeCode == code)
+        if let waiter { try #require(await bounded { await waiter.value } != nil, "the waiter still waits for the held leave") }
+        if waiting == .adminStop || waiting == .adminStopsOwnLeave { #expect(stopped.value == .stopped(timedOut: false)) }
+        #expect(await port.disconnectAnswers.isEmpty, "a disconnect's caller is still waiting")
+        #expect(await port.membershipEndSteps == 1, "the teardown ended the membership a second time")
+        let ended = await port.disconnectsEndedDelivered
+        #expect(ended == (stays == nil ? 1 : 2), "each disconnect's caller is answered once")
+
+        if waiting != .hostShutdown {
+            try await f.join("held-new-\(waiting.rawValue)")
+            #expect(await server.landManager.getLand(landID: landID)?.epoch != container.epoch, "the ID has a new instance")
+        }
+
+        // The resolver returns to a land that has ended: nothing of its leave runs.
+        let core = try #require(keeper.liveTurns)
+        #expect(await keeper.testPort.flowLateTables().retiring == 1, "control: the held resolver isn't out any more")
+        let players = await keeper.currentState().players
+        gate.open()
+        try #require(await bounded { await waitForLateFlowResults(core) } != nil, "the late result was never taken")
+        // The adapter's own work for the leave ends on another path than the keeper's worker.
+        try #require(await bounded { await port.waitForLeaveWorkDone() } != nil, "the adapter's work for the leave never ended")
+        #expect(await keeper.testPort.flowLateTables().lateUnmatched == 0)
+        #expect(events.all == ["finalize"], "the late leave ran a handler")
+        #expect(await keeper.currentState().players == players, "the late leave wrote the state")
+        #expect(await port.disconnectsEndedDelivered == ended, "the late leave answered a caller again")
+        #expect(await port.leaveWork == 0)
+        if waiting != .hostShutdown { try await host.shutdown() }
+    }
+}
