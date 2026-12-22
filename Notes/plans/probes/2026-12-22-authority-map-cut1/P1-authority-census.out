@@ -1,4 +1,4 @@
-# commit d5ca3f8aebcc0eabd7a4f685d77019879b3b086a · Python 3.14.5
+# commit bc637c156cce890dd7f874f96d5c3b025c20c822 · Python 3.14.5
 ok   A1 JoinAttemptEnd: lock-shared, no owner: Sources/SwiftStateTreeTransport/JoinTimeout.swift:185 final class JoinAttemptEnd: @unchecked Sendable {
 ok   A1 its inserted mark, written by the keeper: Sources/SwiftStateTreeTransport/JoinTimeout.swift:201 func markInserted() { lock.withLock { inserted = true } }
 ok   A1 its budget expiry, the adapter's: Sources/SwiftStateTreeTransport/JoinTimeout.swift:233 func expire() -> JoinExpiryDecision {
@@ -37,4 +37,9 @@ ok   E2 the keeper decides an empty land's end; the manager reacts: Sources/Swif
 ok   E3 the router's bind, guarded by a ticket: Sources/SwiftStateTreeTransport/LandRouter.swift:1122 sessionToBound[sessionID] = BoundLand(landID: landID, epoch: container.epoch, adapter: adapter)
 ok   E4 the host's lifecycle: Sources/SwiftStateTreeNIO/NIOLandHost.swift:322 private var lifecycle = Lifecycle()
 ok   E5 replay settings written after an await: Sources/SwiftStateTreeNIO/ReevaluationFeature.swift:174 maxReplayTicksByLandType[landType] = reevaluation.maxReplayTicks
-anchors: 38, missing: 0
+ok   F1 the entry's router attempt: Sources/SwiftStateTree/Runtime/KeeperModel.swift:589 var routerAttempt: UInt64?
+ok   F2 the join attempt's router attempt: Sources/SwiftStateTree/Runtime/KeeperMembership.swift:65 mutating func beginAttempt(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, holdsPlace: Bool, rou
+ok   F3 noteSessionLeft compares player and session: Sources/SwiftStateTree/Runtime/KeeperMembership.swift:84 for (key, record) in joinAttempts where record.sessionID == sessionID && record.requested == player {
+ok   F4 B6's re-read in the clearing segment: Sources/SwiftStateTreeTransport/TransportAdapter.swift:1787 guard members.sessionIDs(for: playerID).isEmpty else { return false }
+ok   F5 the mailbox ring is sized at creation: Sources/SwiftStateTurns/TurnMailbox.swift:60 slots = Array(repeating: nil, count: capacity + creditLimit)
+anchors: 43, missing: 0

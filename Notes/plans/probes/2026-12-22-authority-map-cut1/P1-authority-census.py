@@ -55,6 +55,12 @@ ANCHORS = [
     ("E3 the router's bind, guarded by a ticket", T + "LandRouter.swift", "sessionToBound[sessionID] ="),
     ("E4 the host's lifecycle", N + "NIOLandHost.swift", "Lifecycle"),
     ("E5 replay settings written after an await", N + "ReevaluationFeature.swift", "maxReplayTicksByLandType[landType] = reevaluation.maxReplayTicks"),
+    # F. Revision 0.1: R-O3's identity, B6's re-read, Q3's fixed ring.
+    ("F1 the entry's router attempt", R + "KeeperModel.swift", "var routerAttempt: UInt64?"),
+    ("F2 the join attempt's router attempt", R + "KeeperMembership.swift", "routerAttempt: UInt64? = nil) {"),
+    ("F3 noteSessionLeft compares player and session", R + "KeeperMembership.swift", "where record.sessionID == sessionID && record.requested == player"),
+    ("F4 B6's re-read in the clearing segment", T + "TransportAdapter.swift", "members.sessionIDs(for: playerID)"),
+    ("F5 the mailbox ring is sized at creation", "Sources/SwiftStateTurns/TurnMailbox.swift", "slots = Array(repeating: nil, count: capacity + creditLimit)"),
 ]
 
 

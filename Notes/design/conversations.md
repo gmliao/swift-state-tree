@@ -82,7 +82,8 @@ Declare the request and the reply in the lowest module both machines import. Giv
 
 ### 3. The issuer: the owed command
 
-- Reserve the reply credit (`reserveReply`) in the decision's step, before its commit. A nil reserve (the reply-credit limit is reached) refuses the decision there: it never drops the reply later.
+- **A request** (the receiver may refuse it): reserve the reply credit (`reserveReply`) in the decision's step, before its commit. A nil reserve (the reply-credit limit is reached) refuses the decision there: it never drops the reply later.
+- **A fact** (it has already happened: a session ended): the issuer can't refuse it, so a nil reserve or a full mailbox must not lose it. How a fact is guaranteed is open, a turn-core gap (`Notes/plans/2026-12-22-authority-map-cut1.md` §6 Q3). `TODO(cut 1)`: the reference conversation, the disconnect, fills this case in.
 - The commit step owes the command. Its host registers the credit in the replier's credit table (a synchronous port call) **before** it posts the request, so a request the replier takes never lacks its credit. No await between the decision and the post.
 
 `TODO(cut 1)`.
