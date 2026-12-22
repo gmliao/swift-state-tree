@@ -393,9 +393,10 @@ private struct RoutedFailingLand {
     var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<PendingInboundState> { container.keeper }
 
-    static func make() async throws -> RoutedFailingLand {
+    /// `definition`: the land to build, for a row that needs its own; nil, the suite's.
+    static func make(_ custom: ((FailureLog) -> LandDefinition<PendingInboundState>)? = nil) async throws -> RoutedFailingLand {
         let log = FailureLog()
-        let definition = Land("land-failure-routed", using: PendingInboundState.self) {
+        let definition = custom?(log) ?? Land("land-failure-routed", using: PendingInboundState.self) {
             Rules {
                 OnJoin { state, _ in state.log.append("joined") }
                 OnLeave { _, _ in log.append("onLeave") }
@@ -785,4 +786,135 @@ struct LandFailureCloseJoinMarkTests {
         await keeper.forceShutdown()
     }
     #endif
+}
+
+// MARK: - A leave held at the keeper when the land fails
+
+@PlainData
+private struct FailureLeaveHoldOutput: ResolverOutput {}
+
+/// Holds the OnLeave resolver of a session registered here.
+private enum FailureLeaveHold {
+    static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+}
+
+private struct FailureLeaveHoldResolver: ContextResolver {
+    typealias Output = FailureLeaveHoldOutput
+    static func resolve(ctx: ResolverContext) async throws -> FailureLeaveHoldOutput {
+        if let gate = FailureLeaveHold.gates.registeredGate(ctx.sessionID) { await gate.arrive() }
+        return FailureLeaveHoldOutput()
+    }
+}
+
+/// #1763. The adapter without a host's hook closes its sessions itself, and a close waits for its
+/// session's disconnect. The host's rows are in `GracefulShutdownTests` (`FailedLandHeldLeaveTests`).
+@Suite("A failed land's closes while a leave is held at the keeper (#1763)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .joinBudgetOff)
+struct LandFailureCloseHeldLeaveTests {
+    /// Who the transport tells of a disconnect: the router, which forwards it in its own task,
+    /// or the adapter itself, whose disconnect the close awaits.
+    enum Delegate: CaseIterable { case router, adapter }
+    /// Where the leave is held: at the keeper's entry, or in the land's OnLeave resolver.
+    enum HeldAt: CaseIterable { case entry, resolver }
+
+    private static func definition(_ log: FailureLog) -> LandDefinition<PendingInboundState> {
+        Land("land-failure-routed", using: PendingInboundState.self) {
+            Rules {
+                OnJoin { state, _ in state.log.append("joined") }
+                OnLeave(resolvers: FailureLeaveHoldResolver.self) { _, _, _ in log.append("onLeave") }
+            }
+            Lifetime { OnFinalize { _, _ in log.append("finalize") } }
+        }
+    }
+
+    /// The end comes before the host's hook: a stop the hook waits for may itself wait for a leave.
+    @Test("the membership has ended when the failure hook is entered")
+    func membershipEndsBeforeTheHook() async throws {
+        let land = await FailingLand()
+        let port = AdapterTestPort(adapter: land.adapter)
+        let entered = TestGate(), release = TestGate()
+        entered.open()
+        defer { release.open(); land.connection.release.open() }
+        await land.adapter.setLandFailureHook { await entered.arrive(); await release.arrive(); return true }
+        #expect(await !port.membershipEnded)
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await entered.waitForArrivals(1), "the hook was entered")
+        #expect(await port.membershipEnded, "the hook runs before the membership's end")
+        release.open()
+        try await awaitDestroy(land.keeper, land.log)
+        #expect(await port.membershipEndSteps == 1)
+    }
+
+    @Test("a leave held when the land fails: the other sessions are closed with 4016 and the land is destroyed without waiting for it, and once it ends nothing of it is left",
+          arguments: Delegate.allCases, HeldAt.allCases)
+    func otherSessionsCloseWhileALeaveIsHeld(delegate: Delegate, heldAt: HeldAt) async throws {
+        let land = try await RoutedFailingLand.make(Self.definition)
+        let port = AdapterTestPort(adapter: land.adapter)
+        // Fresh IDs: the resolver's gate is found by session. The fixture's own session is one
+        // of those that stay.
+        try await land.join(flipped: true)
+        let leaver = FailureLeaveHold.gates.fresh { SessionID("held-leave-\($0)") }
+        let resolverGate = FailureLeaveHold.gates.gate(leaver)
+        let leave = heldAt == .resolver ? resolverGate : TestGate()
+        if heldAt == .entry { resolverGate.open() }
+        defer { leave.open() }
+        let gone = RoutedContractConnection(), second = RoutedContractConnection()
+        for (session, player, connection) in [(leaver, "p-leaver", gone), (SessionID("contract-second"), "p-second", second)] {
+            _ = await land.transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+            let join = try JSONEncoder().encode(TransportMessage.join(
+                requestID: "join-\(player)", landType: "land-failure-routed", landInstanceId: "one",
+                playerID: player, deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
+            await land.transport.handleIncomingMessage(sessionID: session, data: join)
+            await land.keeper.waitForInFlightWorkForTesting()
+            await land.adapter.syncNow()
+            await land.router.waitForNoPendingFlipForTesting()
+            try #require(await connection.log.waitFor { $0.contains("send:joinResponse") }, "control: \(player) never joined")
+        }
+        if delegate == .adapter { await land.transport.setDelegate(land.adapter) }
+        if heldAt == .entry {
+            await land.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        }
+        let noticed = TestGate()
+        noticed.open()
+        await land.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await noticed.arrive() })
+
+        let transport = land.transport
+        let leaving = Task { await transport.handleDisconnection(sessionID: leaver) }
+        try #require(await leave.waitForArrivals(1), "control: the leave never reached its hold")
+        guard case .leaving? = await land.adapter.membershipLanesForTesting().land.owner else {
+            Issue.record("control: the held leave doesn't own the land lane")
+            return
+        }
+        let slots = await port.outstandingDisconnectSlots()
+        #expect(await port.answers(of: slots) == ["pending"], "control: the leaver's caller isn't waiting")
+
+        await land.keeper.failLandForTesting(testFailure)
+        // (a) while the leave is held.
+        let code = "close:\(SessionClose.Code.landFailed)"
+        #expect(await noticed.waitForArrivals(1), "the keeper didn't tell the adapter while the leave was held")
+        // Together: a red row waits out one hang bound, not two, and still gets to (b).
+        async let firstClosed = land.connection.log.waitFor { $0.contains(code) }
+        async let secondClosed = second.log.waitFor { $0.contains(code) }
+        let closed = await (first: firstClosed, second: secondClosed)
+        #expect(closed.first && closed.second, "a session's 4016 waited for the held leave: \(closed)")
+        // (b) still held: the land is destroyed and the leaver's caller has its one answer.
+        let destroyed = await withinHangBound { _ = try? await awaitDestroy(land.keeper, land.log) }
+        #expect(destroyed && land.log.entries == ["finalize"], "the destroy waited for the held leave: \(land.log.entries)")
+        #expect(await port.answers(of: slots) == ["ended"], "the leaver's caller waits for the held leave")
+        let whileHeld = "answers \(await port.answers(of: slots)), lanes \(await land.adapter.membershipLanesForTesting()), log \(land.log.entries)"
+        #expect(leave.arrivalCount == 1)
+
+        // (c) once the leave ends: nothing of it is left, and nothing more runs.
+        leave.open()
+        try await awaitDestroy(land.keeper, land.log)
+        #expect(await withinHangBound { await leaving.value }, "the leaver's disconnect never returned; while held: \(whileHeld)")
+        #expect(await withinHangBound { await land.router.waitForDisconnectForwardsForTesting() }, "a forwarded disconnect never returned; while held: \(whileHeld)")
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "a leave's owed work never ended; while held: \(whileHeld)")
+        #expect(await !port.answers(of: slots).contains("pending"), "the leaver's caller has no answer; while held: \(whileHeld)")
+        #expect(await port.disconnectAnswers.isEmpty, "a disconnect's caller is still waiting; while held: \(whileHeld)")
+        #expect(await land.adapter.membershipLanesForTesting().allFree)
+        #expect(land.connection.closes == [code])
+        #expect(second.closes == [code])
+        #expect(gone.closes.isEmpty, "the leaver's connection had ended already: \(gone.closes)")
+        #expect(land.log.entries.filter { $0 == "finalize" }.count == 1)
+    }
 }

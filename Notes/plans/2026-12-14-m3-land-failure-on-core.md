@@ -1,5 +1,7 @@
 # Plan: a failed land's session closes on the adapter's core (#1312 M3, B2 row A30)
 
+**Rev 2.2 (#1763; §7's PR 4 row only):** the membership's end moves to the start of `landDidFail`, in its own pull request, before step 2. The row said step 2 would clear the leaving owner in `.landFailed`'s step; that step runs after the host's hook, which is too late when a stop already waits for the held leave.
+
 **Rev 2.1 (Review's GO on rev 2, folded):** §4.2 cites rule 6 and §7 for the keeper's wait and says it is today's wait, kept; §4.4 names `landDidFail`'s `take` as the close-task table's second writer and why it isn't a frozen site; g2 gets a deterministic killer to try first; Q4 is answered (no C5 sentence).
 
 **Rev 2 (step 2 under B3-1c, plan only; §4 rewritten, §7 new).** Base for §4 and §7: main at `ccebdb6ed`, 0a's head `c52b6b9bf` (#1694), the B3-1c spec v6.13 (`origin/plan/b31c-v6` @ `66dc38125`) and the 0b plan (`origin/plan/0b-adapter-commands` @ `17d0d2c5a`). Step 1 merged as #1566 (rows f1–f11, `LandFailureCloseContractTests`).
@@ -251,7 +253,7 @@ MC5a–MC5e of rev 1 move with their writes into the step and keep their killers
 | 0b | the adapter's `Owed`/`runOwed`, `refusedOwed`, the command-task await lint | before |
 | PR 1 (the model move) | membership, `connectionGenerations`, the join record's projection, `routerAnswerOwed`, `endedSessions` and `inboundClosedSessions` (K4) in the model; the outbound filter reads `endedSessions` from the model | **after PR 1**: its own PR, not folded into PR 1 (PR 1 carries its own release A/B, #621) |
 | PR 2, PR 3, PR 5 | nothing | any order |
-| PR 4 (disconnect) | PR 4's lane mechanism says the adapter core's end "(land failure, the adapter's teardown)" clears every leaving owner. Step 2's `.landFailed` step is that land-failure step | **before PR 4**: PR 4 adds the leaving-owner clear to `.landFailed`'s step, with a row (a leave held at the keeper when the land fails releases its lanes). If PR 4 lands first instead, step 2 adds the clear and the row |
+| PR 4 (disconnect, #1740) | PR 4 landed first. Its permanent end (`endMembershipForLand`) answers every outstanding disconnect and frees every lane, but it ran only in the teardown's step, which waits for `landDidFail`: too late for a leave held in its resolver (#1763) | **after #1763**, which runs the permanent end in a step of its own at the start of `landDidFail`, before the host's hook. Step 2 adds no leaving-owner clear and no row for one: the rows are #1763's (`FailedLandHeldLeaveTests`, `LandFailureCloseHeldLeaveTests`). Step 2's `.landFailed` step comes after the hook, so it can't take this over: a stop the hook waits for may itself wait for the leave |
 
 Rule 6 and the spec's helper rule are met by construction (§4.2, "Not a post-commit wait on either side"): no `interimAct`, no lane, no await between the decision and its writes, one hand-off; the keeper's wait is today's request, kept.
 
@@ -279,6 +281,8 @@ P1, P2, P4, P5 and P7 are source probes; P3 and P6 are executable. The claims le
 Probes: none — rev 2.1 folds Review's GO on rev 2 (two shoulds, a nit, the answer to Q4): citations and text only; rule 6 and §7 are cited from `Notes/design/handler-principles.md` (:125, :174) at main.
 
 Probes: P8, P9 — rev 2 (step 2 as one answered entry and one owed command, under B3-1c spec v6.13 and 0a). P8 is a source probe (git grep at `ccebdb6ed` and `c52b6b9bf`, quoted in §4); P9 runs step 1's rows at `ccebdb6ed` on the development Mac. Assumptions left for the code PR: g1–g5 and MC7, MC8, MC1′, MC2′ (unbuilt); the plan struct's `@PlainData` compile (by its parts, P8 (h)).
+
+Probes: none — rev 2.2 changes §7's PR 4 row and its note only; the evidence is #1763's rows and its table of main against the change.
 
 ## Pull requests
 
