@@ -12,8 +12,11 @@ import Foundation
 /// `Turn.takeMail()` takes from the same queue, in order.
 public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     @usableFromInline let lock = NSLock()
-    /// A ring of `capacity + creditLimit + replyCreditLimit` slots, guarded by `lock`. Accepted posts, ordinary
-    /// and credited, are numbered one after another and removed in order, so the head's
+    /// A ring, guarded by `lock`: `capacity + creditLimit + replyCreditLimit` slots, and twice as
+    /// many each time a post finds it full. Only guaranteed mail and guaranteed replies can fill it
+    /// (every other class is refused at its own limit first), but any class's post can be the one
+    /// that finds it full, so every post can grow it. It doesn't shrink. Accepted posts, of every
+    /// class, are numbered one after another and removed in order, so the head's
     /// sequence number is `lastSequence - count + 1` and no slot stores one. Each slot keeps
     /// its mail's class, which a removal reads to decrement the right count (#546 D0). A
     /// removal moves its mail out and leaves the slot empty, so the mailbox never holds a mail
@@ -21,7 +24,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// ordinary quota `capacity` is a count, not the ring's size.
     private var slots: [Slot?]
     private var head = 0
-    /// How much mail the mailbox holds, guarded by `lock`: `ordinaryQueued + creditedQueued`.
+    /// How much mail the mailbox holds, guarded by `lock`: the sum of every class's queued mail.
     /// A plain `Int`, so `isEmpty` and the capacity check touch no generic storage
     /// (unspecialized, each access to it would look up metadata at run time).
     @usableFromInline var count = 0
@@ -39,6 +42,13 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyTransit = 0
     private var replyAccepted = 0
     private var replyQueued = 0
+    /// Guaranteed reply credits (`TurnActor.reserveGuaranteedReply()`), guarded by `lock`: apart,
+    /// because they don't count against `replyCreditLimit`. An accepted one is counted nowhere:
+    /// it has no limit to count against, and the replier's settle covers it.
+    private var guaranteedReplyTransit = 0
+    private var guaranteedReplyQueued = 0
+    /// The most mail the mailbox has held at once, guarded by `lock`.
+    private var highest = 0
     /// Reply credits released unspent, whose backstop posted the terminal reply (§5.4 tier 3).
     private var replyBackstops = 0
     /// Reply credits the issuer withdrew with no reply (#1741 MF3).
@@ -85,7 +95,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     }
 
     /// The class of mail a slot holds, which its removal decrements.
-    @usableFromInline enum SlotClass { case ordinary, credited, reply }
+    @usableFromInline enum SlotClass { case ordinary, credited, reply, guaranteed, guaranteedReply }
 
     /// One ring slot: a mail and its class.
     @usableFromInline struct Slot {
@@ -109,17 +119,38 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return enqueueLocked(mail, as: .ordinary)
     }
 
+    /// Appends guaranteed mail (`TakesGuaranteedMail`): never refused, and not counted against
+    /// `capacity`. Returns whether this post owns a wake, by `append`'s rule.
+    @usableFromInline package func appendGuaranteed(_ mail: Mail) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enqueueLocked(mail, as: .guaranteed)
+    }
+
     /// Appends under `lock`, held by the caller: the next sequence number, the slot after the
     /// last, and whether this post owns the wake (`append`'s rule).
     private func enqueueLocked(_ mail: Mail, as mailClass: SlotClass) -> Bool {
+        if count == slots.count { growLocked() }
         let needsWake = count == 0 && !checking
         lastSequence &+= 1
         slots[(head + count) % slots.count] = Slot(mail: mail, mailClass: mailClass)
         count += 1
+        if count > highest { highest = count }
         #if DEBUG
         if needsWake { edgeWakesOwned += 1 }
         #endif
         return needsWake
+    }
+
+    /// Doubles the full ring, under `lock`: its mail moves in order, from slot 0. Sequence numbers
+    /// come from `lastSequence` and `count`, so none changes, and no mail is copied or released.
+    private func growLocked() {
+        var grown: [Slot?] = []
+        grown.reserveCapacity(slots.count * 2)
+        for offset in 0 ..< count { grown.append(slots[(head + offset) % slots.count].take()) }
+        grown.append(contentsOf: repeatElement(nil, count: slots.count * 2 - count))
+        slots = grown
+        head = 0
     }
 
     // MARK: Credits (#546 D0)
@@ -191,6 +222,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
             case .ordinary: ordinaryQueued -= 1
             case .credited: creditedQueued -= 1
             case .reply: replyQueued -= 1
+            case .guaranteed: break
+            case .guaranteedReply: guaranteedReplyQueued -= 1
             }
         }
         return slot?.mail
@@ -203,7 +236,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     package var outstandingReplies: Int {
         lock.lock()
         defer { lock.unlock() }
-        return replyTransit + replyQueued
+        return replyTransit + replyQueued + guaranteedReplyTransit + guaranteedReplyQueued
     }
 
     /// How many reply credits the issuer withdrew with no reply (#1741 MF3).
@@ -282,6 +315,14 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return taken
     }
 
+    /// The most mail the mailbox has held at once since it was made: a diagnostic. Past
+    /// `capacity + creditLimit + replyCreditLimit`, guaranteed mail has grown the ring.
+    package var highestQueued: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return highest
+    }
+
     /// How many posts the mailbox has refused since it was made.
     @usableFromInline package var refusedCount: Int {
         lock.lock()
@@ -300,7 +341,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     }
     #endif
 
-    /// The slots the mailbox's storage holds, stepped or not: always `capacity + creditLimit`.
+    /// The slots the mailbox's storage holds, stepped or not: `capacity + creditLimit +
+    /// replyCreditLimit`, until guaranteed mail grows it.
     package var slotCountForTesting: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -448,6 +490,24 @@ extension TurnMailbox where Mail: RepliesTo {
         return MailboxReplyCredit(mailbox: self, wake: wake)
     }
 
+    /// Reserves a reply outside `replyCreditLimit`, so never nil (`TurnActor.reserveGuaranteedReply()`).
+    package func reserveGuaranteedReply(wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply> {
+        lock.lock()
+        defer { lock.unlock() }
+        guaranteedReplyTransit += 1
+        return MailboxReplyCredit(mailbox: self, guaranteed: true, wake: wake)
+    }
+
+    /// A credit left transit or its acceptance, under `lock`: its own class's count goes down.
+    private func leaveStateLocked(_ credit: MailboxReplyCredit<Mail>) {
+        switch (credit.guaranteed, credit.acceptedLocked) {
+        case (false, false): replyTransit -= 1
+        case (false, true): replyAccepted -= 1
+        case (true, false): guaranteedReplyTransit -= 1
+        case (true, true): break
+        }
+    }
+
     /// The replier's step took the request (§5.3): in transit → accepted, once.
     func acceptReply(_ credit: MailboxReplyCredit<Mail>) {
         lock.lock()
@@ -455,9 +515,9 @@ extension TurnMailbox where Mail: RepliesTo {
             lock.unlock()
             return
         }
+        leaveStateLocked(credit)
         credit.acceptedLocked = true
-        replyTransit -= 1
-        replyAccepted += 1
+        if !credit.guaranteed { replyAccepted += 1 }
         let observer = replySettleObserver
         lock.unlock()
         // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
@@ -489,7 +549,7 @@ extension TurnMailbox where Mail: RepliesTo {
         credit.spentLocked = true
         credit.cancelledLocked = true
         let leftTheCount = !credit.acceptedLocked
-        if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
+        leaveStateLocked(credit)
         replyCancels += 1
         let wake = credit.wakeLocked.take()
         let observer = leftTheCount ? replySettleObserver : nil
@@ -526,8 +586,8 @@ extension TurnMailbox where Mail: RepliesTo {
     private func spendReplyLocked(_ mail: Mail, by credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
         credit.spentLocked = true
         let wake = credit.wakeLocked.take()
-        if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
-        replyQueued += 1
-        return (wake, enqueueLocked(mail, as: .reply))
+        leaveStateLocked(credit)
+        if credit.guaranteed { guaranteedReplyQueued += 1 } else { replyQueued += 1 }
+        return (wake, enqueueLocked(mail, as: credit.guaranteed ? .guaranteedReply : .reply))
     }
 }
