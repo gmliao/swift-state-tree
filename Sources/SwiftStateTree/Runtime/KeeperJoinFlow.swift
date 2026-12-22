@@ -158,7 +158,7 @@ struct KeeperJoinLandEndAnswers: Sendable {
             return i
         }
         // Every link this table names a place in, checked once.
-        links = Dictionary(uniqueKeysWithValues: ["intake", "takeover", "resolve", "commit"].map { ($0, index($0)) })
+        links = Dictionary(uniqueKeysWithValues: ["initialization", "intake", "takeover", "resolve", "commit"].map { ($0, index($0)) })
         inputTurnLinks = [index("resolve"), index("commit")]
         self.isTickless = isTickless
     }
@@ -347,12 +347,19 @@ extension KeeperModel {
     /// the session and runs OnJoin in the same step (`repliesThroughHost`).
     static func joinFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
         flow("join", call: KeeperJoinFlowCall.self)
+            // Intake waits for the initialization (#546 1b-2). A call has waited in the facade
+            // already, so its gate opens in the begin's step and intake runs there. A mailed join
+            // parks here; its key is released once the initialization ended, in arrival order. A
+            // failed one starts the drain in that step, so the join ends in `onDrain`.
+            .gate("initialization", yields: KeeperJoinFlowCall.self, maxRuns: 2) { m, _, call, _ in
+                m.didInitialize ? .open(call) : .wait(.initialized)
+            }
             .validate("intake", yields: KeeperJoinAdmitted.self,
-                      supersedes: { call in FlowScope("player:\(call.requested.rawValue)") },
-                      acquires: "reservation") { m, _, call -> FlowVerdict<KeeperJoinIntakePlan> in
-                m.joinIntake(behavior, call)
-            } apply: { m, frame, call, plan in
-                m.joinIntakeApply(behavior, &frame, call, plan)
+                      supersedes: { gated in FlowScope("player:\(gated.value.requested.rawValue)") },
+                      acquires: "reservation") { m, _, gated -> FlowVerdict<KeeperJoinIntakePlan> in
+                m.joinIntake(behavior, gated.value)
+            } apply: { m, frame, gated, plan in
+                m.joinIntakeApply(behavior, &frame, gated.value, plan)
             }
             .gate("takeover", yields: KeeperJoinAdmitted.self, maxRuns: 2) { m, _, admitted, _ in
                 // The one leave intake named: its end, applied or dropped (the window marker ends
@@ -396,7 +403,7 @@ extension KeeperModel {
             .end().definition
     }
 
-    /// Intake's check (link 0, the begin's step): the requested player's identity rule, then
+    /// Intake's check (in the begin's step, or in the flow's own once the initialization ended): the requested player's identity rule, then
     /// what the takeover gate waits for.
     func joinIntake(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall) -> FlowVerdict<KeeperJoinIntakePlan> {
         if refusesUnverifiedFlowJoin(behavior, call, of: call.requested) { return .refuse(JoinError.alreadyJoined) }
@@ -419,7 +426,7 @@ extension KeeperModel {
     }
 
     /// Intake's write: the attempt's record and reservation, the place a returning player keeps,
-    /// and a live entry's leave (L1, on the frame's side; the `.join` step drives the rest).
+    /// and a live entry's leave (L1, on the frame's side; the step intake runs in drives the rest).
     mutating func joinIntakeApply(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ call: KeeperJoinFlowCall, _ plan: KeeperJoinIntakePlan) -> KeeperJoinAdmitted {
         let player = call.requested
         var leave: Epoch?
@@ -436,13 +443,20 @@ extension KeeperModel {
                 leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
-            // #1414: the takeover's leave is begun and filed for the `.join` step to drive.
+            // #1414: the takeover's leave is begun, and filed for the step's host to drive
+            // (`joinFlowDriveTakeovers`).
             frame.side.probe?("join-takeover-intake")
             leave = membership.leavesInFlight[player]
             holdsPlace = true
         }
         membership.beginAttempt(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace, routerAttempt: call.routerAttempt)
         return KeeperJoinAdmitted(call: call, leave: leave)
+    }
+
+    /// The attempts still waiting at the initialization's gate (#546 1b-2): their instances carry
+    /// the call, and their records (`joinAttempts`) come with intake.
+    var joinsAwaitingIntake: Set<UInt64> {
+        Set(flows.records.values.compactMap { ($0.value as? KeeperJoinFlowCall)?.attempt })
     }
 
     /// Whether `call` carries a router attempt number older than the player's entry's or an

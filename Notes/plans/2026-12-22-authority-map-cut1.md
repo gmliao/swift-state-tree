@@ -1,6 +1,6 @@
 # Who decides: the authority map, and cut 1's inventory (#546)
 
-Status: open · revision 0.4.3 (the maintainer, 2026-12-22: the join's message uses the never-refused post) · revision 0.4.2 (Review on 0.4.1: A1's record when the rejoin succeeds, with its row; the 1c-flip reference; §6.1's ordinary post, Main) · revision 0.4.1 (Review on 0.4: the record becomes the member's after a success, the bound of two records, row 5e; calls the default in 1c, 1c-flip its own pull request; the wrong-switch list W1–W5, P7) · revision 0.4 (Review's two rounds on 0.3: the attempt's state table, §5.3.1; joins on the never-refused post with its bound; the moved entry's match; the second core piece decided by the maintainer, who a flow answers, §6.2; 1c per land with 1d's deletion; P3 rerun at #1740's merge, P4 the gate's prototype run) · revision 0.3 (the maintainer's answers: Q4 wide, so the leave, the join and the cancel move together in cut 1; Q3, a never-refused end by designation, in Review's form; the scale, about 100 people in one room) · revision 0.2.2 (Q3's loss, probed: P2) · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
+Status: open · revision 0.4.6 (W1–W5 gate 1c-flip, not 1c: 1c is split, #1766) · revision 0.4.5 (1c's list: the adapter's settle reads `hasReleasedInput`, with Q3's row) · revision 0.4.4 (1c-0 narrowed to the budget's expiry, B1; the attempt's one writer moves to 1c) · revision 0.4.3 (the maintainer, 2026-12-22: the join's message uses the never-refused post) · revision 0.4.2 (Review on 0.4.1: A1's record when the rejoin succeeds, with its row; the 1c-flip reference; §6.1's ordinary post, Main) · revision 0.4.1 (Review on 0.4: the record becomes the member's after a success, the bound of two records, row 5e; calls the default in 1c, 1c-flip its own pull request; the wrong-switch list W1–W5, P7) · revision 0.4 (Review's two rounds on 0.3: the attempt's state table, §5.3.1; joins on the never-refused post with its bound; the moved entry's match; the second core piece decided by the maintainer, who a flow answers, §6.2; 1c per land with 1d's deletion; P3 rerun at #1740's merge, P4 the gate's prototype run) · revision 0.3 (the maintainer's answers: Q4 wide, so the leave, the join and the cancel move together in cut 1; Q3, a never-refused end by designation, in Review's form; the scale, about 100 people in one room) · revision 0.2.2 (Q3's loss, probed: P2) · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
 
 ## 1. Decision and scope
 
@@ -319,7 +319,7 @@ Rows for the new mechanism (each with one mutant); 1b drives the keeper half dir
 - the takeover, held-event, routed and keeper-only leave suites, `JoinFlipBeforeCommitTests` (JoinResponse before the first state frame), the replay cases (#1740's K2 mutants);
 - the full list, by file and test, is in P3 below. By mechanism (P3, at #1740's head): `JoinAttemptEnd` 45 tests (20 pin it, 25 only pass it); the caller cancel 16 (13 / 3); the `.membership` lane 41 (27 / 14); the in-step port calls 4 (4 / 0), which stay in cut 1 (§5.5); the join by an awaited Task about 85 (10 / about 75, mostly through hold points); the disconnect's awaited leave 29 (2 / 27). About 150 distinct test functions. The pinning ones are rewritten in 1b and 1c; the others are the safety net and stay green unchanged, apart from a helper that moves (a hold point's new place).
 
-**Wrong switches, and the kept rows each must turn red** (Review's should, carried from rev 0.3; needed before 1c). A census shows which rows don't name the old mechanism, not that they'd catch a wrong switch. Each switch below is a mutant of 1c's mail mode, run against the kept rows in mail mode (census P7, on 1c's branch, before 1c merges):
+**Wrong switches, and the kept rows each must turn red** (Review's should, carried from rev 0.3; needed before 1c-flip). A census shows which rows don't name the old mechanism, not that they'd catch a wrong switch. Each switch below is a mutant of 1c's mail mode, run against the kept rows in mail mode (census P7, on 1c's branch, before 1c merges):
 
 | # | Wrong switch | Kept rows expected to turn red (to confirm in P7) |
 |---|---|---|
@@ -329,7 +329,7 @@ Rows for the new mechanism (each with one mutant); 1b drives the keeper half dir
 | W4 | the clear ignores the generation | B6's held-reply row; `LeaveByEntryGenerationTests` |
 | W5 | the join's reply is delivered twice | rows that count `joins` or OnJoin (`KeeperJoinFlowTests` through the adapter) |
 
-A switch that no kept row turns red in P7 gets a new row before 1c merges. The table's second column is an **assumption** until P7 runs.
+A switch that no kept row turns red in P7 gets a new row before 1c-flip merges. The table's second column is an **assumption** until P7 runs.
 
 **Rows held at facade hold points.** About 75 kept rows wait at hold points in the keeper's facade, which mail doesn't pass (Review's count). They aren't untouched: they need the holds' new place (G3) first. P7 counts them apart from the kept rows that need nothing.
 
@@ -359,12 +359,15 @@ The rule: no step has one of the three messages by mail while another of them go
   - j3's probe and G2's probe first.
 
   No adapter path posts yet, so main has only today's mechanism.
-- **1c-0: adapter prep, no channel change.**
-  - The attempt's stage, `ended` and its start key gain one writer, the adapter's steps.
-  - The router's `markEnded` and the budget's `expire()` become inputs the adapter decides in a step. The step then writes `JoinAttemptEnd`'s lock-protected `ended` (it stays the carrier while the old mechanism runs), and the keeper's `attemptEnded` closure reads it there, under its lock, as today. So the keeper never reads the adapter's actor state.
-- **1c: the mail path, chosen per land at its creation** (Review's should). A land is created in one mode for its whole life: all calls (today) or all mail (§5.3). **Calls stay the default in 1c**; tests and opted-in lands choose mail. A land in mail mode carries none of the old closures, flag or lane, and every adapter-made message goes by mail.
+- **1c-0: the budget's expiry becomes an adapter step (B1), no channel change** (revision 0.4.4; Code-2's brief, Review and Main agreed). `TransportAdapter.answerJoinBudget` was actor code that the router awaits; its checks, `JoinAttemptEnd.expire()` and the end of the queued start are now one step (`.joinBudgetExpired`). The host carries out the decision after the step, in the same segment, as before. `JoinAttemptEnd` keeps its lock: it still has other writers.
+  - **Not in 1c-0, moved to 1c ("the attempt's one writer"):**
+    - B2, the router's synchronous `markEnded` in `removeSession` (`LandRouter.swift:434`). Moving it to an adapter step would open a window (the router's hop, with the disconnect's forward itself a Task) in which a join reaches `keeperStarted` or `admitted`, or the insert reads "not ended"; today's mechanism doesn't cover it. §5.3's end message closes it by order.
+    - B4, `keeperStarted` and `outcomeReceived`, written in the start's hand-off and an owed Task: they become step writes when the join is mail.
+  - `admitted` stays the keeper's port call (§5.5).
+  - So "the stage, `ended` and the start key gain one writer, the adapter's steps" is 1c's result, with rows, not 1c-0's.
+- **1c: the mail path, chosen per land at its creation** (it also completes the attempt's one writer: B2 and B4 above, with rows) (Review's should). A land is created in one mode for its whole life: all calls (today) or all mail (§5.3). **Calls stay the default in 1c**; tests and opted-in lands choose mail. A land in mail mode carries none of the old closures, flag or lane, and every adapter-made message goes by mail.
   - "No two channels side by side" holds per land, so 1c needs no single switch of everything.
-  - The c1 rows, G1, G2, the state table's rows, B6's held-reply row, Q3's real-path row (more than 8 bound sessions end in one burst, and every player leaves), and the lint (S1–S4) run in mail mode.
+  - The c1 rows, G1, G2, the state table's rows, B6's held-reply row, Q3's real-path row (more than 8 bound sessions end in one burst, and every player leaves; it brings the adapter's `harnessSettle` its read of `hasReleasedInput`, as the keeper's has since 1b-2), and the lint (S1–S4) run in mail mode.
   - The test fixtures run both modes until 1d.
 - **1c-flip: the default becomes mail.** A pull request of its own, one line and its rows, small enough to revert. It merges only when every wrong switch of §5.7 (W1–W5) is red-on-mutant.
 - **1d: the old path's deletion, scheduled right after 1c-flip** (named here so two paths don't stay on main). Mail becomes the only mode; the calls mode, the flag's adapter use, the two closures, the `.membership` lane, the lane handoff, the disconnect's Task and S4's leave calls are deleted, and the rows that pinned them (§5.7's R class) are rewritten or removed.
@@ -485,6 +488,8 @@ Pull requests: this one only (plan, guide and probes; documentation). Cut 1's co
 
 ## Probes
 
+Probes: none — rev 0.4.4: the writers' inventory is a source reading at main `11c748862` (Code-2's 1c-0 brief), and B1's own rows are in its pull request.
+
 Probes: none — rev 0.4.2: A1's record on a rejoin follows from the state table and §5.5's takeover; the two other edits are wording.
 
 Probes: none — rev 0.4.1: the record's life, the bound, row 5e and the 1c split follow from the state table; the wrong-switch rows are census P7, owed on 1c's branch (an assumption until it runs).
@@ -512,3 +517,7 @@ Probes: P2-fact-loss (rerun at posts=100), P3-test-census (rev 0.3).
 - [`Notes/plans/probes/2026-12-22-authority-map-cut1/P1-authority-census.py`](probes/2026-12-22-authority-map-cut1/P1-authority-census.py) and [output](probes/2026-12-22-authority-map-cut1/P1-authority-census.out): each `path:line` this plan cites for a writer or a decision, checked to hold the named text at main `d5ca3f8ae` (47 anchors at revision 0.2.1, 0 missing; the sources are unchanged from `d5ca3f8ae`). Source census only; no scheduling is inferred. Verified as a census. The claims marked "unverified" in §3 and §4 rest on source reading beyond the anchor, and are assumptions.
 
 Probes: none — revision 0.4.3 records the maintainer's decision on the join's post; it makes no new claim.
+
+Probes: none — rev 0.4.5 adds one item to 1c's list; 1b-2's row shows the keeper's case.
+
+Probes: none — rev 0.4.6 moves a gate's wording to 1c-flip, as Review and Main agreed; no new claim.
