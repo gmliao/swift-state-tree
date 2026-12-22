@@ -1,0 +1,40 @@
+# commit d5ca3f8aebcc0eabd7a4f685d77019879b3b086a · Python 3.14.5
+ok   A1 JoinAttemptEnd: lock-shared, no owner: Sources/SwiftStateTreeTransport/JoinTimeout.swift:185 final class JoinAttemptEnd: @unchecked Sendable {
+ok   A1 its inserted mark, written by the keeper: Sources/SwiftStateTreeTransport/JoinTimeout.swift:201 func markInserted() { lock.withLock { inserted = true } }
+ok   A1 its budget expiry, the adapter's: Sources/SwiftStateTreeTransport/JoinTimeout.swift:233 func expire() -> JoinExpiryDecision {
+ok   A1 its end, marked by the router: Sources/SwiftStateTreeTransport/LandRouter.swift:434 if case .joining(let current) = sessionHandshakePhase[sessionID] { current.end.markEnded() }
+ok   A1 the closures handed to the keeper: Sources/SwiftStateTreeTransport/TransportAdapter.swift:240 attemptEnded = { end.isEnded }
+ok   A1 the keeper calls inserted in its insert: Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:602 row?.inserted?()
+ok   A2 the caller flag the keeper reads: Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:51 var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
+ok   A2 the facade's cancel sets it: Sources/SwiftStateTree/Runtime/KeeperOwner.swift:218 cancellation.set()
+ok   A3 joining.consumed, written by a keeper callback: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2476 func noteJoinInputsConsumedIsolated(_ results: [JoinInputResult]) {
+ok   A4 the output gate closed by the keeper: Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:112 public nonisolated func closeOutputs(for failure: LandFailure) {
+ok   A5 credits: one lock, two sides: Sources/SwiftStateTree/Runtime/KeeperCredits.swift:69 func postVoid() -> Bool {
+ok   A6 the entry-notice sink's recovery, the adapter's: Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:93 package func recoverAfterMailboxTake() {
+ok   B1 adapter players mirror: Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:17 package var sessionsByPlayer: SortedMap<PlayerID, SortedSet<SessionID>> = SortedMap()
+ok   B2 adapter entry generations: Sources/SwiftStateTreeTransport/AdapterMachine+Sessions.swift:22 package var admittedTickets: [SessionID: SenderTicket] = [:]
+ok   B3 the .membership land lane: Sources/SwiftStateTreeTransport/AdapterMachine.swift:382 package var landLane: MembershipLane = MembershipLane()
+ok   B4 the land-closing latch: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2090 landClosingLatch = true
+ok   B5 own entry leaves, written in a Task: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2620 private var ownEntryLeaves: Set<EntryOfPlayer> = []
+ok   C1 keeper players: Sources/SwiftStateTree/Runtime/KeeperModel.swift:22 var players: [PlayerID: KeeperPlayerEntry] = [:]
+ok   C2 the insert: Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:600 players[player] = entry
+ok   C3 a leave's removal notice: Sources/SwiftStateTree/Runtime/LandKeeper.swift:5324 behavior.entryNotices.post(.removed(playerID, session.generation))
+ok   C4 the drain flag, read off-turn: Sources/SwiftStateTree/Runtime/LandKeeper.swift:421 public nonisolated var isDraining: Bool { drainFlag.isSet }
+ok   D1 disconnect: the adapter picks the keeper call: Sources/SwiftStateTreeTransport/TransportAdapter.swift:1859 static func keeperLeave(_ plan: LeavePlan, keeper: any AdapterKeeperPort) async -> (any Error)? {
+ok   D1 its awaited leave: Sources/SwiftStateTreeTransport/TransportAdapter.swift:1865 try await keeper.leaveEntry(playerID: playerID, generation: memberEntry)
+ok   D2 void: the adapter cancels the join handle: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2770 if let key = facts.startedAttemptKey { joinAttemptHosts[key]?.handle?.cancel() }
+ok   D2 void: the keeper's wake post: Sources/SwiftStateTree/Runtime/LandKeeper.swift:473 package nonisolated func wakeVoidedJoins() {
+ok   D3 newest-wins: the keeper's takeover at intake: Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:417 return .accept(.takeOver(clientID: clientID, sessionID: entry.lastSessionID, generation: entry.generation))
+ok   D3 newest-wins: the adapter's own supersede: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2528 private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSin
+ok   D3 the keeper's kick into the adapter, in its step: Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2269 port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSe
+ok   D4 flip timeout: the adapter's flow: Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:24 package static let flipTimeout = "flipTimeout"
+ok   D4 the router's join budget: Sources/SwiftStateTreeTransport/LandRouter.swift:1316 await answerJoinBudgetTimeout(sessionID, requestID: requestID, landID: landID, via: adapter)
+ok   D5 post-land-end: the keeper refuses a draining commit: Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:564 if frame.side.isDraining { return .refuse(JoinError.landShuttingDown) }
+ok   D5 post-land-end: the adapter's latch answer: Sources/SwiftStateTreeTransport/TransportAdapter.swift:2090 landClosingLatch = true
+ok   D6 last-session clear: the adapter decides: Sources/SwiftStateTreeTransport/TransportAdapter.swift:1786 private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> 
+ok   E1 the manager publishes a land with its single-flight: Sources/SwiftStateTreeTransport/LandManager.swift:510 creations.finish(landID, token: token)
+ok   E2 the keeper decides an empty land's end; the manager reacts: Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:131 public func onLandDestroyed() async {
+ok   E3 the router's bind, guarded by a ticket: Sources/SwiftStateTreeTransport/LandRouter.swift:1122 sessionToBound[sessionID] = BoundLand(landID: landID, epoch: container.epoch, adapter: adapter)
+ok   E4 the host's lifecycle: Sources/SwiftStateTreeNIO/NIOLandHost.swift:322 private var lifecycle = Lifecycle()
+ok   E5 replay settings written after an await: Sources/SwiftStateTreeNIO/ReevaluationFeature.swift:174 maxReplayTicksByLandType[landType] = reevaluation.maxReplayTicks
+anchors: 38, missing: 0

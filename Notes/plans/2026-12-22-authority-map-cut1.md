@@ -1,0 +1,111 @@
+# Who decides: the authority map, and cut 1's inventory (#546)
+
+Status: open · revision 0 · read at main `d5ca3f8ae`. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
+
+## 1. Decision and scope
+
+- **The keeper becomes the sole owner of membership decisions in cut 1** (the maintainer, #546 comment 7904445023). The adapter reports facts (a session ended; a session asks to join a player) as inputs posted to the keeper's mailbox with a reply credit. The disconnect decides on its session lane alone. The gate before cut 1's code is two probes: the keeper alone keeps a same-player join behind its leave, and keeps two leaves in order, with no adapter lane.
+- **The authority map and the boundary rules go into the conversations guide with cut 1's plan; only the enforcing harness waits for #1734** (comment 7904675816). That harness, a registry of conversations each naming its authority, and a lint that every cross-machine exchange has a row, is out of scope.
+- **Out of scope:** the code of cut 1 and of the join conversation (the 2026-12-21 plan); #334's grace period, which comes after cut 1; the issues this census found outside membership (§4), each of which is filed or noted, not fixed here.
+
+## 2. The rules (into the guide)
+
+The guide's new section "Who decides: authority" states five rules and a five-step boundary check. In short:
+1. One writer per fact. A lock-shared object that two machines write has no writer.
+2. A decision goes to the machine that holds its information. Move facts, don't split decisions.
+3. An invariant lives inside one machine. Across machines it holds only eventually, through a conversation.
+4. Connection-level stays in the adapter; land-level goes to the keeper. The adapter executes the keeper's decisions.
+5. No client-side lock in place of the receiver's mailbox.
+
+The boundary check: name the fact and its level; who observes it first; who holds the decision's information; which invariant it spans and whether all of it has one writer; how the result travels back. The guide's conversation table gets an **Authority** column (the decider, and the rule that puts the decision there; a reply's cell says the issuer only executes it).
+
+Prior art, primary sources quoted in the guide: Thompson's Single Writer Principle; GRASP's Information Expert, in Wikipedia's wording (not a quotation of Larman); Vernon's "Effective Aggregate Design" (consistency boundaries, and eventual consistency outside them, quoting Evans); Cockburn's hexagonal architecture (the adapter converts; the application decides).
+
+## 3. The authority map (main `d5ca3f8ae`)
+
+Source census, P1. Paths are under `Sources/`; `TA` is `SwiftStateTreeTransport/TransportAdapter.swift`, `S` is `SwiftStateTreeTransport/AdapterMachine+Sessions.swift`, `R/` is `SwiftStateTree/Runtime/`. A ⚠ marks state with two writing machines, or a decision split across two.
+
+### 3.1 State → its writer
+
+| State | Level | Writer today | Copies, and how they're kept |
+|---|---|---|---|
+| keeper `players` (entries: client, last session, generation, router attempt) (`R/KeeperModel.swift:22`) | land | keeper steps only: insert `R/KeeperJoinFlow.swift:600`, a leave's removal `R/LandKeeper.swift:5321` | adapter `sessionsByPlayer` (`S:17`) and `admittedTickets` (`S:22`): posted notices, but only a leave posts `.removed` (`R/LandKeeper.swift:5324`); see §4 F2 |
+| keeper drain flag (`R/LandKeeper.swift:421`) | land | keeper steps | read off-turn by the adapter, the manager and the server (nonisolated); the adapter's `landClosingLatch` (`TA:2090`) is a second copy |
+| ⚠ `JoinAttemptEnd` (`SwiftStateTreeTransport/JoinTimeout.swift:185`): ended, inserted, stage | land | **three machines**: the router marks it ended (`LandRouter.swift:434`); the keeper marks it inserted through a closure (`R/KeeperJoinFlow.swift:602` → `JoinTimeout.swift:201`); the adapter advances and expires it (`JoinTimeout.swift:233`) | none: it is shared |
+| ⚠ the keeper's caller flag (`R/KeeperJoinTypes.swift:51`) | land | the facade's cancel (`R/KeeperOwner.swift:218`) and the adapter's `attemptEnded` closure (`TA:240`); the keeper only reads it | none: it is shared |
+| ⚠ the adapter's `joining.consumed` | connection | a keeper callback into an adapter step (`TA:2476`) | — |
+| ⚠ the adapter's output gate failure | land | the keeper's `closeOutputs` (`SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:112`) and the adapter | a copy of the keeper's failure |
+| keeper credits (`R/KeeperCredits.swift:69`) and the entry-notice sink's phase (`R/KeeperEntryNotices.swift:93`) | mailbox infrastructure | both sides, under one lock | by design: they are the mail channel itself, not a fact; see §4 F5 |
+| adapter `.membership` land lane (`SwiftStateTreeTransport/AdapterMachine.swift:382`) | land-wide order | adapter steps | rule 5: a client-side lock for the keeper's mailbox; cut 1 removes it |
+| adapter `ownEntryLeaves` (`TA:2620`) | land | adapter actor code, after an await, inside a Task | tracks keeper leaves in flight |
+| adapter sessions, tickets, connection generations, handshake, lag, frames (`S:19–56`) | connection | adapter steps | the router's `sessionToBound` (`LandRouter.swift:1122`), guarded by a ticket |
+| manager `lands` (`LandManager.swift:510`) | host | manager, with its single-flight | none |
+| host lifecycle, path maps (`SwiftStateTreeNIO/NIOLandHost.swift:322`) | host | host, with `Lifecycle` | copied into the server at start |
+
+### 3.2 Invariants → the states they span
+
+| Invariant | States it spans | One writer? |
+|---|---|---|
+| A player is a member under exactly one live entry generation, and its sessions are the ones admitted under it | keeper `players`; adapter `sessionsByPlayer`, `admittedTickets`, `joinAttempts.state = .admitted(g)` | no: keeper and adapter (B1, B3, B6) |
+| A join is either voided before its insert or inserted and then left; never both, never neither | `JoinAttemptEnd` (three writers), the keeper's caller flag, keeper `players` | no: three machines (B2, B4) |
+| The newest session of a player wins; the older one is retired once | keeper `players[p].lastSessionID`; adapter `sessionsByPlayer`, its supersede | no: two deciders (B3) |
+| No admission after the land ends | keeper drain flag; adapter `landClosingLatch`, output gate; router `isShuttingDown`, `closingEpochs`; manager `isShuttingDown` | no: four copies (B5) |
+| A player's per-player state is cleared when its last session goes | adapter `sessionsByPlayer`; keeper `players` | no: the adapter decides from its copy (B6) |
+| A land is published and destroyed once | manager `lands`, `creations` | yes |
+| A session is bound to one land instance | router `sessionToBound`, its ticket | yes |
+
+### 3.3 Decisions → the holder of their information
+
+| Decision | Made today by | Its information is held by | Under cut 1 |
+|---|---|---|---|
+| Which leave to call on a disconnect (by generation, by identity, none) (`TA:1859`) | adapter | keeper (the entry and its generation) | keeper |
+| Void a pending join (`TA:2770`, `R/LandKeeper.swift:473`) | ⚠ adapter, keeper and router | keeper (whether it inserted) | keeper |
+| Newest wins: take over (`R/KeeperJoinFlow.swift:417`) and supersede (`TA:2528`) | ⚠ keeper and adapter | keeper (the entry) | keeper |
+| Flip timeout (`SwiftStateTreeTransport/TransportAdapter+Flows.swift:24`) and the join budget (`LandRouter.swift:1316`) | adapter and router | the deadline is the adapter's; the join's fate is the keeper's | the timer fires in the adapter; the keeper decides the join's end |
+| Admission after the land's end (`R/KeeperJoinFlow.swift:564`; `TA:2090`) | ⚠ keeper and adapter | keeper (drain) | keeper |
+| Clear a player on its last session (`TA:1786`) | adapter | keeper (membership) | keeper; the adapter clears its caches on the reply |
+| Destroy an empty land | keeper; the manager reacts (`TransportAdapter+LandKeeperTransport.swift:131`) | keeper | unchanged |
+| Route and bind a session (`LandRouter.swift:1122`) | router | router | unchanged |
+
+### 3.4 Inputs that cross two machines
+
+The 2026-12-21 plan's census (S1–S6) lists the adapter→keeper sites. This census adds the other direction and the shared objects:
+- keeper → adapter, synchronous port calls inside a keeper step: `retireSessionInStep` (`R/KeeperMachine.swift:2269`), `admitJoiningSessionInStep`, `noteJoinInputsConsumed`, `closeOutputs`. They run another machine's code inside a turn (`handler-principles.md` rule 7: "A command never runs another machine's turn"). Cut 1 replaces the membership ones (retire, admit) with the keeper's reply. The others are stage 5's.
+- the shared objects of §3.1 (⚠): `JoinAttemptEnd`, the caller flag, the `inserted` and `attemptEnded` closures. The join conversation (the 2026-12-21 plan's S2 and S3) removes them.
+
+## 4. Findings outside cut 1
+
+Noted here; none is fixed by this plan.
+- **F1 (host, unverified).** `registerWithGenericReplay` writes the replay suffix and tick limit after an await (`SwiftStateTreeNIO/ReevaluationFeature.swift:174`), with no guard. A start in that window could copy stale values into the admin routes. Source reading only: a probe or an issue decides it.
+- **F2 (keeper → adapter notice).** The keeper clears `players` without a `.removed` notice on a land failure, a stop, a failed initialization and the shutdown turn; only a leave posts one (`R/LandKeeper.swift:5324`). The adapter's mirror relies on the drain flag there. Cut 1 removes the mirror's use for membership decisions. Whether any adapter path still reads it after a failure is unverified.
+- **F3 (keeper).** `noteSessionLeft` marks the session's attempts before the leave's own checks, so it marks them even when the leave is dropped. Unverified whether that's intended.
+- **F4 (router).** The bind (`LandRouter.swift:1122`) doesn't recheck the land's drain after its awaits. A join bound after `endClosing` relies on the destroyed keeper refusing it, as a comment there documents.
+- **F5 (mailbox infrastructure).** The keeper's credits and the entry-notice sink's phase have two writers under one lock. They are the mail channel itself, so rule 1 exempts them, and the guide should say so if a review finds it confusing.
+
+## 5. Cut 1's inventory
+
+One row per behaviour. Each shows today's split and cut 1's: the fact the adapter posts, the keeper's decision, the reply, and what the adapter executes. The `.membership` lane, the adapter's land-level copies used for these decisions, and the shared objects of §3.1 are what cut 1 removes. Names from #1740 (PR 4) such as `.leaving` and `pendingDisconnectTransfers` aren't on main; this table describes main.
+
+| # | Behaviour | Today (main) | Fact up | The keeper's decision | Reply | The adapter's execution |
+|---|---|---|---|---|---|---|
+| B1 | Disconnect leave | the adapter's disconnect flow takes its session lane and `.membership`, then picks one of four keeper calls (`TA:1859`) and awaits it (`TA:1865`) | session S ended (its connection generation) | which entry to leave, and the land's `OnLeave` | left entry g, or nothing | unbind S, free its lane, clear its caches |
+| B2 | Void a pending join | split three ways: the adapter cancels the handle (`TA:2770`); the keeper reads the shared caller flag (`R/KeeperJoinTypes.swift:51`) after a wake (`R/LandKeeper.swift:473`); the router marks the attempt ended (`LandRouter.swift:434`) | S ended, or cancelled, while join J is pending | void J if it isn't inserted; otherwise leave its entry | J voided, or J inserted then left g | drop J's record, answer the router |
+| B3 | Newest wins | the keeper takes over at intake (`R/KeeperJoinFlow.swift:417`) and kicks through a port call in its step (`R/KeeperMachine.swift:2269`); the adapter also supersedes on its own (`TA:2528`) | S2 asks to join P | take over from S1 | retire S1 (its generation), admit S2 | close S1 (4017 and the denial), clear its caches |
+| B4 | Flip timeout | the adapter's timer and flow (`TransportAdapter+Flows.swift:24`); the router's budget (`LandRouter.swift:1316`); `JoinAttemptEnd.expire` decides void or timeout | J's flip deadline passed | end J: void it, or leave g if inserted | J failed: timeout | settle the waiter, drop held events, answer the router |
+| B5 | Admission after the land's end | the keeper refuses a draining commit (`R/KeeperJoinFlow.swift:564`); the adapter answers from its own latch (`TA:2090`) | S asks to join | refuse: the land is ending | `landClosed` | send the denial; keep or close the socket |
+| B6 | Last-session clear | the adapter decides from its own copy (`TA:1786`) after an awaited leave | (B1's fact) | P has no session left: its membership is cleared | P cleared: release its slot | drop P's caches and slot |
+
+**What stays in the adapter (connection-level):** the socket, its frames and close codes, the handshake, the flip timer's clock, lag, per-session caches. **What moves (land-level):** every decision in the "today" column that reads keeper facts. B4's timer stays in the adapter, since it measures the client's connection; what it ends is the keeper's call.
+
+## 6. Open questions
+
+- **Q1.** F1: file an issue now, or probe it first? Recommend: probe it (a hold between the two registers), then file it with the result.
+- **Q2.** `slotToPlayer` (`S:30`) is player-level and has no keeper counterpart (unverified). Is the slot connection-level (the adapter's encoding table) or land-level? Recommend: connection-level. It is an encoding detail of the adapter's frames, released on B6's reply.
+
+## Pull requests
+
+Pull requests: this one only (plan, guide and probe; documentation). Cut 1's code ships as the 2026-12-21 plan's "Cut 1" pull request, which fills the guide's `TODO(cut 1)` lines.
+
+## Probes
+
+- [`Notes/plans/probes/2026-12-22-authority-map-cut1/P1-authority-census.py`](probes/2026-12-22-authority-map-cut1/P1-authority-census.py) and [output](probes/2026-12-22-authority-map-cut1/P1-authority-census.out): each `path:line` this plan cites for a writer or a decision, checked to hold the named text at main `d5ca3f8ae` (38 anchors, 0 missing). Source census only; no scheduling is inferred. Verified as a census. The claims marked "unverified" in §3 and §4 rest on source reading beyond the anchor, and are assumptions.
