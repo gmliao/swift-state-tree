@@ -1,6 +1,6 @@
 # Who decides: the authority map, and cut 1's inventory (#546)
 
-Status: open · revision 0.4 (Review's two rounds on 0.3: the attempt's state table, §5.3.1; joins on the never-refused post with its bound; the moved entry's match; the second core piece decided by the maintainer, who a flow answers, §6.2; 1c per land with 1d's deletion; P3 rerun at #1740's merge, P4 the gate's prototype run) · revision 0.3 (the maintainer's answers: Q4 wide, so the leave, the join and the cancel move together in cut 1; Q3, a never-refused end by designation, in Review's form; the scale, about 100 people in one room) · revision 0.2.2 (Q3's loss, probed: P2) · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
+Status: open · revision 0.4.1 (Review on 0.4: the record becomes the member's after a success, the bound of two records, row 5e; calls the default in 1c, 1c-flip its own pull request; the wrong-switch list W1–W5, P7) · revision 0.4 (Review's two rounds on 0.3: the attempt's state table, §5.3.1; joins on the never-refused post with its bound; the moved entry's match; the second core piece decided by the maintainer, who a flow answers, §6.2; 1c per land with 1d's deletion; P3 rerun at #1740's merge, P4 the gate's prototype run) · revision 0.3 (the maintainer's answers: Q4 wide, so the leave, the join and the cancel move together in cut 1; Q3, a never-refused end by designation, in Review's form; the scale, about 100 people in one room) · revision 0.2.2 (Q3's loss, probed: P2) · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
 
 ## 1. Decision and scope
 
@@ -176,9 +176,9 @@ The maintainer chose the wide scope: the leave, the join and the cancel all move
 - The keeper still refuses a join by its own decision (`denied`, `stale`, `landClosed`), as J's reply.
 - The designated type is named after the attempt's messages (`AttemptMail`), since a join isn't a fact.
 
-**The bound, as a rule.** A session can't start a second attempt while its first is open (the adapter's record of A is there until A settles, below). So at most one J and one E are outstanding per attempt, and the attempts outstanding never exceed the connected sessions.
+**The bound, as a rule.** A session can't start a second attempt while it has one that isn't admitted yet. After a success, A's record becomes the member's record and lives on (§5.3.1), so a member may rejoin. Per session there are then at most two records: the member's and one rejoin not yet admitted. Each has at most one J and one E outstanding, so the messages outstanding never exceed four per connected session.
 - The adapter marks "end posted" on A's record in its own step. A second end of A is a DEBUG assert there, and a release build counts it. A duplicate that still arrives removes nothing at the keeper and is counted.
-- Row j9: a session's second start while its first attempt is open is refused at the adapter, and nothing is posted. Mutant: drop the check, and two J's are outstanding → red.
+- Row j9: a session's second start while it has an attempt not yet admitted is refused at the adapter, and nothing is posted; a member's rejoin is accepted. Mutant: drop the check, and two J's are outstanding → red.
 - Gate row G-J: 100 joins posted at once to a keeper held in a step. All 100 are taken in post order, none is refused at the mailbox, and a `CanJoin` that denies every tenth still answers those `denied`.
 
 **Order.** An end can't overtake its own join:
@@ -209,6 +209,7 @@ The invariant:
 - one answer to the router;
 - one clean-up of the entry;
 - A's record stays in the adapter until both conversations have settled: J's reply has arrived, and E's reply too if E was posted.
+- **After a success the record becomes the member's record** (Review, rev 0.4). It keeps A's start key, the entry generation g, the "end posted" mark and the place for E's reply, and stays until the member's end has settled. "Settled" for an admitted attempt means: J's reply arrived and the member's E has settled. A member's end reads only this record for `match` and the bound.
 
 Today's code drops the record at the first answer (`TransportAdapter.swift:3632`, `.dropJoinAttempt` in `decideJoinAnswer`), so it can't be ported as it is.
 
@@ -230,6 +231,7 @@ Why the answer waits for "settled" is today's H1 rule: a refusal whose entry is 
 | 4 | parked for the tick (the commit link's input turn) | refused | `voided` | as 2 | as 2 | j3's assumption. |
 | 5a | E decided before J's commit, its input after it (E untaken when J's commit step starts: more than 8 mails ahead) | `inserted(g, admitted: false)`: the record is ended, so the in-step admission refuses (`expected.isLive`, `advance(to: .admitted)`, TA:3036–3045 at #1740's head) | `leftEntry(g)` | no bind, nothing to undo; wait for E | wait for J | E's leave cleans up; no second end. The land sees OnJoin then OnLeave, a consistent pair that differs from today's flag in this window. Row: E untaken past 8 mails. |
 | 5a′ | E decided after the admission (a bound session ends while J's reply is on its way) | `inserted(g, admitted: true)` | `leftEntry(g)` | ended: no flip, no success answer; undo the adapter's admission (connection-level); wait for E | wait for J | E's leave cleans up. |
+| 5e | long after J settled: a member's session ends | `inserted(g, admitted: true)`, arrived long before | `leftEntry(g)` | (J's reply came first) bound and answered success at J; the record became the member's | — | E's leave cleans up; the member's record drops when E's reply settles. **The most common row.** |
 | 5b | after the insert, not admitted (the in-step admission refused, `R/KeeperJoinFlow.swift:134`) | `inserted(g, admitted: false)` | `leftEntry(g)` | as 5a | as 5a | **If E wasn't posted**, the adapter posts it now, reason `refusedAtAnswer`: S4's owed leave, one per attempt. |
 | 5c | after the insert, then a failure after the admission (`R/KeeperJoinFlow.swift:672–688`) | `failedAfterAdmission(g, reason)`; the land failed | `landClosed` (the end can't queue behind `.land`) | undo the admission (TA:3653–3663 today); wait for E | wait for J | The land's end removes every entry. |
 | 5d | after the insert, the entry already gone (a takeover retired it, a host's leave, a kick) | `inserted(g, …)` | `nothing` | as 5a / 5a′ | wait for J | No cache or slot clear for this end: B6's rule by generation has nothing to compare. |
@@ -240,7 +242,7 @@ Why the answer waits for "settled" is today's H1 rule: a refusal whose entry is 
 
 | J's reply | The adapter | The router's answer |
 |---|---|---|
-| `inserted(g, true)` | bind, flip, answer success; settled | success |
+| `inserted(g, true)` | bind, flip, answer success; the record becomes the member's (row 5e) | success |
 | `inserted(g, false)` | posts E (`refusedAtAnswer`, 5b) | the refusal, after E settles |
 | `denied` / `stale` / `refused(reason)` | settled | the reason |
 | `failedAfterAdmission` | undoes the admission; settled | the land's failure |
@@ -248,9 +250,9 @@ Why the answer waits for "settled" is today's H1 rule: a refusal whose entry is 
 
 **A late success is history.** S1's J reply arriving after S2's takeover retired S1 (the port call in S2's commit step) finds S1's record ended. It binds, flips and answers nothing; it only settles the record.
 
-**A member with a rejoin in flight.** S is a member under A1 (entry g1) and rejoins under A2. S's end posts two facts, one per live attempt: A1's (`match`: g1 alone) and A2's (rows 2–5 by where it is). That stays within one end per attempt.
+**A member with a rejoin in flight.** S is a member under A1 (entry g1) and rejoins under A2. S has two records, the member's A1 and the rejoin's A2. S's end posts two ends, one per record: A1's (`match`: g1 alone) and A2's (rows 2–5 by where it is). That stays within one end per attempt and the bound of two records.
 
-**Where the start key lives after A's record is gone** (Review's should). The key is read after the record settles by:
+**Where the start key lives after A's record is gone** (Review's should). A member's end reads the member's record (row 5e), not a copy. Outside it, the key is read after an unadmitted record settles by:
 - the flip's router answer and the waiter (TA:2319, :2340 at #1740's head);
 - a joining session's owed answer (:3122);
 - the final frame (`TransportAdapter+Outbound.swift:179`).
@@ -286,7 +288,7 @@ Consequence: B6's held-reply case stays (§5.1, "B6's clear, by generation"). Th
 Rows for the new mechanism (each with one mutant); 1b drives the keeper half directly, 1c the whole path:
 - j1: a join request, inserted: the reply carries the generation; the router sees `inserted`. Mutant: the reply drops the generation → red.
 - j2: the keeper's own refusal (`CanJoin` denies) answers J `denied(reason)`, and the reason reaches the router. Mutant: answer the refusal with the terminal reply → red (the reason is lost).
-- j3: a join parked for its tick, ended by `.attemptEnded`: voided in the taking step, before the tick, never inserted. Mutant: the end only wakes (the old scan's shape) → red.
+- j3: a join parked for its tick, ended by `.attemptEnded`: voided by E's input (queued behind `.land`), before the tick, never inserted. Mutant: the end only wakes (the old scan's shape) → red.
 - j4: a late end of an old attempt on a reused session ID: the new attempt goes on. Mutant: match by session ID only → red.
 - j5: a direct adapter join (no router), ended by its session's end: voided or left. Mutant: skip the post when there's no `JoinAttemptEnd` → red.
 - j6: the end of an inserted attempt leaves its entry and replies `leftEntry(g)`; B6's clear follows by generation. Mutant: reply `voided` after the insert → red.
@@ -314,6 +316,20 @@ Rows for the new mechanism (each with one mutant); 1b drives the keeper half dir
 - #1744's O1, O2a and O2c (the keeper alone orders a player's joins and leaves);
 - the takeover, held-event, routed and keeper-only leave suites, `JoinFlipBeforeCommitTests` (JoinResponse before the first state frame), the replay cases (#1740's K2 mutants);
 - the full list, by file and test, is in P3 below. By mechanism (P3, at #1740's head): `JoinAttemptEnd` 45 tests (20 pin it, 25 only pass it); the caller cancel 16 (13 / 3); the `.membership` lane 41 (27 / 14); the in-step port calls 4 (4 / 0), which stay in cut 1 (§5.5); the join by an awaited Task about 85 (10 / about 75, mostly through hold points); the disconnect's awaited leave 29 (2 / 27). About 150 distinct test functions. The pinning ones are rewritten in 1b and 1c; the others are the safety net and stay green unchanged, apart from a helper that moves (a hold point's new place).
+
+**Wrong switches, and the kept rows each must turn red** (Review's should, carried from rev 0.3; needed before 1c). A census shows which rows don't name the old mechanism, not that they'd catch a wrong switch. Each switch below is a mutant of 1c's mail mode, run against the kept rows in mail mode (census P7, on 1c's branch, before 1c merges):
+
+| # | Wrong switch | Kept rows expected to turn red (to confirm in P7) |
+|---|---|---|
+| W1 | the end isn't posted | rows that assert the keeper's player count or `leaves` after a disconnect (`TakeoverRetiresOldSessionTests`, `JoinAttemptLifecycleTests`) |
+| W2 | the end is posted before its join | rows whose disconnect follows a join start (`JoinAttemptLifecycleTests`); else j8 |
+| W3 | the end's reply is ignored (the record never settles) | the harness settle in every kept row with a disconnect (settle waits for the record) |
+| W4 | the clear ignores the generation | B6's held-reply row; `LeaveByEntryGenerationTests` |
+| W5 | the join's reply is delivered twice | rows that count `joins` or OnJoin (`KeeperJoinFlowTests` through the adapter) |
+
+A switch that no kept row turns red in P7 gets a new row before 1c merges. The table's second column is an **assumption** until P7 runs.
+
+**Rows held at facade hold points.** About 75 kept rows wait at hold points in the keeper's facade, which mail doesn't pass (Review's count). They aren't untouched: they need the holds' new place (G3) first. P7 counts them apart from the kept rows that need nothing.
 
 ### 5.8 Overlap with #1665 cut 3, under the wide scope
 
@@ -344,11 +360,12 @@ The rule: no step has one of the three messages by mail while another of them go
 - **1c-0: adapter prep, no channel change.**
   - The attempt's stage, `ended` and its start key gain one writer, the adapter's steps.
   - The router's `markEnded` and the budget's `expire()` become inputs the adapter decides in a step. The step then writes `JoinAttemptEnd`'s lock-protected `ended` (it stays the carrier while the old mechanism runs), and the keeper's `attemptEnded` closure reads it there, under its lock, as today. So the keeper never reads the adapter's actor state.
-- **1c: the mail path, chosen per land at its creation** (Review's should). A land is created in one mode for its whole life: all calls (today) or all mail (§5.3). A land in mail mode carries none of the old closures, flag or lane, and every adapter-made message goes by mail.
+- **1c: the mail path, chosen per land at its creation** (Review's should). A land is created in one mode for its whole life: all calls (today) or all mail (§5.3). **Calls stay the default in 1c**; tests and opted-in lands choose mail. A land in mail mode carries none of the old closures, flag or lane, and every adapter-made message goes by mail.
   - "No two channels side by side" holds per land, so 1c needs no single switch of everything.
   - The c1 rows, G1, G2, the state table's rows, B6's held-reply row, Q3's real-path row (more than 8 bound sessions end in one burst, and every player leaves), and the lint (S1–S4) run in mail mode.
   - The test fixtures run both modes until 1d.
-- **1d: the old path's deletion, scheduled right after 1c** (named here so two paths don't stay on main). Mail becomes the only mode; the calls mode, the flag's adapter use, the two closures, the `.membership` lane, the lane handoff, the disconnect's Task and S4's leave calls are deleted, and the rows that pinned them (§5.7's R class) are rewritten or removed.
+- **1c-flip: the default becomes mail.** A pull request of its own, one line and its rows, small enough to revert. It merges only when the wrong-switch list below is all red-on-mutant.
+- **1d: the old path's deletion, scheduled right after 1c-flip** (named here so two paths don't stay on main). Mail becomes the only mode; the calls mode, the flag's adapter use, the two closures, the `.membership` lane, the lane handoff, the disconnect's Task and S4's leave calls are deleted, and the rows that pinned them (§5.7's R class) are rewritten or removed.
 - **After:** stage 5 (the port calls, rule 7; the router as a machine), #1714 on 1c's reply steps, and #1665 cut 3 (§5.8).
 
 ## 6. Open questions
@@ -360,9 +377,9 @@ The rule: no step has one of the three messages by mail while another of them go
 
 ### 6.1 Q3's core piece: the never-refused post (Turn core; Code-1's pull request)
 
-**API** (SwiftStateTurns; Review's form, after `RepliesTo`):
+**API** (SwiftStateTurns; Review's form, after `RepliesTo`; names as in Code-1's spec: a *guaranteed* message, posted with `post(guaranteed:)`; "fact" below is the end's kind, not the API's name):
 - A mail type that accepts the designated messages declares them by type: an associated type and `init(…)`, in a protocol beside `RepliesTo`. Only a type that declares it has the post. Cut 1 declares one, the keeper's `AttemptMail`, which carries an attempt's two messages: its join request and its end (§5.3; the join's place in it is proposed, and Main is putting it to the maintainer).
-- `post(fact:)` on the core and the mailbox returns nothing: it can't be refused, so no caller has a result to ignore. An ordinary `post(_:)` can't carry a fact. A must-not-compile row pins it.
+- `post(guaranteed:)` on the core and the mailbox returns nothing: it can't be refused, so no caller has a result to ignore. An ordinary `post(_:)` can't carry a fact. A must-not-compile row pins it.
 - The fact's reply has the same property. Its reply credit (#1741) is reserved without the fixed limit, because a burst of ends would otherwise hit `reserveReply`'s nil while the fact itself got through. Its bound is the fact's: one per attempt.
 - The ring grows when it's full, on every post. That includes ordinary and credited mail, not only facts: Review's first prototype grew on the fact's post only, and ordinary mail then overwrote stored facts. Ordinary mail is still refused at `capacity`. Facts don't count against that quota.
 - Same queue, same order: a fact is numbered and removed in post order with all other mail (`TurnMailbox.swift:15–16`).
@@ -383,12 +400,12 @@ The rule: no step has one of the three messages by mail while another of them go
 - q3-1: the gate's numbers (G-Q3-1 below), as a row: 100 ends with the keeper held, 0 lost, stepped in post order, each answered. Mutant: post the fact as ordinary mail → 92 refused, red.
 - q3-2: ordinary mail is still refused at capacity while facts fill the ring past it. Mutant: the ordinary post grows past its quota → red.
 - q3-3: interleaved ordinary, credited and fact posts come out in post order. Mutant: facts served from their own queue → red.
-- q3-4: every post grows the ring, not only the fact's: ordinary posts after a ring full of facts overwrite nothing (Review's prototype trap). Mutant: only `post(fact:)` grows → red.
+- q3-4: every post grows the ring, not only the fact's: ordinary posts after a ring full of facts overwrite nothing (Review's prototype trap). Mutant: only `post(guaranteed:)` grows → red.
 - q3-5: an end taken by an ended keeper is answered `landClosed` in that step. Mutant: return when `.land` is gone → red (no reply).
 - q3-6: a join taken by a step's own `takeMail`, then its end by a wake: the end applies after the join. Mutant: the wake's end begins at once → red.
 - q3-7: two attempts on one connection, each ended: both ends processed. Mutant: one end per session → red.
 - q3-8: a burst of ends whose replies exceed the fixed reply limit: every reply posts. Mutant: the fact's reply uses the fixed limit → red.
-- q3-9 (must-not-compile): an ordinary `post(_:)` with a fact, and a `post(fact:)` on a type that declares none.
+- q3-9 (must-not-compile): an ordinary `post(_:)` with a fact, and a `post(guaranteed:)` on a type that declares none.
 - The high-water mark needs no row of its own: q3-1 reads it (the loss probe's `highestQueue` already shows the reading).
 
 **The prototype run (G-Q3-1).** A throwaway prototype (not in the repository): every post can grow the ring, `postFactForProbe` on the core, and a keeper end mail queued behind `.land` and applied by its own input. It ran on the real core and keeper at main `d5ca3f8ae`, macOS debug, Swift 6.4.2 (P4):
@@ -465,6 +482,8 @@ Mutants: no mint (the token instance is refused at its gate → red); the answer
 Pull requests: this one only (plan, guide and probes; documentation). Cut 1's code: §5.9.
 
 ## Probes
+
+Probes: none — rev 0.4.1: the record's life, the bound, row 5e and the 1c split follow from the state table; the wrong-switch rows are census P7, owed on 1c's branch (an assumption until it runs).
 
 Probes: P4-q3-gate (rev 0.4), P3-test-census rerun at #1740's merge (rev 0.4).
 
