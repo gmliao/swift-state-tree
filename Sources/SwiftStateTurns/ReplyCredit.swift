@@ -192,8 +192,10 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
     /// `.joinCancelled`), not a withdraw.
     ///
     /// False when the table doesn't hold the token. The issuer can't tell why. If the replier's
-    /// teardown ran first, it has already posted `.replierEnded(.teardown)` through the credit,
-    /// so the issuer gets a reply for a request it withdrew, and drops it by its ticket.
+    /// teardown ran first, it has taken the credit, and its `.replierEnded(.teardown)` is on its
+    /// way (posted, or about to be), so the issuer gets a reply for a request it withdrew, and
+    /// drops it by its ticket. A withdraw that returns false never frees the token for another
+    /// request: the issuer's model still never uses it again (#1767).
     @discardableResult public func withdraw(_ token: UInt64) -> Bool {
         let credit = lock.withLock { credits.removeValue(forKey: token) }
         guard let credit else { return false }

@@ -1,9 +1,9 @@
 import Foundation
 import Synchronization
 
-// #1767: a reply credit is reserved for a token the issuer's model made, greater than every token
-// reserved before on its mailbox. Rows that don't test the tokens take theirs from this one
-// process-wide counter, so the tokens grow on every mailbox, whichever row reserves first.
+// #1767: a reply credit is reserved for a token the issuer's model made, and no credit outstanding
+// on its mailbox may have it. Rows that don't test the tokens take theirs from this one
+// process-wide counter, so no two of them share one, whichever row reserves first.
 
 private let testReplyTokens = Mutex<UInt64>(0)
 

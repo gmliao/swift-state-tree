@@ -4427,7 +4427,8 @@ package protocol ConversationReplier: FlowHost {
     /// with its reason (#1746 §6.2). The engine's own exits owe the terminal reply instead.
     /// `flow` is the ended instance's definition, by its name (`FlowDefinition.name`): a host
     /// whose flows answer conversations with one reply type tells them apart by it, not by the
-    /// answer's error, which two flows can share (#1767).
+    /// answer's error, which two flows can share (#1767). The engine allows two definitions with
+    /// one name, so a host that answers by the name gives its answering flows distinct names.
     static func conversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> Owed
 }
 

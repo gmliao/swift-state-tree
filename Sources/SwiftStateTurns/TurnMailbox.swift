@@ -243,6 +243,14 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return replyTransit + replyQueued + guaranteedReplyTransit + guaranteedReplyQueued
     }
 
+    /// How many reply credits' tokens are outstanding (#1767): reserved, and not yet spent or
+    /// cancelled. Zero once every credit has ended, so the set doesn't grow over a land's life.
+    package var outstandingReplyTokenCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return outstandingReplyTokens.count
+    }
+
     /// How many reply credits the issuer withdrew with no reply (#1741 MF3).
     package var replyCancelCount: Int {
         lock.lock()

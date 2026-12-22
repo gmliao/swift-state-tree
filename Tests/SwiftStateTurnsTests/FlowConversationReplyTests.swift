@@ -222,6 +222,35 @@ struct FlowConversationReplyTests {
         #expect(got == ["reply 7 Join failed landShuttingDown", "reply 8 Leave failed landShuttingDown"])
     }
 
+    @Test("c13: two flows' done exits, and their drain exits: each answer names its own flow")
+    func answerNamesItsFlowOnDoneAndDrain() async {
+        func accepting(_ name: String) -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+            ended(FlowProbeMachine.flow(name, trigger: Int.self)
+                .validate("commit", yields: Int.self, commits: .replies) { _, value in
+                    value >= 0 ? .accept(()) : .refuse(ProbeRefusal.refused(value))
+                } apply: { model, value, _ in
+                    model.committed.append(value)
+                    return FlowOwing(value, owes: [])
+                })
+        }
+        let done = FlowProbeActor([accepting("Join").definition, accepting("Leave").definition])
+        let gotDone = await owed(done, after: .converse(definition: 0, value: 1, token: 7), .converse(definition: 1, value: 2, token: 8))
+        #expect(gotDone == ["reply 7 Join answered 1", "reply 8 Leave answered 2"])
+        func parked(_ name: String) -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+            ended(FlowProbeMachine.flow(name, trigger: Int.self)
+                .after("park", delay: .seconds(1))
+                .apply("commit", yields: Int.self, commits: .replies) { model, value in
+                    model.committed.append(value)
+                    return FlowOwing(value, owes: [])
+                })
+        }
+        let drained = FlowProbeActor([parked("Join").definition, parked("Leave").definition])
+        await drained.send(.converse(definition: 0, value: 1, token: 7))
+        await drained.send(.converse(definition: 1, value: 1, token: 8))
+        let gotDrained = await owed(drained, after: .end)
+        #expect(Set(gotDrained) == ["reply 7 Join refused landShuttingDown", "reply 8 Leave refused landShuttingDown"])
+    }
+
     @Test("c9: an instance with no token owes no terminal reply on any exit")
     func noTokenNoTerminal() async {
         let refusing = FlowProbeActor([replier(owes: [], refuses: true).definition])
