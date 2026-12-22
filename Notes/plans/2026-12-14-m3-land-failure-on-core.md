@@ -1,5 +1,11 @@
 # Plan: a failed land's session closes on the adapter's core (#1312 M3, B2 row A30)
 
+**Rev 2.3 (step 2 as built).** What the code does differently from rev 2's text:
+- the order in `landDidFail` is the hook, then the `.landFailureClose` hold, then the decision, as on main (§4.1 had the hold first);
+- the command only launches the closes. The dropped-frame count, the joins' cancel and the 4016 log line stay in the caller, after the query (`finishCloseEnd`), so the plan carries no count and rev 2's g5 is dropped (f8 has the count);
+- `closeSessionsForLandFailure` stays as the query's caller: the hold and rows outside this file use it;
+- g2 has a deterministic killer (a call made on the adapter's own actor), and a new g5 settles the adapter while a close is held.
+
 **Rev 2.2 (#1763; §7's PR 4 row only):** the membership's end moves to the start of `landDidFail`, in its own pull request, before step 2. The row said step 2 would clear the leaving owner in `.landFailed`'s step; that step runs after the host's hook, which is too late when a stop already waits for the held leave.
 
 **Rev 2.1 (Review's GO on rev 2, folded):** §4.2 cites rule 6 and §7 for the keeper's wait and says it is today's wait, kept; §4.4 names `landDidFail`'s `take` as the close-task table's second writer and why it isn't a frozen site; g2 gets a deterministic killer to try first; Q4 is answered (no C5 sentence).
@@ -161,11 +167,14 @@ Rev 1's flow design is replaced. Its constraints still apply: no new `interimAct
 
 ```
 landDidFail(failure)                      // adapter-isolated; the keeper's failureNotice run awaits it
-  await holds.at(.landFailureClose)       // unchanged: before the decision (ClosedGatePendingFailureTests:232, :550)
+  query(.landFailedEndsMembership)        // #1763, a step of its own
   if let hook, await hook() { return }    // unchanged: the host branch, a request before the decision
-  let answer = query(.landFailed)         // ONE answered entry; its step decides and writes the model
+  await closeSessionsForLandFailure(failure):
+    await holds.at(.landFailureClose)     // unchanged: before the decision (ClosedGatePendingFailureTests:232, :550)
+    let (ends, ticket) = query(.landFailed)   // ONE answered entry; its step decides and writes the model
                                           // the entry's end runs runOwed: .landFailureClose launches the close task
-  await closeTasks.take(answer.ticket)?.value   // completion; nothing is written after it
+    finishCloseEnd(each end); log         // the host parts, in this segment, before the task can start
+    await closeTasks.take(ticket)?.value  // completion; nothing is written after it
 ```
 
 - **The step (`.landFailed`, an answered query, AdapterMachine).** After PR 1 every record it touches is model state. It reads the close set from the model's membership, `connected ∪ joined`, ordered (PR 1's sorted maps, #1580). For each session, in that order, it makes today's five ends as model functions:
@@ -173,11 +182,11 @@ landDidFail(failure)                      // adapter-isolated; the keeper's fail
   - `routerAnswerOwed` removal;
   - the join record's closed mark;
   - `endedSessions` insert;
-  - `inboundClosedSessions` insert (PR 1's K4) and the inbound queue's end. Today that end is a core query from actor code (`endInboundQueue` → `lagQuery(.inboundQueueEnd)`, P8 (c)), a hidden entry under spec v6 §0's helper rule; in the step it is the model function itself (`AdapterMachine+Inbound.swift:141`), and its dropped count goes into the plan (spec v6 K3).
+  - `inboundClosedSessions` insert (PR 1's K4) and the inbound queue's end. Today that end is a core query from actor code (`endInboundQueue` → `lagQuery(.inboundQueueEnd)`, P8 (c)), a hidden entry under spec v6 §0's helper rule; in the step it is the model function itself (`AdapterMachine+Inbound.swift:141`), and its dropped count goes back in the answer (`CloseEndFacts.inboundDropped`).
   
   It owes `.landFailureClose(plan)` only when the set is non-empty (f6: an empty set starts no close). Its answer is the plan's ticket, or none.
-- **The plan.** `LandFailureClosePlan`, a named `@PlainData` struct: a ticket (`UInt64`, the model's count of failure closes), the closes in order (`[LandFailureClose]`, each a `SessionID` and a `UInt64?` generation) and the dropped-frame count. Plain by its parts: the model already holds `SessionID`-keyed `@PlainData` values (`InboundQueue`, P8 (h)). Rev 1's tuple array (Codex M5) is gone.
-- **The command (`runOwed`, host code, 0a C5).** It adds the dropped count to `inboundDroppedForJoiningSessions` (K3), logs today's `Land failed; closing its sessions with 4016` line, and launches ONE task that closes every session in the plan with `.landFailed` in a task group and awaits them all (today's group, TA:5279–5285 at `ccebdb6ed`). It stores the task in a host table keyed by the plan's ticket. It enters no core and awaits nothing (C5; 0a's trap checks it in every row run). The `Task` literal sits directly in the actor-isolated `runOwed` arm, as 0b's fallback does, so it keeps the adapter's isolation (`Notes/solutions/2026-11-26-a-task-created-outside-the-actor-loses-the-actors-isolation-keep-its-first-step-an-actor-call.md`).
+- **The plan.** `LandFailureClosePlan`, a named `@PlainData` struct: a ticket (`UInt64`, the model's count of failure closes) and the closes in order (`[Close]`, each a `SessionID` and a `UInt64?` generation). Plain by its parts: the model already holds `SessionID`-keyed `@PlainData` values (`InboundQueue`, P8 (h)). Rev 1's tuple array (Codex M5) is gone.
+- **The command (`runOwed`, host code, 0a C5).** It launches ONE task that closes every session in the plan with `.landFailed` in a task group and awaits them all (today's group, TA:5279–5285 at `ccebdb6ed`). It stores the task in a host table keyed by the plan's ticket. It enters no core and awaits nothing (C5; 0a's trap checks it in every row run). The `Task` literal sits directly in the actor-isolated `runOwed` arm, as 0b's fallback does, so it keeps the adapter's isolation and starts only after the caller's segment: the joins' cancels, the count and the log line, which the caller does after the query, still come before the first close. The task isn't counted as host work: the keeper's drain already waits for it (`Notes/solutions/2026-11-26-a-task-created-outside-the-actor-loses-the-actors-isolation-keep-its-first-step-an-actor-call.md`).
 - **Every reader sees the close at once.** The ends are written in the deciding step, so the outbound filter, `sendFinalFrameAndClose` and the ingress, which read the model after PR 1, see them before any other entry runs (`Notes/solutions/2026-11-26-a-close-decided-in-one-component-must-be-seen-by-the-others-in-its-segment.md`).
 - **The entry is checked.** It goes through the adapter's checked query (`lagQuery`, TA:4696–4699 at `ccebdb6ed`), whose only refusal is a nested entry (`refusesNestedCoreEntry`). This caller is the keeper's link worker, never nested (P8 (a)), so a refusal is unreachable; the code PR asserts on it and adds no fallback that could decide twice.
 - **The completion.** `landDidFail` reads the table after its `query` returned. The hand-off ran before `query` returned (P8 (e): the `defer` that ends the entry runs before the return), so the task is in the table. It awaits the task's value and returns. This is the same completion as today's: the call returns when every close has returned.
@@ -202,9 +211,9 @@ So the kind is a task launch, which C5 allows ("may launch a task"). What 0b pro
 
 | Command | Host state it touches | Non-isolated? | Case-2 observers | Task's awaits, in order |
 |---|---|---|---|---|
-| `.landFailureClose(plan)` | `inboundDroppedForJoiningSessions` (counter), the logger, the close-task table (inserted here; removed by the caller's `take`, keyed by the unique ticket, once: see below) | no (actor-isolated) | none: no writer element, no lock-protected table | `transport.closeSession(_, with: .landFailed, generation:)`, once per close, in one task group |
+| `.landFailureClose(plan)` | the close-task table (inserted here; removed by the caller's `take`, keyed by the unique ticket, once: see below) | no (actor-isolated) | none: no writer element, no lock-protected table | `transport.closeSession(_, with: .landFailed, generation:)`, once per close, in one task group |
 
-- **The table's second writer** (Review's should on rev 2). `landDidFail` removes its own entry in actor code (`closeTasks.take(answer.ticket)`, §4.1), outside any command. It isn't a frozen site: the freezes count `worker.interimAct` sites (ActFreezeLint) and awaits in link workers (LinkWorkerAwaitLint), and `landDidFail` is neither. It isn't land or session state either: the entry is a task handle that belongs to the one call that awaits it, written once by the command and taken once by that call; no step, validate or other reader reads it, and the ticket is unique per plan, so there is no race. The code PR names the take in its body's host-state list, and a row checks that the table is empty after the call returns (no handle leaks).
+- **The table's second writer** (Review's should on rev 2). `closeSessionsForLandFailure`, which `landDidFail` awaits, removes its own entry in actor code (`closeTasks.take(ticket)`, §4.1), outside any command. It isn't a frozen site: the freezes count `worker.interimAct` sites (ActFreezeLint) and awaits in link workers (LinkWorkerAwaitLint), and `landDidFail` is neither. It isn't land or session state either: the entry is a task handle that belongs to the one call that awaits it, written once by the command and taken once by that call; no step, validate or other reader reads it, and the ticket is unique per plan, so there is no race. The code PR names the take in its body's host-state list, and a row checks that the table is empty after the call returns (no handle leaks).
 - **Order class.** Either of 0a H5's classes is fine: the step has no outputs, and the command's host state is disjoint from any. The entry is a query from the keeper's link worker, never a nested send, so `refusedOwed` can't see this kind. No row for it (rev 1's lesson: no row for an unreachable path); the code PR keeps 0b's `refusedOwed` as it is.
 - **The task's awaits** go on 0b's launcher list as one entry: the task group of `closeSession` calls, then nothing, with the reason "today's direct close, M3 §4.3".
 
@@ -215,10 +224,10 @@ Rows f1–f11 stay as they are and must stay green; they pin the contract the mo
 | Row | Check | Mutant it kills |
 |---|---|---|
 | g1 | At the first close's hold (the transport's close held, as f8), every session of the set shows all five ends in the model, read through `core.read`, and the adapter made exactly one `.landFailed` entry | MC7: owe one command per session and write each session's ends in a later entry (`core.read` at the hold shows the second session unended) |
-| g2 | The completion: f1's log, with the command's task as the thing awaited | MC1′: `landDidFail` returns after `query` without awaiting the task: f1/f3 go red at the rate rev 1 states for MC1 (ten runs, rate reported). Review's nit on rev 2: the code PR first tries a deterministic killer, with f8's held transport close and a hold placed after `query` returns, waiting for whichever of that hold and `OnFinalize` arrives first and asserting which it was (holds, not timing). If the fixture can't make that row, it keeps the rate and says so |
+| g2 | The call, made on the adapter's own actor, returns only after the held close returned, and leaves no task in the table. The close's task needs that actor to start, so a call that doesn't wait always logs its return before "close-start" | MC1′: `landDidFail` returns after the query without awaiting the task; and a take that leaves the entry in the table |
 | g3 | Hook true: no `.landFailed` entry (the entry counter is 0), the model's ends are unwritten | MC2′: the entry runs before the hook's await (f2 and g3 red) |
 | g4 | Empty set: no command owed (the entry's owed list is `[]`) and f6's outcome | MC8: owe a command for an empty plan (f6's "zero closes" holds, so only g4 kills it) |
-| g5 | The dropped count: f8's counter, now added by the command from the plan | MC6 (rev 1), in its new place |
+| g5 | The adapter settles while a close is held: the close is not its work | the close task counted as host work |
 
 MC5a–MC5e of rev 1 move with their writes into the step and keep their killers (f10, f7, f8, f11, f8).
 
@@ -284,6 +293,8 @@ Probes: P8, P9 — rev 2 (step 2 as one answered entry and one owed command, und
 
 Probes: none — rev 2.2 changes §7's PR 4 row and its note only; the evidence is #1763's rows and its table of main against the change.
 
+Probes: none — rev 2.3 records what the code of step 2 does; its evidence is the rows and mutants in that pull request.
+
 ## Pull requests
 
 - **Step 1, one PR: "Pin the land-failure close's contract with rows (#1312 M3, step 1)."** Tests only, no source change:
@@ -292,8 +303,8 @@ Probes: none — rev 2.2 changes §7's PR 4 row and its note only; the evidence 
   - no `Sources/` line, so `ActFreezeLintTests` and the keeper-entry lint are untouched.
 
   It comes after neither M1 nor M2, and #1556 doesn't affect it.
-- **Step 2, one PR, after B3-1c PR 1 and before PR 4 (§7): "Decide a failed land's closes in one adapter step (#1312 M3, step 2)."**
-  - the `.landFailed` answered query and its step's model writes; the `.landFailureClose` command, its task and the close-task table; `closeSessionsForLandFailure` and the actor code's `endInboundQueue` call in it deleted;
+- **Step 2, one PR, after #1763 (§7): "Decide a failed land's closes in one adapter step (#1312 M3, step 2)."**
+  - the `.landFailed` answered query and its step's model writes; the `.landFailureClose` command, its task and the close-task table; `closeSessionsForLandFailure` kept as the query's caller;
   - rows g1–g5 and f1–f11 unchanged; mutants MC7, MC8, MC1′, MC2′ and rev 1's MC5a–MC5e, MC6 in their new places, run in the cloud;
   - 0b's launcher list gains the command's entry; the C8 declaration (§4.4) is in the PR body.
   

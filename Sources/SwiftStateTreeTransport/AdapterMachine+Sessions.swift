@@ -149,6 +149,22 @@ package struct CloseEndFacts: Sendable {
     var inboundDropped: Int = 0
 }
 
+/// A failed land's closes, decided in one step and owed as one command (#1312 M3 step 2).
+@PlainData
+package struct LandFailureClosePlan: Sendable, Equatable {
+    @PlainData
+    package struct Close: Sendable, Equatable {
+        let session: SessionID
+        /// The generation the close carries, read in the deciding step.
+        let generation: UInt64?
+    }
+
+    /// Unique per plan (`AdapterMachine.landFailureCloses`): the caller finds its task by it.
+    let ticket: UInt64
+    /// In session order.
+    let closes: [Close]
+}
+
 /// A final frame's kind and close, as plain data for the model's query and owed command
 /// (`WebSocketFrameKind` and `SessionClose` are public types, kept out of the PlainData
 /// conformance).
