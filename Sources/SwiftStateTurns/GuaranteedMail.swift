@@ -28,7 +28,7 @@ extension TurnActor where M.Mail: TakesGuaranteedMail {
     /// compiler warns when it is ignored.
     @inlinable public nonisolated func post(guaranteed message: M.Mail.Guaranteed) {
         guard let mailbox else { fatalError("TurnActor: post on an actor whose machine takes no mail") }
-        if mailbox.appendGuaranteed(M.Mail(guaranteed: message)) { Task { await self.ownJob(.edgeWake) } }
+        if mailbox.appendGuaranteed(M.Mail(guaranteed: message)) { creditWake() }
     }
 }
 
