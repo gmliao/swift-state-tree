@@ -844,7 +844,7 @@ struct LandFailureCloseHeldLeaveTests {
         #expect(await port.membershipEndSteps == 1)
     }
 
-    @Test("a leave held when the land fails: the other sessions are closed with 4016 without waiting for it, and once it ends every caller is answered and the land is destroyed",
+    @Test("a leave held when the land fails: the other sessions are closed with 4016 and the land is destroyed without waiting for it, and once it ends nothing of it is left",
           arguments: Delegate.allCases, HeldAt.allCases)
     func otherSessionsCloseWhileALeaveIsHeld(delegate: Delegate, heldAt: HeldAt) async throws {
         let land = try await RoutedFailingLand.make(Self.definition)
@@ -896,10 +896,14 @@ struct LandFailureCloseHeldLeaveTests {
         async let secondClosed = second.log.waitFor { $0.contains(code) }
         let closed = await (first: firstClosed, second: secondClosed)
         #expect(closed.first && closed.second, "a session's 4016 waited for the held leave: \(closed)")
+        // (b) still held: the land is destroyed and the leaver's caller has its one answer.
+        let destroyed = await withinHangBound { _ = try? await awaitDestroy(land.keeper, land.log) }
+        #expect(destroyed && land.log.entries == ["finalize"], "the destroy waited for the held leave: \(land.log.entries)")
+        #expect(await port.answers(of: slots) == ["ended"], "the leaver's caller waits for the held leave")
         let whileHeld = "answers \(await port.answers(of: slots)), lanes \(await land.adapter.membershipLanesForTesting()), log \(land.log.entries)"
         #expect(leave.arrivalCount == 1)
 
-        // (b) once the leave ends: the notice returns, the teardown runs, each caller has one answer.
+        // (c) once the leave ends: nothing of it is left, and nothing more runs.
         leave.open()
         try await awaitDestroy(land.keeper, land.log)
         #expect(await withinHangBound { await leaving.value }, "the leaver's disconnect never returned; while held: \(whileHeld)")
