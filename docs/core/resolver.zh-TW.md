@@ -186,6 +186,8 @@ Lifetime {
 
 `OnFinalize` 的 resolver 拋出錯誤時，`apply` 照樣執行。它的輸出是 `nil`，`ctx.resolverFailure` 說明原因（`failure.code` 為 `"threw"`）。Land 正在結束，這是最後能反應的地方，例如記下結果沒有存成功。
 
+Land [失敗](failure-handling.zh-TW.md)時，它的結束不等仍在執行的 `OnLeave` resolver。例如，一位玩家離開，而 land 在該玩家的 `OnLeave` resolver 儲存個人資料時失敗。`OnFinalize` 可能在儲存完成前就執行，land 也可能在那之前就被銷毀。Resolver 返回時，它的結果會被丟棄，`OnLeave` 不會執行。Resolver 已經在 land 之外做的事（這裡是儲存）不會被撤銷。
+
 限制：在 `OnInitialize` 中，`ctx.metadata` 是空的。Land 的建立 metadata 不會傳到這裡。
 
 ### Join 的 Resolver
