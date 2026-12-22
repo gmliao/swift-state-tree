@@ -69,6 +69,8 @@ public class ReplyCredit<Reply: ConversationReply>: @unchecked Sendable {
 /// reservation, so the replier needs only the reply type.
 final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unchecked Sendable {
     let mailbox: TurnMailbox<Mail>
+    /// Reserved outside `replyCreditLimit` (`reserveGuaranteedReply()`): it counts apart.
+    let guaranteed: Bool
     /// Guarded by the mailbox's lock: the edge wake, taken at the spend.
     var wakeLocked: (@Sendable () -> Void)?
     /// Guarded by the mailbox's lock.
@@ -76,8 +78,9 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
     /// Guarded by the mailbox's lock: accepted by the replier's step.
     var acceptedLocked = false
 
-    init(mailbox: TurnMailbox<Mail>, wake: @escaping @Sendable () -> Void) {
+    init(mailbox: TurnMailbox<Mail>, guaranteed: Bool = false, wake: @escaping @Sendable () -> Void) {
         self.mailbox = mailbox
+        self.guaranteed = guaranteed
         self.wakeLocked = wake
     }
 

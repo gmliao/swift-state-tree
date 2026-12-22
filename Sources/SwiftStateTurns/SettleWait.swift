@@ -73,8 +73,13 @@ extension TurnCore {
     /// Re-checks every settle waiter, in the order they registered. Called where the state a
     /// check reads can have changed: each segment's end, an untracked worker's nil return, a
     /// step that left no products (`leaveStep`), and each park and release.
+    ///
+    /// #1743: no check while this core has owed commands staged or is handing a non-empty list
+    /// off. Those commands can begin or end host work, so a view taken before or between them
+    /// misses it. `handOffOwed` re-checks after the last one has run. The mark is this core's
+    /// (`handingOff`), not the domain's `runningOwed`: a sibling's hand-off has no re-check here.
     @usableFromInline func checkSettleWaiters() {
-        if settleWaiters.isEmpty { return }
+        if settleWaiters.isEmpty || !owed.isEmpty || handingOff { return }
         for id in settleWaiters.keys.sorted() {
             if let waiter = settleWaiters[id], waiter.tryAnswer(TurnSettleView(core: self)) { settleWaiters.removeValue(forKey: id) }
         }

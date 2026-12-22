@@ -407,13 +407,15 @@ init() {
 _ = keeper.post(.transportFailed)
 ```
 
-每個 step 之前，driver 會依 post 的順序 step 在那之前 post 的 mail。mail 的 step 造成的事（它的 output 送出的 input、它放行的 parked input）會在該 entry 自己的 input 之前 step，就像那個 mail 在自己的 batch 裡 step 一樣。一個 entry 最多 step `mailboxCapacity` 個 mail（`TurnCore.init`，預設 8），其餘在之後的 batch 裡 step，所以 handler 會再 post 一個的 mail 不會餓死其他工作。mailbox 滿了就拒絕 post：`post` 回傳 false，`refusedMail` 計數，第一個待處理的 mail 勝出。必須看到自己執行期間 post 的 mail 的 step，會自己取 mailbox：
+每個 step 之前，driver 會依 post 的順序 step 在那之前 post 的 mail。mail 的 step 造成的事（它的 output 送出的 input、它放行的 parked input）會在該 entry 自己的 input 之前 step，就像那個 mail 在自己的 batch 裡 step 一樣。一個 entry 最多 step `mailboxCapacity` 個 mail（`TurnCore.init`，預設 8），其餘在之後的 batch 裡 step，所以 handler 會再 post 一個的 mail 不會餓死其他工作。mailbox 滿了就拒絕 post：`post` 回傳 false，`refusedMail` 計數，第一個待處理的 mail 勝出。如果遺失某種 mail 會讓兩台 machine 的狀態永遠不一致，可以把它指定為保證送達：mail 型別採用 `TakesGuaranteedMail`，`post(guaranteed:)` 就絕不會被拒絕。它和其他 mail 維持同一個順序，也不占用 `mailboxCapacity`；mailbox 會為它無上限地擴大，所以只指定送出端能限制未處理數量的 mail。必須看到自己執行期間 post 的 mail 的 step，會自己取 mailbox：
 
 ```swift
 // A failure posted while this step ran stops its output.
 if let failure = turn.takeMail().first { failed = failed ?? failure }
 if failed == nil { turn.emit(.sync, for: .land) }
 ```
+
+這次取用會移除所有已存的 mail，所以 step 必須處理它回傳的每一個。這個 machine 唯一的 mail 是失敗，而且第一個勝出。
 
 取 mailbox 是環境讀取，和 `now` 一樣：replay 時提供錄下的那次取用。`Mail` 是 `Never`（預設）的 machine 沒有 mailbox，也不為它付出任何成本。
 

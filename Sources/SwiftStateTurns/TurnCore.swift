@@ -211,6 +211,12 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var runningOwed = false
+    /// This core is handing a non-empty owed list off (#1743): `checkSettleWaiters` waits for
+    /// the hand-off's own re-check. Per core, unlike a bound core's `runningOwed`.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var handingOff = false
     /// An entry is open: `beginEntry` ran and its `endEntry` hasn't (0a H1/H2). An entry
     /// function's `defer { endEntryIfOpen() }` closes it on every exit.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
@@ -535,8 +541,9 @@ public final class TurnCore<M: TurnMachine> {
     ///     abandonments and sends that arrive during the batch don't count.
     ///   - clock: what `Turn.now`, deadlines and timers read and sleep on.
     ///   - mailboxCapacity: how much ordinary mail the mailbox holds at once, and how much one
-    ///     entry steps; at least 1. Its physical slots are this plus `mailCreditLimit`. Ignored
-    ///     for a machine without mail.
+    ///     entry steps; at least 1. Its physical slots start at this plus `mailCreditLimit` and
+    ///     `replyCreditLimit`, and grow when guaranteed mail fills them (`TakesGuaranteedMail`).
+    ///     Ignored for a machine without mail.
     ///   - mailCreditLimit: how many mail credits (`TurnActor.reserveMail()`) may be outstanding
     ///     at once, each a slot past `mailboxCapacity` (#546 D0); 0, the default, reserves none.
     ///     Ignored for a machine without mail.
@@ -777,7 +784,8 @@ public final class TurnCore<M: TurnMachine> {
             if !rt.dirty { binding.finish() }
         }
         // A step that changed only the model runs no segment: its settle waiters are re-checked
-        // here, and only they (#1154; no segment, no release budget).
+        // here, and only they (#1154; no segment, no release budget). The check itself returns
+        // while owed commands are staged; their hand-off re-checks (#1743).
         if !settleWaiters.isEmpty, !rt.dirty {
             if let binding, binding.defersDelivery {
                 binding.delivery.append { self.checkSettleWaiters() }
