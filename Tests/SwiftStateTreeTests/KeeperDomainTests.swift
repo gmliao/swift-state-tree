@@ -64,19 +64,27 @@ struct KeeperDomainTests {
         #expect(one.domain !== other.domain)
     }
 
+    /// An optimized build drops the precondition's message (#1742), so there the control carries
+    /// the reason: the same child with the owner's own domain exits normally, and the foreign
+    /// domain is the only difference between the two. What release can't tell apart: this
+    /// precondition from another trap that only a foreign domain sets off.
     @Test("A core built with an owner and a domain takes them as one: another land's domain stops the process")
     func ownerAndDomainAreOne() async {
-        let keeper = makeKeeper()
-        let twin = await keeper.coreTwinForTesting()
-        let same = LiveLandTurns(model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner, domain: keeper.domain)
-        #expect(same.domain === keeper.domain)
+        await #expect(processExitsWith: .success, "control: the owner's own domain stopped the process") {
+            let one = makeKeeper(), other = makeKeeper()
+            let twin = await one.coreTwinForTesting()
+            let same = LiveLandTurns(model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner, domain: one.domain)
+            #expect(same.domain === one.domain && same.domain !== other.domain)
+        }
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let one = makeKeeper(), other = makeKeeper()
             let twin = await one.coreTwinForTesting()
             _ = LiveLandTurns(model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner, domain: other.domain)
         }
         let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #if DEBUG
         #expect(stderr.contains("the owner's domain is the core's"), "\(stderr)")
+        #endif
     }
 
     @Test("A keeper of another land does not share the executor: assumeIsolated refuses it")
