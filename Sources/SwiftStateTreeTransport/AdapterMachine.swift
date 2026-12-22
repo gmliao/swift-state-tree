@@ -188,6 +188,10 @@ package struct AdapterMachine: FlowHost {
 
     /// The actor's synchronous questions: the lag state's writes (`AdapterMachine+Lag.swift`).
     package enum Query: Sendable {
+        /// A router join's budget ran out (#1746 §5.9, 1c-0 B1): the attempt's expiry, decided in
+        /// this step against the adapter's records. Carries the attempt's shared end, whose
+        /// lock-protected stage and `ended` the step writes (`JoinAttemptEnd.expire()`).
+        case joinBudgetExpired(SessionID, JoinAttemptEnd)
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
         /// A session's firstSync committed: its tracking starts.
@@ -308,6 +312,8 @@ package struct AdapterMachine: FlowHost {
         case sessionEnded(SessionEndFacts?)
         case closeEnds([CloseEndFacts])
         case finalFrame(FinalFrameFacts?)
+        /// `.joinBudgetExpired`'s decision, which the host carries out after the step.
+        case joinBudget(JoinBudgetDecision)
     }
 
     @TurnKey
@@ -666,6 +672,8 @@ package struct AdapterMachine: FlowHost {
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
+        case let .joinBudgetExpired(session, end):
+            return .joinBudget(joinBudgetExpired(session, end, &turn))
         case let .endSuperseded(session, prebuiltDenial, owedKey, arm):
             // The supersede's whole end, one step (#546 B3-1c PR 1 commit 4c): the unbind, the
             // session's own state and its owed answer (`AdapterSessions.endSession`), its flip

@@ -504,3 +504,51 @@ package struct JoinAnswer: Equatable, Sendable {
         self.ended = ended
     }
 }
+
+/// `.joinBudgetExpired`'s decision (#1746 §5.9, 1c-0 B1): what the host does after the step.
+package enum JoinBudgetDecision: Sendable, Equatable {
+    /// At `ledgerRead`: timed out and ended; the queued start, if any, ended in the step. The host
+    /// sends the timeout's final frame, or closes.
+    case timedOut
+    /// At `keeperStarted`: ended; the host wakes the keeper's voided joins.
+    case voided
+    /// Nothing decided here; `ensureWake`: ended by another ender at `keeperStarted`, so the host
+    /// ensures the void's wake.
+    case leftToHandler(ensureWake: Bool)
+}
+
+extension AdapterMachine {
+    /// The budget's expiry, one step (#1746 §5.9, 1c-0 B1; before it, actor code in
+    /// `TransportAdapter.answerJoinBudget`): the records' checks, the attempt's locked decision
+    /// (`JoinAttemptEnd.expire()`), and the end of its queued start, with no await between them.
+    /// The entry takes the mailbox first, so a retire notice or a relist posted before the
+    /// expiry is decided before it; either order ends in one decision (the checks read the
+    /// records as that mail left them).
+    mutating func joinBudgetExpired(_ session: SessionID, _ end: JoinAttemptEnd, _ turn: inout Turn<AdapterMachine>) -> JoinBudgetDecision {
+        if end.stage != .ledgerRead {
+            // In the keeper's join: only a live record of this attempt (its start key) still
+            // `.started`. A later attempt under a reused session ID isn't this expiry's to end.
+            guard let record = sessions.joinAttempts[session], record.state == .started, record.isLive,
+                  record.startKey == end.membershipItemKey else { return .leftToHandler(ensureWake: false) }
+            switch end.expire() {
+            case .voided: return .voided
+            case .leftToHandler(let ensureWake): return .leftToHandler(ensureWake: ensureWake)
+            case .timedOut: preconditionFailure("AdapterMachine.joinBudgetExpired: timedOut past ledgerRead")
+            }
+        }
+        guard sessions.joinAttempts[session] == nil, sessions.joining[session] == nil,
+              sessions.playerID(for: session) == nil else { return .leftToHandler(ensureWake: false) }
+        // `ledgerRead → timedOut`, ended, under the lock: winning it is the timeout's ownership.
+        guard end.expire() == .timedOut else { return .leftToHandler(ensureWake: false) }
+        // #1295: the attempt's start, if it was queued, ends in this step (its places freed)
+        // unless it is past its commit, where the command's advance checks the mark.
+        if let key = end.membershipItemKey {
+            endQueuedJoinStart(itemKey: key, &turn)
+            // The ended start's lanes are handed off, and its settled waits released, in this
+            // step, as `handle`'s epilogue does after `.endQueuedJoinStart`.
+            drainLanes(&turn)
+            releaseSettledWaits(&turn)
+        }
+        return .timedOut
+    }
+}

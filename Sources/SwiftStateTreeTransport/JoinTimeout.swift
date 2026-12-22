@@ -182,7 +182,7 @@ enum JoinExpiryDecision: Sendable, Equatable {
     case leftToHandler(ensureWake: Bool)
 }
 
-final class JoinAttemptEnd: @unchecked Sendable {
+package final class JoinAttemptEnd: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var flipped = false

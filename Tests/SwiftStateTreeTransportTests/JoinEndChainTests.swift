@@ -1309,3 +1309,53 @@ private actor OrderLog {
 private func setSettleRegistrationHook(_ adapter: isolated TransportAdapter, _ hook: (@Sendable () -> Void)?) {
     adapter.core.hooks.onQuiescenceRegistrationForTesting = hook
 }
+
+/// #1746 §5.9, 1c-0 B1: the budget's expiry is the adapter's step. Behaviour-preserving: these
+/// rows pin the decisions the step now makes, and pass on the actor-code form too.
+@Suite("1c-0 B1: the budget's expiry, decided in the adapter's step", .serialized, .timeLimit(.minutes(2)))
+struct JoinBudgetStepTests {
+    @Test("an expiry after the keeper admitted the join leaves it alone: nothing ended, no close")
+    func expiryAfterTheAdmission() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let end = JoinAttemptEnd()
+        let join = f.admit(attemptEnd: end)
+        try #require(await withinHangBound { _ = await join.result }, "the join never answered")
+        #expect(try await join.value?.playerID == f.player)
+        let admittedStage = end.stage
+        #expect(admittedStage == .admitted || admittedStage == .outcomeReceived, "control: the join wasn't admitted: \(admittedStage)")
+        let ended = await f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end)
+        #expect(!ended, "the expiry ended an admitted join")
+        #expect(!end.isEnded)
+        #expect(end.stage == admittedStage, "the expiry moved an admitted join's stage")
+        #expect(await f.keeper.playerCount() == 1, "the admitted player was removed")
+    }
+
+    @Test("a second expiry of the same attempt decides nothing more: one end, one close")
+    func expiryTwice() async throws {
+        let f = await JoinEndChainFixture()
+        let end = JoinAttemptEnd()
+        let first = await f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end)
+        let second = await f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end)
+        #expect(first && !second, "first=\(first) second=\(second)")
+        #expect(end.stage == .timedOut && end.isEnded)
+    }
+
+    @Test("an expiry and a disconnect of the same unadmitted session, in either order, end the attempt once", arguments: [true, false])
+    func expiryAndDisconnect(expiryFirst: Bool) async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let end = JoinAttemptEnd()
+        if expiryFirst {
+            #expect(await f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end))
+            await f.transport.handleDisconnection(sessionID: f.session)
+        } else {
+            await f.transport.handleDisconnection(sessionID: f.session)
+            end.markEnded()  // the router's removeSession mark, which precedes its forward
+            #expect(await !f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end), "the expiry ended an attempt another ender had ended")
+        }
+        #expect(end.isEnded)
+        #expect(await f.keeper.playerCount() == 0)
+        #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty && $0.joinAttempts.isEmpty })
+    }
+}
