@@ -1,6 +1,6 @@
 # Cut 1, step 1b: the keeper takes an attempt's messages by mail (#546)
 
-Status: open · revision 0.4 (1b-3's pull request: the replies are one type, how a teardown runs, and what an end before the start meets, G8) · revision 0.3.1 (Review's round on 1b-2: the settle between two release batches; k0's shared key) · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
+Status: open · revision 0.4.1 (Review's round on 1b-3: the end's match is one value) · revision 0.4 (1b-3's pull request: the replies are one type, how a teardown runs, and what an end before the start meets, G8) · revision 0.3.1 (Review's round on 1b-2: the settle between two release batches; k0's shared key) · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
 
 `R/` is `Sources/SwiftStateTree/Runtime/`. "Verified" points to a probe below. "Assumption" names the row that settles it.
 
@@ -66,6 +66,8 @@ Status: open · revision 0.4 (1b-3's pull request: the replies are one type, how
   - The drain's end and the core's end are one step (`endCore`), so one teardown serves both. The detach has its own, and the keeper's `deinit` runs one directly.
   - A step's teardown is an owed command, behind the replies the same step owes. Run inside the step, it answers `replierEnded` for an end that the step had just answered (its mutant).
   - J's and E's replies are one type, `KeeperAttemptReply`: a conversation has one reply type per direction. J's half is there for 1c; nothing sends it before 1b-4.
+  - An end's match is one value (Review): `.attempt(A)` while the join has no reply, or `.entry(g, orSessionIDs:)` once the generation is known. With three separate fields, an end with no generation and the session's IDs allowed removed a newer attempt's entry on the same session ID (red at 41c418c77).
+  - No entry is in while a land drains: the step that sets the drain flag clears the players, and a failure sets the flag in its own step. A check at every keeper step's end found no exception in the Tree and Transport suites.
   - An end needs no case for a land that hasn't started: once the core is bound, the end steps and finds nothing. The adapter's attach binds it. An unbound core stops the process on such a mail (seen in a row that didn't bind).
 - The cycle is an **assumption** from the source. Row k11 has to be red first without the detach's teardown.
 
@@ -130,3 +132,5 @@ Probes: none — revision 0.3's claims are 1b-2's rows, each with a mutant.
 Probes: none — revision 0.3.1's settle finding is 1b-2's row `notSettledBetweenBatches`, red without the fix.
 
 Probes: none — revision 0.4's claims are 1b-3's rows (`AttemptEndByMailTests`), each with a mutant.
+
+Probes: none — revision 0.4.1's match finding is quoted in 1b-3's pull request, and the type rules it out; the drain check was a temporary print, run once over both suites.

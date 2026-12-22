@@ -3890,7 +3890,11 @@ extension KeeperModel {
     /// The `.attemptEnded` step: the attempt's join, if it hasn't inserted, else its entry.
     mutating func attemptEndedStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ end: KeeperAttemptEnd) {
         behavior.flowReads?.attemptReplies.accept(end.token)
-        if let attempt = end.attempt {
+        let entry = players[end.player]
+        /// The entry's generation, when `match` names an entry, and whether the session's IDs may.
+        let named: (generation: Epoch, orSessionIDs: Bool)?
+        switch end.match {
+        case let .attempt(attempt):
             // A join's instance is gone once it inserted: a live one hasn't.
             let joins = Set(flows.records.compactMap { ($0.value.call as? KeeperJoinFlowCall)?.attemptID == attempt ? $0.key : nil })
             if !joins.isEmpty {
@@ -3899,19 +3903,21 @@ extension KeeperModel {
                 flowKickInputTurns(behavior, &turn)
                 return
             }
+            named = entry.flatMap { $0.attemptID == attempt ? ($0.generation, false) : nil }
+        case let .entry(generation, orSessionIDs):
+            named = (generation, orSessionIDs)
         }
-        // The entry by its generation, else by the attempt that inserted it.
-        let entry = players[end.player]
-        let named = end.generation ?? (end.attempt != nil && entry?.attemptID == end.attempt ? entry?.generation : nil)
         var request = KeeperLeaveRequest.done
-        if named != nil || end.matchesIdentity {
+        if let named {
             request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
                 m.leaveBegin(behavior, &side, &outputs, playerID: end.player, clientID: end.clientID, sessionID: end.sessionID,
-                             entryGeneration: named, useEntryIdentity: named != nil, identityIfMoved: named != nil && end.matchesIdentity)
+                             entryGeneration: named.generation, useEntryIdentity: true, identityIfMoved: named.orSessionIDs)
             }
         }
         guard let left = entry?.generation, players[end.player] == nil else {
-            let closing = store.withSide { side in side.isDraining || side.failure != nil }
+            // The drain flag covers a failed land too: the step that fails it sets the flag and
+            // clears the players.
+            let closing = store.withSide { side in side.isDraining }
             turn.owe(.attemptReply(token: end.token, .end(closing ? .landClosed : .nothing)))
             return
         }

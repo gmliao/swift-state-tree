@@ -24,31 +24,37 @@ package enum KeeperAttemptEndReason: Sendable, Equatable {
     case sessionEnded, timedOut, routerEnded, superseded, refusedAtAnswer
 }
 
-/// An attempt's end: which join or entry it ends, and the reply's token.
+/// What an attempt's end ends. One value, so that an end can't carry a mix no sender means: the
+/// fallback to the session's own IDs exists only beside a generation. Without one it would let an
+/// old attempt's late end remove the entry of a newer attempt on the same session ID.
+@PlainData
+package enum KeeperAttemptEndMatch: Sendable, Equatable {
+    /// The join has no reply yet, so the adapter knows no generation: the attempt's join, or the
+    /// entry it inserted meanwhile, and nothing else.
+    case attempt(KeeperAttemptID)
+    /// The entry the session was admitted under. `orSessionIDs`: when that entry has moved on, the
+    /// one the session's own client and session IDs match. False while the session's own rejoin is
+    /// in flight, and for a session bound without a join start.
+    case entry(Epoch, orSessionIDs: Bool)
+}
+
+/// An attempt's end: what it ends, and the reply's token.
 @PlainData
 package struct KeeperAttemptEnd: Sendable {
-    /// Nil for a session bound without a join start (a host's direct registration).
-    package let attempt: KeeperAttemptID?
+    package let match: KeeperAttemptEndMatch
     package let reason: KeeperAttemptEndReason
     package let player: PlayerID
     package let clientID: ClientID
     package let sessionID: SessionID
-    /// The entry the session was admitted under, when the adapter knows it: matched first.
-    package let generation: Epoch?
-    /// With `generation`: an entry that moved on is left by the session's own IDs. False while the
-    /// session's own rejoin is in flight, so that the generation alone decides.
-    package let matchesIdentity: Bool
     package let token: UInt64
 
-    package init(attempt: KeeperAttemptID?, reason: KeeperAttemptEndReason, player: PlayerID, clientID: ClientID,
-                 sessionID: SessionID, generation: Epoch?, matchesIdentity: Bool, token: UInt64) {
-        self.attempt = attempt
+    package init(match: KeeperAttemptEndMatch, reason: KeeperAttemptEndReason, player: PlayerID, clientID: ClientID,
+                 sessionID: SessionID, token: UInt64) {
+        self.match = match
         self.reason = reason
         self.player = player
         self.clientID = clientID
         self.sessionID = sessionID
-        self.generation = generation
-        self.matchesIdentity = matchesIdentity
         self.token = token
     }
 }

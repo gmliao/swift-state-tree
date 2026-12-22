@@ -131,12 +131,17 @@ private struct EndFixture {
         return answer
     }
 
-    /// Posts the end of `client`'s attempt `startKey`, answered under `token`.
-    func end(_ player: String, _ client: String, _ startKey: UInt64, generation: Epoch? = nil, matchesIdentity: Bool = false, token: UInt64) {
+    /// Posts an end of `client`'s session, answered under `token`.
+    func end(_ player: String, _ client: String, _ match: KeeperAttemptEndMatch, token: UInt64) {
         core.keeperBehavior.flowReads?.attemptReplies.register(token, RecordedCredit(token, replies))
         core.post(guaranteed: .ended(KeeperAttemptEnd(
-            attempt: Self.attempt(client, startKey), reason: .sessionEnded, player: PlayerID(player), clientID: ClientID(client),
-            sessionID: SessionID("s-\(client)"), generation: generation, matchesIdentity: matchesIdentity, token: token)))
+            match: match, reason: .sessionEnded, player: PlayerID(player), clientID: ClientID(client),
+            sessionID: SessionID("s-\(client)"), token: token)))
+    }
+
+    /// Posts the end of `client`'s attempt `startKey`, whose join has no reply yet.
+    func end(_ player: String, _ client: String, _ startKey: UInt64, token: UInt64) {
+        end(player, client, .attempt(Self.attempt(client, startKey)), token: token)
     }
 
     /// Whether the core reaches `condition`, checked as its steps end.
@@ -217,7 +222,9 @@ struct AttemptEndByMailTests {
             gate.open()
         }
         #expect(await f.replies.waitFor("7 \(KeeperAttemptReply.End.leftEntry(g1))"))
-        f.end("p2", "c2", 99, generation: g2, token: 8)
+        // By the generation alone: the IDs are another session's, as they may be for a session bound
+        // without a join start. Mutant: the IDs are compared though the generation matches.
+        f.end("p2", "other", .entry(g2, orSessionIDs: false), token: 8)
         #expect(await f.replies.waitFor("8 \(KeeperAttemptReply.End.leftEntry(g2))"))
         if tick { await f.tick() }
         #expect(f.replies.events.count == 4, "\(f.replies.events)")
@@ -271,7 +278,10 @@ struct AttemptEndByMailTests {
         // The table's teardown ran: a credit registered after it is answered at once.
         #expect(f.replies.events.filter { $0.hasPrefix("8 ") } == ["8 replierEnded teardown"])
         // The ended keeper took the mail and answered it in that step too: too late, and counted.
-        guard case .finished = await raceDeadline(.seconds(10), { await f.core.waitForSettle { $0.hasMail ? nil : true } }) else { Issue.record("the mail was never taken"); return }
+        let counted = await raceDeadline(.seconds(10), {
+            while f.counts.afterTeardown == 0 { await Task.yield() } // wall-clock: not time: the table's count has no event to await; bounded by the deadline
+        })
+        guard case .finished = counted else { Issue.record("the late answer was never counted"); return }
         #expect(f.counts.afterTeardown == 1)
     }
 
@@ -286,8 +296,8 @@ struct AttemptEndByMailTests {
         await core.bindOwned()
         core.keeperBehavior.flowReads?.attemptReplies.register(7, RecordedCredit(7, replies))
         core.post(guaranteed: .ended(KeeperAttemptEnd(
-            attempt: EndFixture.attempt("c1", 1), reason: .timedOut, player: PlayerID("p1"), clientID: ClientID("c1"),
-            sessionID: SessionID("s-c1"), generation: nil, matchesIdentity: false, token: 7)))
+            match: .attempt(EndFixture.attempt("c1", 1)), reason: .timedOut, player: PlayerID("p1"), clientID: ClientID("c1"),
+            sessionID: SessionID("s-c1"), token: 7)))
         #expect(await replies.waitFor("7 nothing"))
     }
 
@@ -302,7 +312,7 @@ struct AttemptEndByMailTests {
         try #require(await f.replies.waitFor { $0.count == 2 })
         try await f.join("p1", "c1", 2)
         let new = try #require(await f.generation(of: "p1"))
-        f.end("p1", "c1", 1, generation: old, matchesIdentity: matchesIdentity, token: 8)
+        f.end("p1", "c1", .entry(old, orSessionIDs: matchesIdentity), token: 8)
         #expect(await f.replies.waitFor(matchesIdentity ? "8 \(KeeperAttemptReply.End.leftEntry(new))" : "8 nothing"))
         #expect(await f.generation(of: "p1") == (matchesIdentity ? nil : new))
         await f.keeper.forceShutdown()
