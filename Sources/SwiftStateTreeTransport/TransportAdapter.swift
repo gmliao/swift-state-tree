@@ -1896,10 +1896,6 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         let slot: AnswerSlot<Void>?
     }
 
-    /// A disconnect's owed work (#546 B3-1c PR 4, plan D3, D4), in the commit's handoff: its host
-    /// work is acquired before its task's launch and closed once, when the task exits; the host
-    /// parts of the session's end run here. No core entry and no log here: the task makes them,
-    /// after the handoff (C5).
     /// The player's queued targeted events stamped at `version`, the player's version the end's
     /// apply read before it invalidated the membership (K2, plan D15). Counted at that captured
     /// version, not the live one: the invalidate moved the player's version on, so a live read
@@ -1908,6 +1904,10 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         events.currentPlayerEventCount(for: playerID) { player, stamped in player == playerID && stamped == version }
     }
 
+    /// A disconnect's owed work (#546 B3-1c PR 4, plan D3, D4), in the commit's handoff: its host
+    /// work is acquired before its task's launch and closed once, when the task exits; the host
+    /// parts of the session's end run here. No core entry and no log here: the task makes them,
+    /// after the handoff (C5).
     private func startDisconnect(_ end: DisconnectEnd) -> DisconnectRun {
         let work = beginHostWork(category: .leave)
         let facts = end.facts

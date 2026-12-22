@@ -38,7 +38,8 @@ struct MembershipCanonicalOrderTests {
 /// #546 B3-1c PR 4 plan D15: a disconnect's dropped player events are counted at the player's
 /// version its end captured, before the invalidate. A player with two sessions can't be built
 /// through joins (a second join supersedes the first), so the state is built in `AdapterSessions`
-/// directly, with the queue as `EventSendingPipeline` stamps it.
+/// directly, with the queue as `EventSendingPipeline` stamps it. The row pins the count's helper,
+/// not its call: `startDisconnect` passing a live version stays green here.
 @Suite("Disconnect dropped player events (D15)")
 struct DisconnectDroppedPlayerEventsTests {
     @Test("D15: counted at the captured version with a surviving member; the live version counts none")

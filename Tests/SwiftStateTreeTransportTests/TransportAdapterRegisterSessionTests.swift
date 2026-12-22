@@ -1488,6 +1488,9 @@ struct DisconnectFlowRowsTests {
         let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         try #require(await leave.waitForArrivals(1), "control: the leave never held")
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        // Both orders end with the join's own first sync, which marks the sync cache again. So the
+        // second order lets the join finish first: nothing after the old leave's completion can
+        // restore what a wrong clear took.
         let join = Task { [s2, c2, p1] in
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a reconnect beside the held leave
                 playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
@@ -1500,17 +1503,25 @@ struct DisconnectFlowRowsTests {
             keeperJoin.open()
         } else {
             keeperJoin.open()
+            try #require(await withinHangBound { _ = try? await join.value }, "the reconnect's join waited for the held leave")
+            try #require(await f.adapter.membershipSessionIDs(for: p1) == [s2], "control: s2 isn't the bound survivor before the old leave goes on")
+            try #require(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "control: no sync cache before the old leave goes on")
             leave.open()
             await disconnect.value
+            // D4, read before anything can sync again: the old leave's completion re-reads the
+            // player's live sessions, finds s2, and keeps the player's state. Mutant: clear
+            // unconditionally, in `leaveCompleted` and in the flush's own re-read (K2-M1). Only
+            // this check sees it: leave first, the clear is due, and the slot's release re-reads
+            // the sessions itself.
+            #expect(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "the old leave's clear took the bound survivor's sync cache")
         }
         #expect(try await join.value != nil, "the reconnect's join was refused")
         #expect(await f.adapter.membershipSessionIDs(for: p1) == [s2], "the player isn't bound to s2 alone")
         #expect(await f.entrySessionID(of: p1) == s2, "the old leave took the reconnect's entry")
         #expect(await f.adapter.isJoined(sessionID: s2))
-        // D4: the old leave's completion re-reads the player's live sessions, finds s2, and keeps
-        // the player's state. Mutant: clear unconditionally in `leaveCompleted`.
-        #expect(await f.adapter.getPlayerSlot(for: p1) != nil, "the old leave's clear took the bound survivor's slot")
-        #expect(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "the old leave's clear took the bound survivor's sync cache")
+        // Both orders end with the player's state in place.
+        #expect(await f.adapter.getPlayerSlot(for: p1) != nil, "the player has no slot")
+        #expect(await f.adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(p1), "the player has no sync cache")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
@@ -1562,6 +1573,63 @@ struct DisconnectFlowRowsTests {
         #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
         #expect(await f.keeper.currentState().leaves == 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// #546 B3-1c PR 4 plan D13: a settle waiter registered before the commit. At every settle
+    /// evaluation from the commit until the owed work ends, the disconnect is either pending in
+    /// the model or outstanding as host work, so no settle can pass over it: held at the owed
+    /// task's first entry, held at the keeper's leave, and at the end. Mutants: drop
+    /// `pendingDisconnectTransfers` from `harnessSettle` (it settles at the held first entry);
+    /// begin no host work for the leave (the waiter answers while the leave is held).
+    @Test("D13: every settle evaluation from the commit to the work's end sees the disconnect", arguments: [true, false])
+    func settleSeesTheDisconnect(joined: Bool) async throws {
+        let f = await RegisterSessionFixture()
+        let port = AdapterTestPort(adapter: f.adapter)
+        if joined { try await f.libraryJoin(s1, c1, as: p1) } else { await f.adapter.onConnect(sessionID: s1, clientID: c1) }
+        let entry = TestGate(), leave = TestGate()
+        defer { entry.open(); leave.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectEndsEntry, arrival: 1) { await entry.arrive() }.hook)
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+
+        let trace = LeaveSettleTrace()
+        let watch = Task { await port.observeLeaveSettle { trace.note($0) } }
+        await trace.waitForFirst()
+        #expect(trace.views.allSatisfy { $0.decided == 0 }, "control: the waiter registered after the commit")
+        let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+
+        try #require(await entry.waitForArrivals(1), "control: the owed task never reached its first entry")
+        #expect(!trace.ended, "a settle evaluation missed the committed disconnect: \(trace.views)")
+        #expect(trace.views.contains { $0.decided == 1 && $0.pending == 1 }, "control: no evaluation saw the pending end: \(trace.views)")
+        #expect(await port.settleNow == nil, "the harness settled before the owed task's first entry")
+        entry.open()
+        if joined {
+            try #require(await leave.waitForArrivals(1), "control: the leave never held")
+            #expect(!trace.ended, "a settle evaluation missed the held leave: \(trace.views)")
+            #expect(trace.views.contains { $0.decided == 1 && $0.pending == 0 && $0.outstanding == 1 }, "control: no evaluation saw the acknowledged end: \(trace.views)")
+            leave.open()
+        }
+        #expect(await withinHangBound { await disconnect.value }, "the caller never returned")
+        #expect(await withinHangBound { await watch.value }, "no evaluation saw the work's end: \(trace.views)")
+        #expect(await f.keeper.currentState().leaves == (joined ? 1 : 0))
+        #expect(await port.settleNow == .settled)
+    }
+
+    /// The settle evaluations a D13 row saw, in order; it ends at the first one after the commit
+    /// with neither a pending end nor host work outstanding.
+    final class LeaveSettleTrace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [AdapterTestPort.LeaveSettleView] = []
+        private var over = false
+        private let first = AsyncStream<Void>.makeStream()
+        func note(_ view: AdapterTestPort.LeaveSettleView) -> Bool {
+            let ends = view.decided > 0 && view.pending == 0 && view.outstanding == 0
+            lock.withLock { seen.append(view); over = over || ends }
+            first.continuation.finish()
+            return ends
+        }
+        func waitForFirst() async { for await _ in first.stream {} }
+        var views: [AdapterTestPort.LeaveSettleView] { lock.withLock { seen } }
+        var ended: Bool { lock.withLock { over } }
     }
 
     /// #546 B3-1c PR 4 plan D14, the delayed key-only cleanup: a playerless disconnect's owed

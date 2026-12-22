@@ -170,6 +170,39 @@ package struct AdapterTestPort: Sendable {
         _ = await adapter.waitForSettle { $0.hostWork[.leave].outstanding == 0 ? true : nil }
     }
 
+    /// What one settle evaluation sees of the disconnects' owed work (plan D13).
+    package struct LeaveSettleView: Equatable, Sendable {
+        /// Disconnects whose `detach` committed.
+        package let decided: Int
+        /// Committed ends whose first answered entry hasn't run (`pendingDisconnectTransfers`).
+        package let pending: Int
+        /// Their host work outstanding (`HostWorkCategory.leave`).
+        package let outstanding: Int
+    }
+
+    /// Runs `observe` at every settle evaluation until it returns true (plan D13). The waiter is
+    /// registered in the actor job of the first evaluation, before any other adapter call.
+    package func observeLeaveSettle(until observe: @escaping @Sendable (LeaveSettleView) -> Bool) async {
+        _ = await Self.observeLeaveSettle(adapter, observe)
+    }
+
+    private static func observeLeaveSettle(_ adapter: isolated TransportAdapter, _ observe: @escaping @Sendable (LeaveSettleView) -> Bool) async -> Bool? {
+        await adapter.waitForSettle { view in
+            let machine = view.machine
+            return observe(LeaveSettleView(decided: machine.disconnectsDecided, pending: machine.pendingDisconnectTransfers,
+                                           outstanding: view.hostWork[.leave].outstanding)) ? true : nil
+        }
+    }
+
+    /// `harnessSettle`'s answer now, without waiting: nil when the core isn't settled.
+    package var settleNow: AdapterSettleOutcome? {
+        get async { await Self.settleNow(adapter) }
+    }
+
+    private static func settleNow(_ adapter: isolated TransportAdapter) async -> AdapterSettleOutcome? {
+        await adapter.waitForSettle { view -> AdapterSettleOutcome?? in .some(AdapterMachine.harnessSettle(view)) } ?? nil
+    }
+
     /// Disconnects whose `detach` committed (`AdapterMachine.disconnectsDecided`).
     package var disconnectsDecided: Int {
         get async { await Self.read(adapter) { $0.disconnectsDecided } }
