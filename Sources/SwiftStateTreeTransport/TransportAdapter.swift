@@ -7275,6 +7275,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     }
 
     func flushActionAnswer(_ context: AdapterMachine.ActionContext, _ outcome: Result<InputOutcome, any Error>) {
+        let probeEnded = isEnded(context.sessionID), probeInbound = isInboundClosed(context.sessionID)
+        probe1312aRecord("flush stepPassed=\(context.probeStepPassed) ended=\(probeEnded) inboundClosed=\(probeInbound)\(context.probeStepPassed && (probeEnded || probeInbound) ? " GAP" : "")")
         guard !actionOutboundEnded(context.sessionID) else {
             staleActionAnswersDropped += 1
             return

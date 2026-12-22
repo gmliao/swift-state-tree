@@ -12,6 +12,8 @@ extension AdapterMachine {
         let clientID: ClientID
         let ticket: SenderTicket
         let start: ContinuousClock.Instant
+        /// PROBE-1312a (temporary): the step's view of the session at the emit.
+        var probeStepPassed: Bool = true
     }
 
     @PlainData
@@ -79,6 +81,9 @@ extension AdapterMachine {
     ) {
         // Encoding itself can close the land's output gate. Fence it as well as the send.
         if let instance = actions[id], !instance.connectionEnded, turn.isLive(.action(id)) {
+            var context = context
+            context.probeStepPassed = !sessions.ended.contains(context.sessionID) && !sessions.inboundClosed.contains(context.sessionID)
+            probe1312aRecord("emit stepPassed=\(context.probeStepPassed)")
             turn.emit(.actionAnswer(context, outcome), for: .action(id))
         }
         retireAction(id, &turn)
@@ -126,4 +131,10 @@ extension AdapterMachine {
         }
         return ids.count
     }
+}
+
+// PROBE-1312a (temporary, not for commit).
+func probe1312aRecord(_ line: String) {
+    guard let path = ProcessInfo.processInfo.environment["PROBE_1312A_LOG"], let h = FileHandle(forWritingAtPath: path) else { return }
+    h.seekToEndOfFile(); h.write((line + "\n").data(using: .utf8)!); h.closeFile()
 }
