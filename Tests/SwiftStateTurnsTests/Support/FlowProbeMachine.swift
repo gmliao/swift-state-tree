@@ -352,12 +352,15 @@ struct FlowProbeMachine: FlowHost {
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
 
     /// #1746: a conversation's answer, its instance's own outcome: "reply <token> answered <value>",
-    /// or "refused" / "failed" with the reason.
-    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> String {
+    /// or "refused" / "failed" with the reason. #1767: the two flows of c13, "Join" and "Leave",
+    /// put their name after the token, as a host with two answering flows would; the other rows'
+    /// answers stay as they were.
+    static func conversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> String {
+        let named = flow == "Join" || flow == "Leave" ? " \(flow)" : ""
         switch answer {
-        case .done(let value): "reply \(token) answered \(value)"
-        case .refused(let error): "reply \(token) refused \(error)"
-        case .failed(let error): "reply \(token) failed \(error)"
+        case .done(let value): return "reply \(token)\(named) answered \(value)"
+        case .refused(let error): return "reply \(token)\(named) refused \(error)"
+        case .failed(let error): return "reply \(token)\(named) failed \(error)"
         }
     }
 

@@ -86,4 +86,19 @@ struct ReplyCreditTokenTests {
         #expect(mailbox.replyBackstopCount == 2)
         #expect(Set(mailbox.removeAll()) == [TokenMail(reply: .ended(.released), for: keptA), TokenMail(reply: .ended(.released), for: keptG)])
     }
+
+    #if DEBUG
+    /// On the cloud only (an exit test; the dev Mac runs no trap probes). The table's own second
+    /// reply for a token finds no credit and posts nothing (`ReplyCreditTableTests` rt2); this is
+    /// the credit's guard under it: one credit can't post two replies.
+    @Test("a second reply through one credit stops the process")
+    func secondReplyTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let mailbox = TurnMailbox<TokenMail>(capacity: 1, replyCreditLimit: 1)
+            let credit = mailbox.reserveReply(wake: {})!
+            credit.post(.done(1))
+            credit.post(.done(2))
+        }
+    }
+    #endif
 }

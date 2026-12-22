@@ -1483,7 +1483,7 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed?
     /// #1746 §6.2: the owed answer for `token`, its instance's own outcome: a value, or a
     /// refusal or failure with its reason. Default: nil (the terminal reply stands in).
-    static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed?
+    static func flowConversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> Owed?
     /// What a worker's value act gets from the host's actor (`FlowFenceHost.Access`, D64): a
     /// non-`Sendable` value with the operations the host allows a worker. `Never` for a host
     /// whose workers only use the plain act.
@@ -1734,7 +1734,7 @@ extension FlowHost {
 
     package static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed? { nil }
 
-    package static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed? { nil }
+    package static func flowConversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> Owed? { nil }
 
     /// #1736: the reply tokens `owes` carries; empty for a host without conversations.
     static func flowReplyTokens(_ owes: [Owed]) -> Set<UInt64> {
@@ -3444,7 +3444,7 @@ extension FlowHost {
                 // nothing more for the token.
                 staging.handoffs.append(FlowHandoff(conversation: token, reply: answer))
             } else if !kind.isFramework, !mutant(.conversationAnswerOff),
-                      let owe = Self.flowConversationAnswer(token: token, answer) {
+                      let owe = Self.flowConversationAnswer(token: token, flow: Self.flowDefinitions(turn.behavior)[record.definition].name, answer) {
                 // The instance's own outcome answers it: a value, or a refusal with its reason.
                 staging.conversationAnswers.append((token, owe))
             } else {
@@ -4425,7 +4425,10 @@ package protocol ConversationReplier: FlowHost {
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> Owed
     /// The owed answer for `token`, its instance's own outcome: a value, or a refusal or failure
     /// with its reason (#1746 §6.2). The engine's own exits owe the terminal reply instead.
-    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed
+    /// `flow` is the ended instance's definition, by its name (`FlowDefinition.name`): a host
+    /// whose flows answer conversations with one reply type tells them apart by it, not by the
+    /// answer's error, which two flows can share (#1767).
+    static func conversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> Owed
 }
 
 extension ConversationReplier {
@@ -4435,8 +4438,8 @@ extension ConversationReplier {
         conversationTerminalReply(token: token, end: end)
     }
 
-    package static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed? {
-        conversationAnswer(token: token, answer)
+    package static func flowConversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> Owed? {
+        conversationAnswer(token: token, flow: flow, answer)
     }
 
     /// Begins `definition` with no caller for a conversation's request (#1736 §5.4): the

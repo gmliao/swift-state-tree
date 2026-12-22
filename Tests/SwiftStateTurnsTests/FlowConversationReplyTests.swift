@@ -202,6 +202,26 @@ struct FlowConversationReplyTests {
         #expect(gotRefused == ["reply 8 failed refused(1)"])
     }
 
+    /// #1767 (Code-1's case, in the core's form): two flows answer conversations with one reply
+    /// type, and their exit bodies answer with the same error (a land's own `CanJoin` throwing
+    /// the error that is also the leave's drain answer). The answer names the flow that ended, so
+    /// each token gets its own flow's reply. Mutant: the exit passes another definition's name.
+    @Test("c13: two flows refusing with the same error: each conversation's answer names its own flow")
+    func answerNamesItsFlow() async {
+        func refusing(_ name: String) -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
+            ended(FlowProbeMachine.flow(name, trigger: Int.self)
+                .validate("commit", yields: Int.self, commits: .replies) { _, value in
+                    value >= 0 ? .refuse(ProbeRefusal.landShuttingDown) : .accept(())
+                } apply: { model, value, _ in
+                    model.committed.append(value)
+                    return FlowOwing(value, owes: [])
+                })
+        }
+        let actor = FlowProbeActor([refusing("Join").definition, refusing("Leave").definition])
+        let got = await owed(actor, after: .converse(definition: 0, value: 1, token: 7), .converse(definition: 1, value: 1, token: 8))
+        #expect(got == ["reply 7 Join failed landShuttingDown", "reply 8 Leave failed landShuttingDown"])
+    }
+
     @Test("c9: an instance with no token owes no terminal reply on any exit")
     func noTokenNoTerminal() async {
         let refusing = FlowProbeActor([replier(owes: [], refuses: true).definition])
