@@ -1,0 +1,52 @@
+# commit 19c59464c02c03359f45115abcee9872d6af1aba · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) (that commit with 1b-4's sources on top; macOS, debug)
+
+SwiftStateTreeTests, less PrologueR2RowsTests and PrologueR3RowsTests: Test run with 1924 tests in 231 suites failed after 128.603 seconds with 81 issues (including 6 known issues).
+red rows: 24
+[input name] 1
+  KeeperCoreDifferentialTests: "A tickless [join, shutdown] batch whose join report is refused emits the failure's teardown, not an ordinary drain start (Review r1 on #969, MF3): the teardown runs before the stop goes on, which then joins it"
+[caller's cancel] 13
+  KeeperCoreDifferentialTests: "MF2 (b): a join cancelled after CanJoin's resolvers, before J2b inserts, is void: J2 and J2b run in the CanJoin resolvers' completion step, whose flag check voids it, on the test core and on a live keeper (4d-5)"
+  KeeperCoreDifferentialTests: "MF2 (c): a join cancelled while its kick's OnLeave resolver runs is void, and the kicked entry's OnLeave is applied, on the test core and on a live keeper (4d-5)"
+  KeeperCoreDifferentialTests: "The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)"
+  KeeperCoreDifferentialTests: "The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)"
+  KeeperCoreDifferentialTests: "The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)"
+  KeeperJoinFlowTests: "A join cancelled while its resolvers run: CancellationError, nobody inserted, no row left (Review's c1)"
+  KeeperJoinFlowTests: "v1: a void set after an in-step take's scan read the flags is carried by its own mail"
+  KeeperJoinFlowTests: "v2: a void set after a mail step's scan read the flags is carried by its own mail"
+  KeeperJoinFlowTests: "v3: a void between the clear and the scan is seen by that scan, with at most one extra wake"
+  KeeperJoinFlowTests: "v4: a void before the re-arm is seen by the scan, and the next void still posts"
+  KeeperJoinFlowTests: "v5: with the ordinary slots full, the void still lands in its credited slot"
+  KeeperJoinFlowTests: "v6: a cancelled takeover parked on the leave is answered by its void alone"
+  ResolverDeadlineTests: "A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang"
+[type of the error thrown] 10
+  KeeperJoinFlowTests: "3: a tickless join whose admission notes a failure: landClosed, and OnJoin doesn't run (#161)"
+  KeeperJoinFlowTests: "Case 12: a drain with an unnumbered join pending drops it and answers landClosed"
+  KeeperPlayerServicesTests: "A session join whose OnJoin resolver fails rolls the table back with its entry"
+  KeeperTurnSkeletonTests: "A draft factory's re-entry in an input turn's sync phase ends the land in that turn"
+  KeeperTurnSkeletonTests: "A re-entry at a join's report ends the land and answers the join landClosed"
+  KeeperTurnSkeletonTests: "A re-entry at any port call of an input turn ends the land in that call"
+  ResolverDeadlineTests: "A timed-out resolver that honours cancellation is cancelled: the abandoned gauge comes down without a release"
+  ResolverDeadlineTests: "A CanJoin resolver stuck past the deadline counts as an abandoned CanJoin group (F-d)"
+  ResolverDeadlineTests: "An OnJoin resolver stuck past the deadline: the join fails, no player is left, and the keeper takes the next join"
+  ResolverDeadlineTests: "An OnJoin resolver that throws (no deadline): no player is left, and the empty land is still destroyed"
+
+SwiftStateTreeTransportTests: Test run with 1576 tests in 251 suites failed after 125.688 seconds with 48 issues (including 1 known issue).
+red rows: 16
+[type of the error thrown] 6
+  CollidingKeysTests: "A synced map whose keys collide ends the land with syncConversion, naming the field; its session closes with 4016"
+  JoinEndFailureTests: "A CanJoin that throws its own error: the caller gets the identical object, and the adapter keeps none after"
+  JoinEndFailureTests: "An OnJoin resolver that throws: nothing inserted, no OnJoin or OnLeave, no player left"
+  JoinEndFailureTests: "M-1: a CanJoin that throws a DecodingError: the caller gets that DecodingError, and nothing is kept"
+  JoinStartCommitTests: "The fixture covers the transfer from keeper to join answer"
+  TransportAdapterSyncLagTests: "A join whose first view doesn't encode ends the land: 4016, never 4012, no retry (#535 row 13)"
+[caller's cancel] 10
+  JoinStartCommitTests: "A cancelled join held for its tick stays the keeper's until the tick, then its answer is busy until posted"
+  JoinStartCommitTests: "A join its own begin ends is never the keeper's: the reply is its answer's one transfer"
+  LandRouterJoinTimeoutTests: "A held OnJoin resolver: the budget voids the join, but the client is answered only after the resolver returns"
+  LandRouterJoinTimeoutTests: "Tick land, frozen: the budget voids the join, but the client is answered only after the resume and a tick"
+  LandRouterJoinTimeoutTests: "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before"
+  TakeoverRetiresOldSessionTests: "A routed takeover whose connection drops while it waits for the leave's tick: the join ends before that tick, and the player has no session, entry or slot"
+  TakeoverRetiresOldSessionTests: "The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick"
+  TakeoverRetiresOldSessionTests: "The budget ends while CanJoin's resolver runs: the join is answered the timeout once its resolver ends, whether the handler or the timer comes first"
+  TickJoinWaitAdapterTests: "a disconnect while the join waits for its tick voids the join: no member, and the client gets nothing more"
+  TransportAdapterRegisterSessionTests: "R2-h: joinDeadline first: the start leaves its session's queue, and the owner's release hands the lane to the next item"

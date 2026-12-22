@@ -6715,7 +6715,7 @@ extension KeeperModel {
         fold: PendingFold?,
         foldStart: ContinuousClock.Instant?,
         flowInputTurn: (inout KeeperModel, inout KeeperFlowFrame, KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition,
-        sendFlowReply: (InputID, Result<KeeperReply, any Error>) -> Void
+        sendFlowReply: (KeeperFlowReply) -> Void
     ) -> KeeperTickTurnOutput {
         // No port: no fold to report and no sync phase; the tick's events and sync request are
         // still taken below and recorded, so the collector is drained (#546 L2d). A sync folded
@@ -7635,7 +7635,7 @@ extension KeeperModel {
         removingFromQueue: Bool,
         preparedRecordBytes: [Int64: Result<Data, any Error>],
         flowInputTurn: (inout KeeperModel, inout KeeperFlowFrame, KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition,
-        sendFlowReply: (InputID, Result<KeeperReply, any Error>) -> Void
+        sendFlowReply: (KeeperFlowReply) -> Void
     ) -> KeeperInputTurnOutcome {
         side.probe?("turn-begin")
         side.probe?("input-batch-\(batch.count)")

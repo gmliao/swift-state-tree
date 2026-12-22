@@ -31,6 +31,9 @@ struct KeeperMembership {
     /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
     /// resolvers start only after that OnLeave's write.
     private(set) var leavesInFlight: [PlayerID: Epoch] = [:]
+    /// The transport was detached, and the table of the attempts' replies ended with it (#546
+    /// 1b-4): a mailed join that steps from now on begins nothing, since its reply is given.
+    private(set) var attemptRepliesEnded: Bool = false
     /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
     /// (`joinAttemptNumbers`): each one's requested player.
     private(set) var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
@@ -48,6 +51,8 @@ struct KeeperMembership {
     private(set) var leaveDrops: KeeperLeaveDrops = KeeperLeaveDrops()
 
     // MARK: Attempts
+
+    mutating func endAttemptReplies() { attemptRepliesEnded = true }
 
     /// The next join attempt's number.
     mutating func takeAttemptNumber() -> UInt64 {

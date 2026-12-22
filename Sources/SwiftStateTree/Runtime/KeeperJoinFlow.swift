@@ -230,8 +230,8 @@ struct KeeperJoinResolverInputs: Sendable {
 /// The call's non-plain parts, under its attempt number in `KeeperFlowReads` (Review on 5b-2b-1,
 /// c1–c3).
 struct KeeperJoinCallRow: Sendable {
-    /// The join's caller, whose cancel flag goes with the row.
-    let caller: InputID
+    /// The join's caller, whose cancel flag goes with the row; nil for a mailed join.
+    let caller: InputID?
     let services: LandServices
     let inserted: (@Sendable () -> Void)?
     /// An attached harness's mark that the join's reply is fixed (#1154 D3, P8): called in the
@@ -256,7 +256,7 @@ enum KeeperJoinResolverInputsTake {
 extension KeeperFlowReads {
     /// Registers the join's row and its caller's flag, before its begin.
     func registerJoin(_ attempt: UInt64, _ row: KeeperJoinCallRow, cancelled: @escaping @Sendable () -> Bool) {
-        setCallerFlag(row.caller, cancelled)
+        if let caller = row.caller { setCallerFlag(caller, cancelled) }
         withJoinRows { $0[attempt] = row }
     }
 
@@ -301,7 +301,7 @@ extension KeeperFlowReads {
         // Once the land drains, a kept row goes too: the drain answers the join, and a run that
         // starts later finds no row and the drain flag set (`takeResolverInputs`).
         let ending = drainFlag.isSet
-        let ended: [(InputID, (@Sendable () -> Void)?)] = withJoinRows { rows in
+        let ended: [(InputID?, (@Sendable () -> Void)?)] = withJoinRows { rows in
             if ending {
                 for (attempt, row) in rows where row.endedBeforeTake { rows[attempt] = nil }
             }
@@ -316,7 +316,7 @@ extension KeeperFlowReads {
             return ended.map { ($0.value.caller, $0.value.replied) }
         }
         for (caller, replied) in ended {
-            setCallerFlag(caller, nil)
+            if let caller { setCallerFlag(caller, nil) }
             // In the step that answered the join, outside the rows' lock.
             replied?()
         }
@@ -674,9 +674,13 @@ extension KeeperModel {
         // `landShuttingDown`, as main's. A failure found in the mailbox: a tickless join answers
         // at the batch's end, so it gets main's `landClosed` (#162 (6)); a tick land's gets
         // `landShuttingDown`.
-        let reentered = FlowHandoff(caller: handoff.caller, reply: .refused(JoinError.landShuttingDown))
+        /// The refusal for whoever the join answers: a mailed one whose session was admitted names
+        /// its entry.
+        func refusal(_ cause: any Error, admitted: Bool) -> FlowHandoff {
+            guard admitted, case .conversation = handoff.target else { return handoff.replying(.refused(cause)) }
+            return handoff.replying(.refused(KeeperJoinFailedAfterAdmission(entry: committed.entryGeneration, refusal: .init(cause))))
+        }
         let mailboxRefusal: any Error = behavior.isTickless ? LandInputRejection.landClosed : JoinError.landShuttingDown
-        let refused = FlowHandoff(caller: handoff.caller, reply: .refused(mailboxRefusal))
         let call = committed.call
         // OnJoin's input is the join's own input turn: it takes the flow item's sequence, which
         // the item took when its result was appended, so the join uses one number, as on main.
@@ -691,13 +695,18 @@ extension KeeperModel {
                 port.admitJoiningSessionInStep(playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID, joinSequence: joinSequence, entryGeneration: committed.entryGeneration, recordsSyncStream: recordsSyncStream)
             }) {
             case .reentered:
-                return .refused(reentered)
+                // The port's answer is dropped, so `admitted: false` isn't known: the port may
+                // have admitted the session before it re-entered. A mailed join's reply then
+                // names no entry; the adapter knows from its own record that it admitted one.
+                return .refused(refusal(JoinError.landShuttingDown, admitted: false))
             case let .answered(answer):
                 if !answer.syncStreamDrafts.isEmpty {
                     // The drafts' factories report too (fact 3); 5b-2b-2 stages the clear marker.
                     let before = behavior.reentrySentinel.reentryViolations
                     recordSyncStream(behavior, side, answer.syncStreamDrafts)
-                    if behavior.reentrySentinel.reentryViolations != before { return .refused(reentered) }
+                    if behavior.reentrySentinel.reentryViolations != before {
+                        return .refused(refusal(JoinError.landShuttingDown, admitted: answer.admission.isAdmitted))
+                    }
                 }
                 admission = answer.admission
             }
@@ -705,7 +714,7 @@ extension KeeperModel {
         // The #161 re-read after the admission: a failure posted meanwhile (the admission's own
         // gate close) is taken first (#1335 F5-0). After the engine's entry, so the take is lent.
         takeFailureMail(&side)
-        if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
+        if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refusal(mailboxRefusal, admitted: admission.isAdmitted)) }
         if let joinSequence {
             let lifecycle = PendingLifecycleItem(
                 sequence: joinSequence, kind: .join, playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID,
@@ -715,9 +724,9 @@ extension KeeperModel {
             applyLifecycleItem(behavior, &side, lifecycle, executingTickId: executingTickId, into: &applied)
             joinResults.append(JoinInputResult(sequence: joinSequence))
             takeFailureMail(&side)
-            if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
+            if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refusal(mailboxRefusal, admitted: admission.isAdmitted)) }
         }
         let answer = KeeperJoinFlowAnswer.committed(committed, admitted: admission.isAdmitted)
-        return .answer(FlowHandoff(caller: handoff.caller, reply: .done(answer)))
+        return .answer(handoff.replying(.done(answer)))
     }
 }

@@ -33,15 +33,37 @@ private struct EndState: StateNodeProtocol {
 
 private enum LeaveShape: String, CaseIterable, Sendable { case none, plain, resolver }
 
+/// What the land's own CanJoin does: `everyTenth` denies the players whose number ends in 0;
+/// `leavesAnswer` throws the error a leave's drain answers with.
+private enum CanJoinShape: Sendable { case none, everyTenth, leavesAnswer, banned, otherError, cancelled, wrappedCancel }
+
+private struct LandsOwnError: Error {}
+
 private struct LandShape: Sendable {
     var tick = false
     var leave = LeaveShape.plain
     var joinResolver = false
+    var canJoin = CanJoinShape.none
+    var maxPlayers: Int?
 }
 
 private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
     Land("attempt-end", using: EndState.self) {
+        if let most = shape.maxPlayers { AccessControl { MaxPlayers(most) } }
         Rules {
+            if shape.canJoin != .none {
+                CanJoin { (_: EndState, session: PlayerSession, _: LandContext) throws -> JoinDecision in
+                    switch shape.canJoin {
+                    case .leavesAnswer: throw LandInputRejection.landClosed
+                    case .banned: throw JoinError.banned
+                    case .otherError: throw LandsOwnError()
+                    case .cancelled: throw CancellationError()
+                    case .wrappedCancel: throw ResolverExecutionError.resolverFailed(name: "R", underlyingError: CancellationError())
+                    case .none, .everyTenth: break
+                    }
+                    return session.playerID.hasSuffix("0") ? .deny(reason: "tenth") : .allow
+                }
+            }
             if shape.joinResolver {
                 OnJoin(resolvers: EndJoinResolver.self) { state, _, ctx in
                     state.log.append("join \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)")
@@ -62,21 +84,6 @@ private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
     }
 }
 
-/// A reply credit that records what happens to it, in place of the adapter's mailbox.
-private final class RecordedCredit: ReplyCredit<KeeperAttemptReply>, @unchecked Sendable {
-    let log: EventLog
-    init(_ token: UInt64, _ log: EventLog) { self.log = log; super.init(token: token) }
-    override func accept() { log.append("\(token) accepted") }
-    override func post(_ reply: KeeperAttemptReply) {
-        switch reply {
-        case let .end(end): log.append("\(token) \(end)")
-        case let .join(join): log.append("\(token) unexpected \(join)")
-        case let .replierEnded(end): log.append("\(token) replierEnded \(end)")
-        }
-    }
-    override func cancel() { log.append("\(token) cancelled") }
-}
-
 /// A live keeper, joins named by an attempt, and ends by mail.
 private struct EndFixture {
     let keeper: LandKeeper<EndState>
@@ -85,18 +92,29 @@ private struct EndFixture {
     let replies = EventLog()
 
     /// `gate` holds the land's resolvers.
-    init(_ shape: LandShape = LandShape(), records: Bool = false, gate: TestGate? = nil) async throws {
+    init(_ shape: LandShape = LandShape(), records: Bool = false, gate: TestGate? = nil, transport: (any LandKeeperTransport)? = nil) async throws {
         self.shape = shape
         let landID = "attempt-end:\(UUID().uuidString)"
         if let gate { EndGates.set(gate, "join \(landID)"); EndGates.set(gate, "leave \(landID)") }
         keeper = LandKeeper<EndState>( // keeper-entry: allow the rows post the attempt's end to the core, which no harness call does
             definition: makeEndLand(shape), initialState: EndState(), enableLiveStateHashRecording: records, autoStartLoops: false,
-            landID: landID)
+            landID: landID, transport: transport)
         await keeper.awaitInitialization()
         core = try #require(keeper.liveTurns)
     }
 
     static func attempt(_ client: String, _ startKey: UInt64) -> KeeperAttemptID { KeeperAttemptID(sessionID: SessionID("s-\(client)"), startKey: startKey) }
+
+    static func message(_ player: String, _ client: String, _ startKey: UInt64, admits: Bool = false, routerAttempt: UInt64? = nil, token: UInt64) -> KeeperAttemptMail {
+        .requested(KeeperAttemptJoin(attempt: attempt(client, startKey), session: PlayerSession(playerID: player, isVerified: true),
+                                     clientID: ClientID(client), services: LandServices(), admitThroughTransport: admits, routerAttempt: routerAttempt), token: token)
+    }
+
+    /// Posts the join of attempt `startKey`, answered under `token`.
+    func mailJoin(_ player: String, _ client: String, _ startKey: UInt64, admits: Bool = false, routerAttempt: UInt64? = nil, token: UInt64) {
+        guard case let .requested(join, _) = Self.message(player, client, startKey, admits: admits, routerAttempt: routerAttempt, token: token) else { return }
+        keeper.postAttemptJoin(join, reply: RecordedCredit(token, replies))
+    }
 
     /// Sends the join of attempt `startKey` and returns its call.
     func beginJoin(_ player: String, _ client: String, _ startKey: UInt64) -> Task<String, Never> {
@@ -133,10 +151,9 @@ private struct EndFixture {
 
     /// Posts an end of `client`'s session, answered under `token`.
     func end(_ player: String, _ client: String, _ match: KeeperAttemptEndMatch, token: UInt64) {
-        core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(token, replies))
-        core.post(guaranteed: .ended(KeeperAttemptEnd(
+        keeper.postAttemptEnd(KeeperAttemptEnd(
             match: match, reason: .sessionEnded, player: PlayerID(player), clientID: ClientID(client),
-            sessionID: SessionID("s-\(client)"), token: token)))
+            sessionID: SessionID("s-\(client)")), reply: RecordedCredit(token, replies))
     }
 
     /// Posts the end of `client`'s attempt `startKey`, whose join has no reply yet.
@@ -297,7 +314,7 @@ struct AttemptEndByMailTests {
         core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(7, replies))
         core.post(guaranteed: .ended(KeeperAttemptEnd(
             match: .attempt(EndFixture.attempt("c1", 1)), reason: .timedOut, player: PlayerID("p1"), clientID: ClientID("c1"),
-            sessionID: SessionID("s-c1"), token: 7)))
+            sessionID: SessionID("s-c1")), token: 7))
         #expect(await replies.waitFor("7 nothing"))
     }
 
@@ -335,7 +352,7 @@ struct AttemptEndByMailTests {
     }
 
     /// k8, k9 and k13: p1's leave has been applied and its record is held; p2's is still pending.
-    @Test("k13: the core's end leaves an applied leave to its record, and answers a pending one landClosed")
+    @Test("k13 by mail: the core's end keeps the credit of an applied leave for its record, and answers a pending one landClosed")
     func theCoresEnd() async throws {
         let f = try await EndFixture(records: true)
         try await f.join("p1", "c1", 1)
@@ -423,4 +440,393 @@ struct AttemptEndByMailTests {
         #expect(f.counts == .init())
         await f.keeper.forceShutdown()
     }
+}
+
+/// The mail's order from inside a step (#1746 q3-6): posts what it's told while the keeper steps.
+private extension LiveLandTurns {
+    func postInOneSegment(_ mails: [KeeperAttemptMail]) { for mail in mails { post(guaranteed: mail) } }
+}
+
+@Suite("#546 1b-4: an attempt's join by mail", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+struct AttemptJoinByMailTests {
+    private typealias Join = KeeperAttemptReply.Join
+
+    @Test("a mailed join is accepted, inserted and answered once, with its entry", arguments: [false, true])
+    func joins(tick: Bool) async throws {
+        let f = try await EndFixture(LandShape(tick: tick))
+        f.mailJoin("p1", "c1", 1, token: 7)
+        if tick {
+            try #require(await f.reached { $0.pendingItems.count == 1 })
+            #expect(f.replies.events == ["7 accepted"])
+            await f.tick()
+        }
+        #expect(await f.replies.waitFor { $0.count == 2 })
+        let g = try #require(await f.generation(of: "p1"))
+        #expect(f.replies.events == ["7 accepted", "7 \(Join.inserted(g, admitted: false))"])
+        #expect(await f.log() == ["join p1 c1"])
+        f.end("p1", "c1", 1, token: 8)
+        #expect(await f.replies.waitFor("8 \(KeeperAttemptReply.End.leftEntry(g))"))
+        #expect(f.counts == .init())
+        await f.keeper.forceShutdown()
+    }
+
+    /// k10. A join refused in its begin step was never the keeper's to settle.
+    @Test("k10: a join refused at its intake is answered and never accepted")
+    func refusedAtIntake() async throws {
+        let f = try await EndFixture()
+        try await f.join("p1", "c1", 1)
+        f.mailJoin("p1", "c1", 2, token: 7)
+        #expect(await f.replies.waitFor("7 \(Join.refused(.join(.alreadyJoined)))"))
+        #expect(f.replies.events.count == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    /// The land's own answers, and #1767's row: the leave's drain answer, thrown by CanJoin, is still
+    /// a join's reply. Mutant: `conversationAnswer` doesn't read the flow; the join gets an `End`.
+    /// The second half pins the kind of the reply, a join's, not its cause: a land may say it's
+    /// closed while it lives, and the reply answers that one client.
+    @Test("a denial and a CanJoin that throws the leave's own answer reach the join as its reply")
+    func theLandRefuses() async throws {
+        let denies = try await EndFixture(LandShape(canJoin: .everyTenth))
+        denies.mailJoin("p10", "c1", 1, token: 7)
+        #expect(await denies.replies.waitFor("7 \(Join.denied(reason: "tenth"))"))
+        await denies.keeper.forceShutdown()
+        let throwing = try await EndFixture(LandShape(canJoin: .leavesAnswer))
+        let kinds = EventLog()
+        throwing.core.keeperBehavior.flowReads?.attemptReplies.register(KindCredit(token: 7, kinds))
+        throwing.core.post(guaranteed: EndFixture.message("p1", "c1", 1, token: 7))
+        #expect(await kinds.waitFor("join \(Join.landClosed)"), "\(kinds.events)")
+        await throwing.keeper.forceShutdown()
+    }
+
+    /// Every reason the router tells apart, from the land's own CanJoin.
+    @Test("a CanJoin that throws: the join gets the reason the router reads")
+    func refusalReasons() async throws {
+        for (shape, answer) in [(CanJoinShape.banned, Join.refused(.join(.banned))), (.otherError, .refused(.other("LandsOwnError()"))), (.cancelled, .refused(.cancelled("CancellationError()"))),
+                                (.wrappedCancel, .refused(.cancelled("Resolver 'R' failed: CancellationError()")))] {
+            let f = try await EndFixture(LandShape(canJoin: shape))
+            f.mailJoin("p1", "c1", 1, token: 7)
+            #expect(await f.replies.waitFor { $0.count == 2 })
+            #expect(f.replies.events == ["7 accepted", "7 \(answer)"])
+            #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.joinAttempts.isEmpty })
+            await f.keeper.forceShutdown()
+        }
+    }
+
+    @Test("a mailed join to a full land is refused roomIsFull, and an older router attempt is stale")
+    func fullAndStale() async throws {
+        let f = try await EndFixture(LandShape(maxPlayers: 1))
+        f.mailJoin("p1", "c1", 1, routerAttempt: 5, token: 7)
+        #expect(await f.replies.waitFor { $0.count == 2 })
+        f.mailJoin("p2", "c2", 2, routerAttempt: 6, token: 8)
+        #expect(await f.replies.waitFor("8 \(Join.refused(.join(.roomIsFull)))"))
+        f.mailJoin("p1", "c3", 3, routerAttempt: 4, token: 9)
+        #expect(await f.replies.waitFor("9 stale"))
+        #expect(!f.replies.events.contains("9 accepted"))
+        #expect(await f.log() == ["join p1 c1"])
+        await f.keeper.forceShutdown()
+    }
+
+    /// The takeover gate: a mailed rejoin waits for the old entry's leave.
+    @Test("a mailed takeover waits for the old entry's OnLeave, then joins")
+    func takesOver() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(leave: .resolver), gate: gate)
+        f.mailJoin("p1", "c1", 1, token: 7)
+        #expect(await f.replies.waitFor { $0.count == 2 })
+        f.mailJoin("p1", "c2", 2, token: 8)
+        try #require(await gate.waitForArrivals(1))
+        #expect(f.replies.events.last == "8 accepted", "answered before the old entry left")
+        gate.open()
+        #expect(await f.replies.waitFor { $0.count == 4 })
+        let g = try #require(await f.generation(of: "p1"))
+        #expect(f.replies.events.last == "8 \(Join.inserted(g, admitted: false))")
+        #expect(await f.log() == ["join p1 c1", "leave p1 c1", "join p1 c2"])
+        await f.keeper.forceShutdown()
+    }
+
+    /// k3, k4 and j3 with both halves of the conversation as mail: each is answered, once.
+    @Test("an attempt's end voids its mailed join wherever it waits", arguments: ["resolvers", "takeover", "tick"])
+    func endWhileWaiting(place: String) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let shape = switch place {
+        case "resolvers": LandShape(joinResolver: true)
+        case "takeover": LandShape(leave: .resolver)
+        default: LandShape(tick: true)
+        }
+        let f = try await EndFixture(shape, gate: gate)
+        if place == "takeover" {
+            f.mailJoin("p1", "c1", 1, token: 6)
+            #expect(await f.replies.waitFor { $0.count == 2 })
+        }
+        let before = f.replies.events.count
+        f.mailJoin("p1", "c2", 2, token: 7)
+        if place == "tick" { try #require(await f.reached { $0.pendingItems.count == 1 }) } else { try #require(await gate.waitForArrivals(1)) }
+        f.end("p1", "c2", 2, token: 8)
+        #expect(await f.replies.waitFor { $0.count == before + 4 })
+        gate.open()
+        if place == "tick" { await f.tick() }
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        let answers = f.replies.events.dropFirst(before)
+        #expect(answers.filter { $0.hasPrefix("7 ") } == ["7 accepted", "7 \(Join.landClosed)"])
+        #expect(answers.filter { $0.hasPrefix("8 ") } == ["8 accepted", "8 voided"])
+        #expect(answers.count == 4)
+        #expect(await f.log() == (place == "takeover" ? ["join p1 c1", "leave p1 c1"] : []))
+        #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.joinAttempts.isEmpty && $0.membership.rejoinReservations.isEmpty })
+        await f.keeper.forceShutdown()
+    }
+
+    /// The land's end at the places a join waits: its resolvers, the takeover gate, its tick.
+    @Test("a stop answers a mailed join that still waits, once", arguments: ["resolvers", "takeover", "tick"])
+    func stopWhileWaiting(place: String) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let shape = switch place {
+        case "resolvers": LandShape(joinResolver: true)
+        case "takeover": LandShape(leave: .resolver)
+        default: LandShape(tick: true)
+        }
+        let f = try await EndFixture(shape, gate: gate)
+        if place == "takeover" {
+            f.mailJoin("p1", "c1", 1, token: 6)
+            #expect(await f.replies.waitFor { $0.count == 2 })
+        }
+        let before = f.replies.events.count
+        f.mailJoin("p1", "c2", 2, token: 7)
+        if place == "tick" { try #require(await f.reached { $0.pendingItems.count == 1 }) } else { try #require(await gate.waitForArrivals(1)) }
+        #expect(await withinHangBound { await f.keeper.forceShutdown() })
+        #expect(await f.replies.waitFor { $0.count == before + 2 })
+        #expect(Array(f.replies.events.dropFirst(before)) == ["7 accepted", place == "tick" ? "7 replierEnded ended" : "7 landClosed"])
+        #expect(f.counts.held == 0)
+        #expect(await !f.log().contains("join p1 c2"))
+    }
+
+    /// The failure at the same places. A failed land's steps owe nothing, so the table's teardown
+    /// answers for the join (1c's row D2 reads that reply).
+    @Test("a land that fails while a mailed join waits answers it, once", arguments: ["resolvers", "takeover", "tick"])
+    func failsWhileWaiting(place: String) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let shape = switch place {
+        case "resolvers": LandShape(joinResolver: true)
+        case "takeover": LandShape(leave: .resolver)
+        default: LandShape(tick: true)
+        }
+        let f = try await EndFixture(shape, gate: gate)
+        if place == "takeover" {
+            f.mailJoin("p1", "c1", 1, token: 6)
+            #expect(await f.replies.waitFor { $0.count == 2 })
+        }
+        let before = f.replies.events.count
+        f.mailJoin("p1", "c2", 2, token: 7)
+        if place == "tick" { try #require(await f.reached { $0.pendingItems.count == 1 }) } else { try #require(await gate.waitForArrivals(1)) }
+        f.keeper.notePendingFailure(LandFailure(kind: .keeperReentry, detail: "the row's failure", position: LandFailurePosition(stage: .input)))
+        #expect(await f.replies.waitFor { $0.count == before + 2 })
+        #expect(await withinHangBound { await f.keeper.waitUntilDrained() })
+        #expect(Array(f.replies.events.dropFirst(before)) == ["7 accepted", "7 replierEnded teardown"])
+        #expect(f.counts.held == 0)
+        #expect(await !f.log().contains("join p1 c2"))
+    }
+
+    /// The land lives on after a detach, so a mailed join must not enter behind its answer: the
+    /// player would have no session, and keep the land from emptying. Mutants: the detach ends no
+    /// join; a join behind the detach begins.
+    @Test("a detach ends the mailed joins that wait, and one posted later begins nothing; a called join goes on")
+    func detachEndsMailedJoins() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(joinResolver: true), gate: gate)
+        f.mailJoin("p1", "c1", 1, token: 7)
+        try #require(await gate.waitForArrivals(1))
+        let called = f.beginJoin("p2", "c2", 2)
+        try #require(await gate.waitForArrivals(2))
+        await f.keeper.detachTransport()
+        #expect(await f.replies.waitFor { $0.count == 2 })
+        f.mailJoin("p3", "c3", 3, token: 8)
+        #expect(await f.replies.waitFor { $0.count == 3 })
+        gate.open()
+        #expect(await EndFixture.answer(called) == "joined")
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        #expect(f.replies.events == ["7 accepted", "7 \(Join.landClosed)", "8 replierEnded teardown"])
+        #expect(await f.log() == ["join p2 c2"])
+        #expect(await f.core.readModelForTesting {
+            $0.players.keys.map(\.rawValue) == ["p2"] && $0.membership.joinAttempts.isEmpty && $0.membership.rejoinReservations.isEmpty
+        })
+        #expect(f.counts == .init())
+        await f.keeper.forceShutdown()
+    }
+
+    /// k12. The side rows are keyed by the attempt, so the two entrances don't share one.
+    @Test("k12: a mailed join and a called one for one player: the newer wins, each answered once", arguments: [true, false])
+    func bothEntrances(mailFirst: Bool) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(joinResolver: true), gate: gate)
+        var called: Task<String, Never>?
+        if mailFirst { f.mailJoin("p1", "c1", 1, token: 7) } else { called = f.beginJoin("p1", "c1", 1) }
+        try #require(await gate.waitForArrivals(1))
+        if mailFirst { called = f.beginJoin("p1", "c2", 2) } else { f.mailJoin("p1", "c2", 2, token: 7) }
+        try #require(await gate.waitForArrivals(2))
+        gate.open()
+        let call = await EndFixture.answer(try #require(called))
+        try #require(await f.replies.waitFor { $0.count == 2 })
+        let g = try #require(await f.generation(of: "p1"))
+        #expect(call == (mailFirst ? "joined" : "\(JoinError.superseded)"))
+        #expect(f.replies.events == ["7 accepted", mailFirst ? "7 \(Join.refused(.join(.superseded)))" : "7 \(Join.inserted(g, admitted: false))"])
+        #expect(await f.log() == ["join p1 c2"])
+        await f.keeper.forceShutdown()
+    }
+
+    /// q3-6. A join and its end posted back to back: the end can't overtake it. Mutant: an end taken
+    /// as mail steps at once, before the join queued behind `.land`.
+    @Test("q3-6: an end posted right behind its join finds the join")
+    func endBehindItsJoin() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(joinResolver: true), gate: gate)
+        let table = f.core.keeperBehavior.flowReads?.attemptReplies
+        table?.register(RecordedCredit(7, f.replies))
+        table?.register(RecordedCredit(8, f.replies))
+        await f.core.postInOneSegment([
+            EndFixture.message("p1", "c1", 1, token: 7),
+            .ended(KeeperAttemptEnd(match: .attempt(EndFixture.attempt("c1", 1)), reason: .timedOut, player: PlayerID("p1"),
+                                    clientID: ClientID("c1"), sessionID: SessionID("s-c1")), token: 8),
+        ])
+        #expect(await f.replies.waitFor { $0.count == 4 })
+        #expect(f.replies.events.first == "7 accepted")
+        #expect(f.replies.events.filter { $0.hasPrefix("7 ") } == ["7 accepted", "7 \(Join.landClosed)"])
+        #expect(f.replies.events.filter { $0.hasPrefix("8 ") } == ["8 accepted", "8 voided"])
+        #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.joinAttempts.isEmpty })
+        gate.open()
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("a mailed join after the land ended is answered by the table")
+    func afterTheEnd() async throws {
+        let f = try await EndFixture()
+        await f.keeper.forceShutdown()
+        await f.keeper.waitUntilDrained()
+        f.mailJoin("p1", "c1", 1, token: 7)
+        #expect(f.replies.events == ["7 replierEnded teardown"])
+    }
+
+    /// Row 5a′ of #1746: the session ends while its join's insert is still in its step, seen here
+    /// from the transport's admission. The end steps behind the join and leaves its entry.
+    @Test("an end posted from the insert's own step leaves the entry that step inserted")
+    func endDuringTheInsert() async throws {
+        let port = AdmittingPort()
+        let f = try await EndFixture(transport: port)
+        port.onAdmit.withLock { $0 = { f.end("p1", "c1", 1, token: 8) } }
+        f.mailJoin("p1", "c1", 1, admits: true, token: 7)
+        #expect(await f.replies.waitFor { $0.count == 4 })
+        let inserted = f.replies.events.compactMap { $0.hasPrefix("7 inserted(") ? $0 : nil }
+        #expect(inserted.count == 1 && inserted[0].hasSuffix("admitted: true)"), "\(f.replies.events)")
+        #expect(f.replies.events.last?.hasPrefix("8 leftEntry(") == true, "\(f.replies.events)")
+        #expect(await f.log() == ["join p1 c1", "leave p1 c1"])
+        port.onAdmit.withLock { $0 = nil }
+        await f.keeper.forceShutdown()
+    }
+
+    /// Row 5c. Mutant: the answer names no entry (`landClosed`), so the adapter never undoes the
+    /// admission.
+    @Test("a land that fails after the admission tells the join which entry to undo; one not admitted gets landClosed", arguments: [true, false])
+    func failsAfterTheAdmission(admits: Bool) async throws {
+        let port = AdmittingPort(admits: admits)
+        let f = try await EndFixture(transport: port)
+        let keeper = f.keeper
+        port.onAdmit.withLock { $0 = {
+            keeper.notePendingFailure(LandFailure(kind: .keeperReentry, detail: "the row's failure", position: LandFailurePosition(stage: .input)))
+        } }
+        f.mailJoin("p1", "c1", 1, admits: true, token: 7)
+        #expect(await f.replies.waitFor { $0.count == 2 })
+        let entry = try #require(port.entries.withLock { $0["p1"] })
+        #expect(f.replies.events.last == "7 \(admits ? Join.failedAfterAdmission(entry, .join(.landShuttingDown)) : .landClosed)")
+        port.onAdmit.withLock { $0 = nil }
+        #expect(await withinHangBound { await f.keeper.waitUntilDrained() })
+        #expect(f.replies.events.count == 2)
+    }
+
+    /// Two joins applied by one tick; the second's admission fails the land. The first was already
+    /// decided, and isn't told a success. Mutant: a mailed join's answer ignores that the turn
+    /// closed the land; the first gets `inserted`.
+    @Test("a join decided earlier in the turn that fails the land isn't told it's in", arguments: [true, false])
+    func failsLaterInTheSameTurn(admits: Bool) async throws {
+        let port = AdmittingPort(admits: admits), calls = EventLog()
+        let f = try await EndFixture(LandShape(tick: true), transport: port)
+        let keeper = f.keeper
+        port.onAdmit.withLock { $0 = {
+            calls.append("admit")
+            guard calls.events.count == 2 else { return }
+            keeper.notePendingFailure(LandFailure(kind: .keeperReentry, detail: "the row's failure", position: LandFailurePosition(stage: .input)))
+        } }
+        f.mailJoin("p1", "c1", 1, admits: true, token: 7)
+        f.mailJoin("p2", "c2", 2, admits: true, token: 8)
+        try #require(await f.reached { $0.pendingItems.count == 2 })
+        await f.tick()
+        #expect(await f.replies.waitFor { $0.count == 4 }, "\(f.replies.events)")
+        let entries = port.entries.withLock { $0 }
+        let first = try #require(entries["p1"]), second = try #require(entries["p2"])
+        #expect(first != second)
+        for (token, entry) in [(7, first), (8, second)] {
+            let answer = f.replies.events.last { $0.hasPrefix("\(token) ") }
+            #expect(answer == "\(token) \(admits ? Join.failedAfterAdmission(entry, .join(.landShuttingDown)) : .landClosed)")
+        }
+        port.onAdmit.withLock { $0 = nil }
+        #expect(await withinHangBound { await f.keeper.waitUntilDrained() })
+        #expect(f.replies.events.count == 4)
+    }
+
+    /// The gate G-J: past the core's 64 releases in a batch.
+    @Test("G-J: 100 joins posted at once are taken in post order, and a CanJoin that denies every tenth still answers those denied")
+    func aHundredJoins() async throws {
+        let f = try await EndFixture(LandShape(canJoin: .everyTenth))
+        let table = f.core.keeperBehavior.flowReads?.attemptReplies
+        for i in 0 ..< 100 { table?.register(RecordedCredit(UInt64(i), f.replies)) }
+        await f.core.postInOneSegment((0 ..< 100).map { EndFixture.message("p\($0)", "c\($0)", UInt64($0), token: UInt64($0)) })
+        #expect(await f.replies.waitFor { $0.count(where: { !$0.hasSuffix("accepted") }) == 100 })
+        #expect(f.replies.events.count(where: { $0.contains("denied") }) == 10)
+        #expect(f.replies.events.count(where: { $0.contains("inserted") }) == 90)
+        #expect(await f.log() == (0 ..< 100).filter { $0 % 10 != 0 }.map { "join p\($0) c\($0)" })
+        #expect(f.counts == .init())
+        await f.keeper.forceShutdown()
+    }
+}
+
+/// Records which half of the reply type a reply is.
+private final class KindCredit: ReplyCredit<KeeperAttemptReply>, @unchecked Sendable {
+    let log: EventLog
+    init(token: UInt64, _ log: EventLog) { self.log = log; super.init(token: token) }
+    override func accept() {}
+    override func post(_ reply: KeeperAttemptReply) {
+        switch reply {
+        case let .join(join): log.append("join \(join)")
+        case let .end(end): log.append("end \(end)")
+        case let .replierEnded(end): log.append("replierEnded \(end)")
+        }
+    }
+    override func cancel() {}
+}
+
+/// A transport that answers the join's admission in its step, and calls `onAdmit` first.
+private final class AdmittingPort: LandKeeperTransport, Sendable {
+    let admits: Bool
+    /// The generation each player was offered under.
+    let entries = Mutex<[String: Epoch]>([:])
+    let onAdmit = Mutex<(@Sendable () -> Void)?>(nil)
+    init(admits: Bool = true) { self.admits = admits }
+
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        entries.withLock { $0[playerID.rawValue] = entryGeneration }
+        onAdmit.withLock { $0 }?()
+        return InStepJoinAdmission(admits ? .admitted : .notAdmitted)
+    }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput { InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested) }
+    func waitForWriterDrainForInTurnSync() async {}
 }
