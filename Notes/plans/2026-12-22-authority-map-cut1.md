@@ -1,6 +1,6 @@
 # Who decides: the authority map, and cut 1's inventory (#546)
 
-Status: open · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
+Status: open · revision 0.2.2 (Q3's loss, probed: P2) · revision 0.2.1 (G1's wording: what a leave's success means) · revision 0.2 (cut 1's implementer's six gaps, with Review's rulings: `.membership` goes in cut 1, the settle cover moves at the accept, the reply on a tick land, the `.leave` hold, unbound sessions under Q4, the anchors after #1740; Q3's points from Review; the pull request order) · revision 0.1 (Review r0 on #1746: B6's clear by generation, R-O3's identity field, the probes' summary, the guide's case for facts; its points on cut 1's scope and on a fact that can't be posted wait for the maintainer, §6 Q3 and Q4) · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering rows of #1744. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
 
 ## 1. Decision and scope
 
@@ -141,7 +141,18 @@ Code-1, as cut 1's implementer, restated cut 1 from revision 0.1 and found six g
 - **G6. The anchors after #1740.** #1740 changes the disconnect's shape: the detach commits, the owed Task, the permanent end. B1, B2 and B6's `today` cells get a new pass at #1740's merge commit before 1c.
 
 Two details for §6 Q3 and B6:
-- Q3 in numbers: the keeper's core passes no `mailboxCapacity` (`R/LiveLandTurns.swift:274–276`), so its ordinary mail is capped at the default 8 (`SwiftStateTurns/TurnCore.swift:556`). Whether more than 8 can pile up between two keeper steps is unprobed. The probe is before 1b.
+- Q3 in numbers: the keeper's core passes no `mailboxCapacity` (`R/LiveLandTurns.swift:274–276`), so its ordinary mail is capped at the default 8 (`SwiftStateTurns/TurnCore.swift:556`). Probed (P2, below), and the answer is yes: more than 8 can pile up, with no slow step needed.
+
+  | Row | Posts | Refused | Highest queue |
+  |---|---|---|---|
+  | core: a receiver held in a step (`OwedActor`, capacity 8) | 9 | 1 (`ended s9`, never stepped) | 8 |
+  | core control | 8 | 0 | 8 |
+  | keeper, case 1: from one segment on the keeper's executor | 9 | 1 | 8 |
+  | keeper, case 2b: a burst, each post its own segment on the keeper's executor, idle | 9 / 200 | 1 / 184 | 8 |
+  | keeper, case 2b, with the executor held 200 ms (a slow step) | 9 / 200 | 1 / 192 | 8 |
+  | keeper, case 2: the same burst from arbitrary threads, idle | 200 | 167 | 8 |
+
+  The keeper's wake is a job queued behind the burst's jobs, so the keeper doesn't step between them. Limits: the posts are probe jobs, and `.relistEntries` stands in for the leave request, since `KeeperMail` has no leave case on main. They don't take the adapter's disconnect path, which cut 1 hasn't built. The real path may spread its posts more, so these counts show that a loss can happen, not how often.
 - B6's rule has a run behind it: on #1740, the mutant K2-M1 cleared without the re-read and took the new session's sync cache.
 
 **What stays in the adapter (connection-level):** the socket, its frames and close codes, the handshake, the flip timer's clock, lag, per-session caches. **What moves (land-level):** every decision in the "today" column that reads keeper facts. B4's timer stays in the adapter, since it measures the client's connection; what it ends is the keeper's call.
@@ -163,12 +174,13 @@ Pull requests: this one only (plan, guide and probe; documentation). Cut 1's cod
 - **1a:** the flip timeout on its session's lane only. It's small, with no keeper change, and leaves the disconnect as the land lane's only user.
 - **Q3's core piece**, if the maintainer's answer is one: its own Turn-core pull request, before 1b.
 - **1b, the keeper side:** the leave request mail, the credit table and its teardown, the initialization gate, the `.leave` hold's new place (G3), rows c1-1 to c1-5 driven directly, and G2's probe first. No adapter path uses it yet.
-- **1c, the adapter side:** the disconnect posts, and its reply is a step. The land lane, the lane handoff and the Task go. Rows c1-6, c1-7, change 4 made unconditional, B6's held-reply row, G1 and G2. The lint loses S1, and the guide's `TODO(cut 1)` lines are filled.
+- **1c, the adapter side:** the disconnect posts, and its reply is a step. The land lane, the lane handoff and the Task go. Rows c1-6, c1-7, change 4 made unconditional, B6's held-reply row, G1 and G2, and Q3's row on the real path: more than 8 bound sessions end in one burst, and every player leaves. The lint loses S1, and the guide's `TODO(cut 1)` lines are filled.
 - **Then:** the join conversation (B2–B5, S2 with S3, R-O1 across both messages, R-O3), and S4 after #1665 cut 3.
 
 ## Probes
 
 - The keeper-ordering rows O1–O3 (§5.1) are test rows, not plan probes: their results are quoted in §5.1 as run, and the rows are in #1744.
+- [`Notes/plans/probes/2026-12-22-authority-map-cut1/P2-fact-loss.md`](probes/2026-12-22-authority-map-cut1/P2-fact-loss.md) and [output](probes/2026-12-22-authority-map-cut1/P2-fact-loss.out): Q3's loss, at main `d5ca3f8ae` plus a throwaway test pair (macOS, debug, Swift 6.4.2). An ordinary post past capacity 8 is refused and never steps, and a burst of facts on the keeper's executor loses them even when the machine is idle (the table in §5.2). Verified as executed. How often the real disconnect path loses facts is an **assumption** until 1c's row.
 - Revision 0.2.1 cites `R/LandKeeper.swift:5238–5335` (`leaveBegin`'s immediate `.done`) and the existing row `droppedPendingLeaveCounts`, both from the implementer's reading. [`Notes/plans/probes/2026-12-22-authority-map-cut1/P1-authority-census.py`](probes/2026-12-22-authority-map-cut1/P1-authority-census.py) checks the first as anchor G4 ([output](probes/2026-12-22-authority-map-cut1/P1-authority-census.out)).
 - Revision 0.2 adds three main lines (`R/KeeperLeaveFlow.swift:55`, `R/LiveLandTurns.swift:274–276`, `SwiftStateTurns/TurnCore.swift:556`), checked as anchors in P1 (rerun below). Its #1740 lines are at `8e3d2d459`, not on main, and P1 doesn't check them. Review read them, and G6 re-anchors them after #1740 merges.
 - Revision 0.1 adds four cited lines (`R/KeeperModel.swift:589`, `R/KeeperMembership.swift:65–72` and `:83`, `TurnMailbox.swift:60`), checked as anchors in P1 (rerun below).
