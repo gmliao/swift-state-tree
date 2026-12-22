@@ -1,0 +1,332 @@
+// #546 cut 1, 1c-1 (`Notes/plans/2026-12-22-cut1-1c-adapter-mail.md` §4, rows r1–r5, r8's
+// adapter half, r9, D3's record part, and #1770's counter promise): the adapter's attempt records,
+// driven directly. Each row reads the ledger's effects (the posts, the router's answers) and its
+// records; no transport, no keeper.
+
+import Foundation
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTurns
+import Testing
+
+private let s1 = SessionID("s1")
+private let p1 = PlayerID("p1")
+private let c1 = ClientID("c1")
+private let g1 = Epoch(rawValue: 1)
+private let g2 = Epoch(rawValue: 2)
+private let g3 = Epoch(rawValue: 3)
+
+private extension AdapterAttempts {
+    /// A start of `s1` at `key`; its J's token.
+    mutating func start(_ key: UInt64) -> UInt64 {
+        guard case let .postJoin(_, token)? = started(s1, startKey: key, player: p1, clientID: c1)?.first else {
+            Issue.record("start \(key) posted no J")
+            return 0
+        }
+        return token
+    }
+
+    /// The token of the one E an effect list posts.
+    static func endToken(_ effects: [AttemptEffect]) -> UInt64? {
+        effects.lazy.compactMap { if case let .postEnd(_, token) = $0 { token } else { nil } }.first
+    }
+
+    var recordCount: Int { records[s1]?.count ?? 0 }
+}
+
+private func answers(_ effects: [AttemptEffect]) -> [AttemptAnswer] {
+    effects.compactMap { if case let .answer(_, _, answer) = $0 { answer } else { nil } }
+}
+
+/// A posted end with its token.
+@dynamicMemberLookup
+private struct PostedEnd: Equatable {
+    let end: KeeperAttemptEnd
+    let token: UInt64
+    subscript<T>(dynamicMember path: KeyPath<KeeperAttemptEnd, T>) -> T { end[keyPath: path] }
+}
+
+private func ends(_ effects: [AttemptEffect]) -> [PostedEnd] {
+    effects.compactMap { if case let .postEnd(end, token) = $0 { PostedEnd(end: end, token: token) } else { nil } }
+}
+
+@Suite("#546 1c-1: the adapter's attempt records", .timeLimit(.minutes(2)))
+struct AdapterAttemptsTests {
+    // MARK: r1, J's reply with no E out
+
+    @Test("r1: an admitted insert binds: success at J's reply, no E, the member's record kept")
+    func boundAtJoinReply() {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let effects = ledger.replied(j, .join(.inserted(g1, admitted: true)))
+        #expect(effects == [.bound(s1, g1), .answer(s1, startKey: 1, .success(g1))])
+        #expect(ledger.records[s1]?.map(\.member) == [true], "the member's record wasn't kept")
+    }
+
+    @Test("r1: an insert not admitted posts E (refusedAtAnswer, by its entry) and answers after E's reply")
+    func unadmittedInsertPostsEnd() throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let first = ledger.replied(j, .join(.inserted(g1, admitted: false)))
+        #expect(answers(first) == [], "answered before E's reply")
+        let end = try #require(ends(first).first)
+        #expect(end.reason == .refusedAtAnswer && end.match == .entry(g1, orSessionIDs: false))
+        #expect(answers(ledger.replied(end.token, .end(.leftEntry(g1)))) == [.notAttached])
+        #expect(ledger.recordCount == 0, "a settled record was kept")
+    }
+
+    @Test("r1: a refusal with nothing inserted answers at J's reply with its reason", arguments: [
+        (KeeperAttemptReply.Join.denied(reason: "full"), AttemptAnswer.denied(reason: "full")),
+        (.stale, .stale),
+        (.refused(.join(.roomIsFull)), .refused(.join(.roomIsFull))),
+        (.landClosed, .landClosed),
+        (.failedAfterAdmission(g1, .cancelled("c")), .failedAfterAdmission(.cancelled("c"))),
+    ])
+    func refusalAtJoinReply(join: KeeperAttemptReply.Join, expected: AttemptAnswer) {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let effects = ledger.replied(j, .join(join))
+        #expect(effects == [.answer(s1, startKey: 1, expected)])
+        #expect(ledger.recordCount == 0)
+    }
+
+    /// A4's table, whole: for each cell of an insert, flipped and not, the answer, when it comes,
+    /// and whether this step posts E. The two cells an insert can't give have the replies that do.
+    @Test("A4: every cell's answer, its moment and its E", arguments: JoinAnswerCell.allCases, [false, true])
+    func everyCell(cell: JoinAnswerCell, flipped: Bool) throws {
+        var flags = AttemptAnswerFlags(flipped: flipped), admitted = true
+        var join: KeeperAttemptReply.Join?
+        // The answer, and whether it waits for the reply to the E this step posts.
+        let expected: (AttemptAnswer, afterEnd: Bool)
+        switch cell {
+        case .bound: expected = (.success(g1), false)
+        case .retired: flags.ticketCurrent = false; expected = flipped ? (.success(g1), false) : (.stale, true)
+        case .terminalAdmitted: flags.closed = true; expected = flipped ? (.success(g1), false) : (.stale, true)
+        case .waiterFailed: flags.waiterFailed = true; expected = (.waiterFailed, true)
+        case .detached: admitted = false; flags.left = true; expected = (.stale, true)
+        case .terminalUnadmitted: admitted = false; flags.closed = true; expected = (.denied(reason: nil), true)
+        case .retryable: admitted = false; expected = (.notAttached, true)
+        case .notInserted: join = .denied(reason: "full"); expected = (.denied(reason: "full"), false)
+        case .failedAfterAdmission: join = .failedAfterAdmission(g1, .other("e")); expected = (.failedAfterAdmission(.other("e")), false)
+        }
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let atJoin = ledger.replied(j, .join(join ?? .inserted(g1, admitted: admitted)), flags: flags)
+        let owesEnd = cell != .bound && cell != .notInserted && cell != .failedAfterAdmission
+        #expect(answers(atJoin) == (expected.afterEnd ? [] : [expected.0]))
+        #expect(ends(atJoin).map(\.match) == (owesEnd ? [.entry(g1, orSessionIDs: false)] : []))
+        #expect(atJoin.contains(.bound(s1, g1)) == (cell == .bound))
+        guard owesEnd else { return }
+        let end = try #require(ends(atJoin).first)
+        #expect(answers(ledger.replied(end.token, .end(.leftEntry(g1)))) == (expected.afterEnd ? [expected.0] : []))
+        #expect(ledger.recordCount == 0)
+    }
+
+    // MARK: r2, E out before J's reply, both reply orders
+
+    @Test("r2: an end before J's reply: one answer, after both replies, in either order", arguments: [false, true])
+    func endBeforeJoinReply(endRepliesFirst: Bool) throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let posted = ledger.endAttempt(s1, startKey: 1, .timedOut)
+        let end = try #require(ends(posted).first)
+        #expect(end.match == .attempt(KeeperAttemptID(sessionID: s1, startKey: 1)))
+        let replies: [(UInt64, KeeperAttemptReply)] = [(j, .join(.inserted(g1, admitted: false))), (end.token, .end(.leftEntry(g1)))]
+        let ordered = endRepliesFirst ? replies.reversed() : replies
+        let afterFirst = ledger.replied(ordered[0].0, ordered[0].1)
+        #expect(answers(afterFirst) == [], "answered at the first reply")
+        #expect(ledger.recordCount == 1, "the record went before both replies settled")
+        let afterSecond = ledger.replied(ordered[1].0, ordered[1].1)
+        #expect(answers(afterSecond).count == 1)
+        #expect(ends(afterFirst + afterSecond) == [], "a second E was posted")
+        #expect(ledger.recordCount == 0)
+    }
+
+    @Test("r2: a flipped join whose session ended stays a success, answered at J's reply; the record waits for E")
+    func flippedStaysSuccess() throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .sessionEnded)).first)
+        let effects = ledger.replied(j, .join(.inserted(g1, admitted: true)), flags: AttemptAnswerFlags(ticketCurrent: false, flipped: true))
+        #expect(answers(effects) == [.success(g1)])
+        #expect(ledger.recordCount == 1)
+        #expect(ledger.replied(end.token, .end(.leftEntry(g1))) == [])
+        #expect(ledger.recordCount == 0)
+    }
+
+    // MARK: r3
+
+    /// One rule: once E is out, the end answers, whatever J says. A land that ends answers by
+    /// `landEnded`, not by this reply: the keeper also says `landClosed` to a join its own end
+    /// voided. Mutant: the reply's own answer is kept.
+    @Test("r3: once E is out, the answer is the end's, whatever J's reply says, in either order", arguments: [
+        KeeperAttemptReply.Join.landClosed, .denied(reason: "full"), .stale, .refused(.join(.roomIsFull)),
+        .refused(.join(.landShuttingDown)), .inserted(g1, admitted: false), .inserted(g1, admitted: true),
+    ], [false, true])
+    func endAnswersOnceOut(join: KeeperAttemptReply.Join, endRepliesFirst: Bool) throws {
+        var inserted = false
+        if case .inserted = join { inserted = true }
+        for flags in [AttemptAnswerFlags(), AttemptAnswerFlags(waiterFailed: true), AttemptAnswerFlags(ticketCurrent: false, flipped: true)] {
+            // A waiter, and a flip, come only with an admission.
+            if !inserted, flags != AttemptAnswerFlags() { continue }
+            var ledger = AdapterAttempts()
+            let j = ledger.start(1)
+            let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .superseded)).first)
+            var first: [AttemptEffect] = [], second: [AttemptEffect] = []
+            let endReply = KeeperAttemptReply.end(inserted ? .leftEntry(g1) : .voided)
+            if endRepliesFirst {
+                first = ledger.replied(end.token, endReply)
+                second = ledger.replied(j, .join(join), flags: flags)
+            } else {
+                first = ledger.replied(j, .join(join), flags: flags)
+                second = ledger.replied(end.token, endReply)
+            }
+            var admitted = false
+            if case .inserted(_, admitted: true) = join { admitted = true }
+            let expected: AttemptAnswer = flags.flipped && admitted ? .success(g1) : flags.waiterFailed ? .waiterFailed : .stale
+            #expect(answers(first + second) == [expected], "\(join), \(flags)")
+            #expect(ends(first + second) == [], "a second E")
+            #expect(ledger.recordCount == 0)
+        }
+    }
+
+    @Test("r3: a reply that says the land failed, or that the keeper ended, stays that answer with E out", arguments: [
+        (KeeperAttemptReply.join(.failedAfterAdmission(g1, .join(.landShuttingDown))), AttemptAnswer.failedAfterAdmission(.join(.landShuttingDown))),
+        (.replierEnded(.teardown), .landClosed),
+    ])
+    func landEndRepliesStay(reply: KeeperAttemptReply, expected: AttemptAnswer) throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .superseded)).first)
+        #expect(answers(ledger.replied(j, reply)) == [], "answered before E's reply")
+        #expect(answers(ledger.replied(end.token, .replierEnded(.teardown))) == [expected])
+    }
+
+    // MARK: r4, D3
+
+    @Test("r4, D3: the land's end answers every unanswered attempt landClosed, drops the records without waiting, and counts late replies")
+    func landEndDropsAndCountsLate() throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .timedOut)).first)
+        #expect(ledger.landEnded() == [.answer(s1, startKey: 1, .landClosed)])
+        #expect(ledger.records.isEmpty)
+        #expect(ledger.replied(end.token, .end(.landClosed)) == [])
+        #expect(ledger.replied(j, .join(.landClosed)) == [])
+        #expect(ledger.counts.lateReplies == 2)
+        #expect(ledger.started(s1, startKey: 2, player: p1, clientID: c1) == nil, "a start after the land's end")
+    }
+
+    // MARK: r5
+
+    @Test("r5: a member with a rejoin in flight: the disconnect posts the member's E by its generation alone and the rejoin's by its attempt")
+    func memberWithRejoinInFlight() throws {
+        var ledger = AdapterAttempts()
+        let j1 = ledger.start(1)
+        _ = ledger.replied(j1, .join(.inserted(g1, admitted: true)))
+        _ = ledger.start(2)
+        let posted = ends(ledger.sessionEnded(s1))
+        #expect(posted.map(\.match) == [.entry(g1, orSessionIDs: false), .attempt(KeeperAttemptID(sessionID: s1, startKey: 2))])
+        #expect(ledger.endTokens(of: s1) == posted.map(\.token), "the disconnect doesn't wait for both")
+    }
+
+    /// The fallback to the session's own IDs would take the newer attempt's entry, which still
+    /// stands until its own end is applied. Mutant: only a rejoin with no reply counts as newer.
+    @Test("r5: a member's end names its generation alone while any newer record of the session is there")
+    func memberEndWithANewerRecord() throws {
+        var ledger = AdapterAttempts()
+        let j1 = ledger.start(1)
+        _ = ledger.replied(j1, .join(.inserted(g1, admitted: true)))
+        let j2 = ledger.start(2)
+        let e2 = try #require(ends(ledger.replied(j2, .join(.inserted(g2, admitted: false)))).first)
+        #expect(e2.match == .entry(g2, orSessionIDs: false))
+        let posted = ends(ledger.sessionEnded(s1))
+        #expect(posted.map(\.match) == [.entry(g1, orSessionIDs: false)])
+        #expect(ledger.endTokens(of: s1).sorted() == ([e2.token] + posted.map(\.token)).sorted())
+    }
+
+    /// The keeper removed the entry itself (a takeover's kick, a host's removal). Mutant: the end
+    /// may fall back to the session's IDs, and could take another entry.
+    @Test("a member whose entry the keeper removed: one end by the generation alone, and `nothing` settles it")
+    func memberWhoseEntryIsGone() throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        _ = ledger.replied(j, .join(.inserted(g1, admitted: true)))
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .superseded, entryGone: true)).first)
+        #expect(end.match == .entry(g1, orSessionIDs: false))
+        #expect(ledger.replied(end.token, .end(.nothing)) == [], "a member already answered was answered again")
+        #expect(ledger.recordCount == 0)
+    }
+
+    @Test("r5: a rejoin twice, then a disconnect: one member record, one E for the newest attempt's entry")
+    func rejoinTwiceThenDisconnect() throws {
+        var ledger = AdapterAttempts()
+        let j1 = ledger.start(1)
+        _ = ledger.replied(j1, .join(.inserted(g1, admitted: true)))
+        let j2 = ledger.start(2)
+        _ = ledger.replied(j2, .join(.inserted(g2, admitted: true)))
+        let j3 = ledger.start(3)
+        _ = ledger.replied(j3, .join(.inserted(g3, admitted: true)))
+        #expect(ledger.records[s1]?.map(\.generation) == [g3], "an older member record was kept after the rejoin's admission")
+        let posted = ends(ledger.sessionEnded(s1))
+        #expect(posted.map(\.match) == [.entry(g3, orSessionIDs: true)])
+        let last = try #require(posted.first)
+        _ = ledger.replied(last.token, .end(.leftEntry(g3)))
+        #expect(ledger.records.isEmpty)
+    }
+
+    // MARK: r8, the adapter's half
+
+    @Test("r8: a new attempt while the older one's end is out posts J: the keeper decides")
+    func newAttemptWhileEndOut() throws {
+        var ledger = AdapterAttempts()
+        let j1 = ledger.start(1)
+        _ = ledger.replied(j1, .join(.inserted(g1, admitted: true)))
+        let end = try #require(ends(ledger.sessionEnded(s1)).first)
+        let started = ledger.started(s1, startKey: 2, player: p1, clientID: c1)
+        let effects = try #require(started)
+        guard case .postJoin(KeeperAttemptID(sessionID: s1, startKey: 2), _)? = effects.first else {
+            Issue.record("no J posted: \(effects)")
+            return
+        }
+        #expect(ledger.recordCount == 2, "one record waiting on its end plus one live attempt")
+        #expect(ledger.counts.startsRefused == 0)
+        _ = end
+    }
+
+    @Test("j9: a second start while an attempt's J is unanswered is refused, nothing posted, also when its E is out", arguments: [false, true])
+    func secondLiveStartRefused(endOut: Bool) {
+        var ledger = AdapterAttempts()
+        _ = ledger.start(1)
+        if endOut { _ = ledger.endAttempt(s1, startKey: 1, .timedOut) }
+        #expect(ledger.started(s1, startKey: 2, player: p1, clientID: c1) == nil)
+        #expect(ledger.counts.startsRefused == 1)
+    }
+
+    // MARK: r9
+
+    @Test("r9: a second end of an attempt posts nothing and is counted; the disconnect waits on the first E")
+    func secondEndPostsNothing() throws {
+        var ledger = AdapterAttempts()
+        _ = ledger.start(1)
+        let first = try #require(ends(ledger.endAttempt(s1, startKey: 1, .timedOut)).first)
+        #expect(ledger.sessionEnded(s1) == [])
+        #expect(ledger.counts.secondEnds == 1)
+        #expect(ledger.endTokens(of: s1) == [first.token])
+    }
+
+    // MARK: #1770's promise
+
+    @Test("#1770: two attempts in a row, and their ends, never share a token")
+    func tokensNeverShared() throws {
+        var ledger = AdapterAttempts()
+        let j1 = ledger.start(1)
+        let e1 = try #require(AdapterAttempts.endToken(ledger.replied(j1, .join(.inserted(g1, admitted: false)))))
+        _ = ledger.replied(e1, .end(.leftEntry(g1)))
+        let j2 = ledger.start(2)
+        let e2 = try #require(AdapterAttempts.endToken(ledger.endAttempt(s1, startKey: 2, .timedOut)))
+        let tokens = [j1, e1, j2, e2]
+        #expect(Set(tokens).count == 4)
+        #expect(tokens == tokens.sorted(), "the counter went down")
+    }
+}

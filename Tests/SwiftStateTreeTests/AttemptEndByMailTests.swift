@@ -481,8 +481,10 @@ struct AttemptJoinByMailTests {
         await f.keeper.forceShutdown()
     }
 
-    /// The land's own answers, and #1767's row: the leave's drain answer, thrown by CanJoin, is still
-    /// a join's reply. Mutant: `conversationAnswer` doesn't read the flow; the join gets an `End`.
+    /// The land's own answers. A refusal by CanJoin comes in the commit's own step, so the host hands
+    /// it off as it hands off a success (`flowReply`), and it reaches the join as a join's reply; it
+    /// never passes `conversationAnswer`, whose flow names other rows pin (k10, `endWhileWaiting`,
+    /// `stopWhileWaiting`).
     /// The second half pins the kind of the reply, a join's, not its cause: a land may say it's
     /// closed while it lives, and the reply answers that one client.
     @Test("a denial and a CanJoin that throws the leave's own answer reach the join as its reply")
