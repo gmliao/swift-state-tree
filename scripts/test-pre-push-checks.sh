@@ -199,6 +199,9 @@ case_ plan-revision-without-probes-fails 1 '^FAIL  plan-probes' "$mkplan"'; mkpl
 case_ plan-revision-with-probes-passes 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "Probes: none — a prose fixture." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 # A new plan needs its Status line (#1772).
 case_ plan-new-without-status-fails 1 '^FAIL  plan-probes' 'printf "# P\n\n## Probes\n\nProbes: none — a fixture\n\n## Pull requests\n\nPR1.\n" > Notes/plans/2026-12-04-pre-push-probe.md'  # ci-prose: not read
+# The Status rule compares with the base, not with the replaced head: a later push that drops the
+# line fails too.
+case_ plan-status-dropped-by-a-later-push 1 '^FAIL  plan-probes' "$mkplan"'; mkplan && sed -i.bak "/^Status:/d" Notes/plans/2026-12-04-pre-push-probe.md && rm Notes/plans/2026-12-04-pre-push-probe.md.bak && revise "Probes: none — a prose fixture." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 # A new branch has no remote head: the plans are checked since the base's merge base, where the
 # plan is new and has its Probes section.
 case_ plan-new-branch-since-merge-base 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "More prose." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $zeros" > "$stdinfile"'
