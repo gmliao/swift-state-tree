@@ -1,5 +1,5 @@
 // Conversations' reply credits on the issuer's mailbox (#1736 §5.1, §5.3, §5.4 tier 3): a credit
-// typed by the contract's reply, converted by the issuer Mail's `init(reply:)` at its post, with
+// typed by the contract's reply, converted by the issuer Mail's `init(reply:for:)` at its post, with
 // its own limit, its transfer states for the settle, and a terminal reply when dropped unspent.
 
 import Foundation
@@ -22,7 +22,7 @@ private enum IssuerMail: RepliesTo, Equatable {
     case note(String)
     case reply(LeaveReply)
 
-    init(reply: LeaveReply) { self = .reply(reply) }
+    init(reply: LeaveReply, for _: UInt64) { self = .reply(reply) }
 }
 
 @Suite("#1736: reply credits on the issuer's mailbox", .timeLimit(.minutes(2)))
@@ -134,11 +134,12 @@ struct ReplyCreditTableTests {
     func registerAcceptReply() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let table = ReplyCreditTable<LeaveReply>()
-        table.register(9, try #require(mailbox.reserveReply(wake: noWake)))
+        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        table.register(credit)
         #expect(mailbox.outstandingReplies == 1)
-        table.accept(9)
+        table.accept(credit.token)
         #expect(mailbox.outstandingReplies == 0)
-        #expect(table.reply(9, .done(9)))
+        #expect(table.reply(credit.token, .done(9)))
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts())
         #expect(mailbox.removeAll() == [.reply(.done(9))])
     }
@@ -147,9 +148,10 @@ struct ReplyCreditTableTests {
     func secondReplyPostsNothing() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
         let table = ReplyCreditTable<LeaveReply>()
-        table.register(1, try #require(mailbox.reserveReply(wake: noWake)))
-        #expect(table.reply(1, .done(1)))
-        #expect(!table.reply(1, .done(1)))
+        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        table.register(credit)
+        #expect(table.reply(credit.token, .done(1)))
+        #expect(!table.reply(credit.token, .done(1)))
         #expect(table.counts.withoutCredit == 1)
         #expect(mailbox.removeAll() == [.reply(.done(1))])
     }
@@ -158,14 +160,16 @@ struct ReplyCreditTableTests {
     func teardownAnswersTheRest() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 3, assertsOnReplyBackstop: true)
         let table = ReplyCreditTable<LeaveReply>()
-        table.register(2, try #require(mailbox.reserveReply(wake: noWake)))
-        table.register(1, try #require(mailbox.reserveReply(wake: noWake)))
-        table.accept(1)
+        let second = try #require(mailbox.reserveReply(wake: noWake))
+        let first = try #require(mailbox.reserveReply(wake: noWake))
+        table.register(second)
+        table.register(first)
+        table.accept(first.token)
         table.teardown()
-        table.register(3, try #require(mailbox.reserveReply(wake: noWake)))
+        table.register(try #require(mailbox.reserveReply(wake: noWake)))
         #expect(mailbox.replyBackstopCount == 0, "a tier-2 answer reached the backstop")
         #expect(mailbox.removeAll() == [.reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown)), .reply(.ended(nil, .teardown))])
-        #expect(!table.reply(1, .done(1)), "an owed reply run after the teardown answered its credit")
+        #expect(!table.reply(first.token, .done(1)), "an owed reply run after the teardown answered its credit")
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(afterTeardown: 1))
     }
 
@@ -236,16 +240,18 @@ struct ReplyCreditWithdrawTests {
     func tableWithdraw() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 2)
         let table = ReplyCreditTable<LeaveReply>()
-        table.register(1, try #require(mailbox.reserveReply(wake: noWake)))
-        table.register(2, try #require(mailbox.reserveReply(wake: noWake)))
-        table.accept(2)
-        #expect(table.withdraw(1))
-        #expect(table.withdraw(2))
-        #expect(!table.withdraw(1), "a withdrawn token is gone")
+        let one = try #require(mailbox.reserveReply(wake: noWake))
+        let two = try #require(mailbox.reserveReply(wake: noWake))
+        table.register(one)
+        table.register(two)
+        table.accept(two.token)
+        #expect(table.withdraw(one.token))
+        #expect(table.withdraw(two.token))
+        #expect(!table.withdraw(one.token), "a withdrawn token is gone")
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts())
         // Token 2 was accepted, so its withdraw was the issuer's misuse: the replier's late
         // reply finds no credit and counts as the bug it is.
-        #expect(!table.reply(2, .done(2)), "a withdrawn credit's late reply posted")
+        #expect(!table.reply(two.token, .done(2)), "a withdrawn credit's late reply posted")
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(withoutCredit: 1))
         #expect(mailbox.outstandingReplies == 0)
         #expect(mailbox.replyCancelCount == 2)
@@ -257,11 +263,11 @@ struct ReplyCreditWithdrawTests {
     func plainDataReply() throws {
         let mailbox = TurnMailbox<PlainIssuerMail>(capacity: 1, replyCreditLimit: 1)
         try #require(mailbox.reserveReply(wake: noWake)).post(.replierEnded(.teardown))
-        #expect(mailbox.removeAll() == [PlainIssuerMail(reply: .ended(.teardown))])
+        #expect(mailbox.removeAll() == [PlainIssuerMail(reply: .ended(.teardown), for: 1)])
     }
 }
 
 private struct PlainIssuerMail: RepliesTo, Equatable {
     let reply: PlainLeaveReply
-    init(reply: PlainLeaveReply) { self.reply = reply }
+    init(reply: PlainLeaveReply, for _: UInt64) { self.reply = reply }
 }

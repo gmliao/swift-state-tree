@@ -18,7 +18,7 @@ public enum CountReply: ConversationReply, Equatable {
 
 extension String: RepliesTo {
     public typealias Reply = CountReply
-    public init(reply: CountReply) { self = "reply \(reply)" }
+    public init(reply: CountReply, for _: UInt64) { self = "reply \(reply)" }
 }
 
 /// A `MailCountMachine` actor whose mailbox takes reply credits.
@@ -44,14 +44,14 @@ actor ReplySettleActor: TurnActor {
     func settleWaiters() -> Int { settleWaitersForTesting }
 }
 
-/// The issuer's mail for S4: its `init(reply:)` notes whether the mailbox's lock was free.
+/// The issuer's mail for S4: its `init(reply:for:)` notes whether the mailbox's lock was free.
 private struct LockSpyMail: RepliesTo {
     typealias Reply = CountReply
     nonisolated(unsafe) static var mailbox: TurnMailbox<LockSpyMail>?
     nonisolated(unsafe) static var lockWasFree: [Bool] = []
     let reply: CountReply
 
-    init(reply: CountReply) {
+    init(reply: CountReply, for _: UInt64) {
         self.reply = reply
         if let lock = Self.mailbox?.lock {
             let free = lock.try()
@@ -97,11 +97,12 @@ struct ReplyCreditSettleTests {
         let f = Fixture()
         let a = ReplySettleActor(fixture: f)
         let table = ReplyCreditTable<CountReply>()
-        table.register(1, try #require(a.reserveReply()))
+        let credit = try #require(a.reserveReply())
+        table.register(credit)
         let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
         defer { settled.cancel() }
         guard await f.reach("registered #1") else { return }
-        #expect(table.withdraw(1))
+        #expect(table.withdraw(credit.token))
         let outcome = await raceHangBound(settled)
         #expect(outcome == .success("settled"), "the issuer's settle waiter wasn't re-checked after the table's withdraw")
     }
@@ -128,7 +129,7 @@ struct ReplyCreditSettleTests {
         var credit = mailbox.reserveReply(wake: {})
         #expect(credit != nil)
         credit = nil
-        #expect(LockSpyMail.lockWasFree == [true], "the backstop's init(reply:) ran under the mailbox's lock")
+        #expect(LockSpyMail.lockWasFree == [true], "the backstop's init(reply:for:) ran under the mailbox's lock")
         _ = mailbox.removeAll()
     }
 }

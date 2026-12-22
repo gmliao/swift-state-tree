@@ -25,7 +25,7 @@ private enum MixedMail: RepliesTo, TakesGuaranteedMail, Equatable {
     case designated(Designated)
     case reply(MixedReply)
 
-    init(reply: MixedReply) { self = .reply(reply) }
+    init(reply: MixedReply, for _: UInt64) { self = .reply(reply) }
     init(guaranteed: Designated) { self = .designated(guaranteed) }
 }
 

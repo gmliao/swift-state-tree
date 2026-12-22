@@ -3,8 +3,11 @@ import Foundation
 // Conversations' reply credits (#1736 §5.1, §5.3, §5.4; plan
 // `Notes/plans/2026-12-21-adapter-keeper-conversations.md`): a conversation's issuer reserves a
 // credit on its own mailbox, typed by the contract's reply. The replier holds it and posts the
-// reply through it; the issuer's mail wraps the reply (`RepliesTo.init(reply:)`), converted at
-// the post. No closure converts or posts, and nothing erases the reply type.
+// reply through it; the issuer's mail wraps the reply with the request's token
+// (`RepliesTo.init(reply:for:)`), converted at the post. No closure converts or posts, and
+// nothing erases the reply type. The token is the issuer's (#1767): its mailbox makes it at the
+// reservation and never reuses it, and every reply through the credit names it, the ones the core
+// makes included (the replier table's teardown, a registration after it, the backstop).
 
 /// Why a replier ended a conversation without deciding: the reply a credit's backstop posts.
 /// Plain data (#1741 MF4): an adopter's `@PlainData` reply carries it in an owed command.
@@ -33,8 +36,10 @@ public protocol ConversationReply: Sendable {
 /// A mail type that wraps a conversation's replies: the issuer's side of the contract.
 public protocol RepliesTo: Sendable {
     associatedtype Reply: ConversationReply
-    /// The mail a reply becomes in the issuer's mailbox.
-    init(reply: Reply)
+    /// The mail a reply becomes in the issuer's mailbox: `reply`, answering the request whose
+    /// credit has `token` (`ReplyCredit.token`). The one conversion for every reply, so an issuer
+    /// with several requests outstanding tells them apart, whoever made the reply (#1767).
+    init(reply: Reply, for token: UInt64)
 }
 
 /// One reply, owed to the issuer that reserved it (`TurnActor.reserveReply()`). The replier
@@ -48,13 +53,19 @@ public protocol RepliesTo: Sendable {
 /// replier's own settle covers the request then), and busy again from its post until the
 /// issuer takes the reply.
 public class ReplyCredit<Reply: ConversationReply>: @unchecked Sendable {
-    init() {}
+    /// The request's token: made by the issuer's mailbox at the reservation, unique on that
+    /// mailbox and never reused (#1767). The issuer puts it in its request; the replier's table
+    /// keys the credit by it; every reply through the credit names it. The replier can't change
+    /// it: `post` takes no token.
+    public let token: UInt64
+
+    init(token: UInt64) { self.token = token }
 
     /// The replier's step took the request: the issuer's settle stops counting the credit
     /// until its reply is posted. Idempotent; no effect after the post.
     public func accept() { fatalError("ReplyCredit: abstract") }
 
-    /// Posts `reply` into the issuer's mailbox, as the issuer Mail's `init(reply:)`. A second
+    /// Posts `reply` into the issuer's mailbox, as the issuer Mail's `init(reply:for: token)`. A second
     /// call is a precondition failure. After `cancel()` it posts nothing.
     public func post(_ reply: Reply) { fatalError("ReplyCredit: abstract") }
 
@@ -78,10 +89,11 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
     /// Guarded by the mailbox's lock: accepted by the replier's step.
     var acceptedLocked = false
 
-    init(mailbox: TurnMailbox<Mail>, guaranteed: Bool = false, wake: @escaping @Sendable () -> Void) {
+    init(mailbox: TurnMailbox<Mail>, token: UInt64, guaranteed: Bool = false, wake: @escaping @Sendable () -> Void) {
         self.mailbox = mailbox
         self.guaranteed = guaranteed
         self.wakeLocked = wake
+        super.init(token: token)
     }
 
     override func accept() { mailbox.acceptReply(self) }
@@ -95,7 +107,7 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
     }
 
     override func post(_ reply: Mail.Reply) {
-        let spent = mailbox.spendReply(Mail(reply: reply), by: self)
+        let spent = mailbox.spendReply(Mail(reply: reply, for: token), by: self)
         if spent.owns { spent.wake?() }
     }
 
@@ -106,7 +118,9 @@ final class MailboxReplyCredit<Mail: RepliesTo>: ReplyCredit<Mail.Reply>, @unche
 }
 
 /// The replier host's credits, by the request's plain token (#1736 §5.2): the model and the
-/// record hold only the token. A credit's wake holds the issuer strongly (as `reserveMail()`'s
+/// record hold only the token. The key is the credit's own `token` (#1767), so the table's key
+/// and the token every reply names are one number. A table takes the credits of one issuer: its
+/// tokens are unique on that issuer's mailbox. A credit's wake holds the issuer strongly (as `reserveMail()`'s
 /// does), so two hosts holding each other's tables form a cycle that only a reply or the teardown
 /// breaks: a host's teardown must run on its own, never from a `deinit`. The issuer's host
 /// registers a credit here, by a synchronous call,
@@ -149,9 +163,11 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
     /// registered and its replies post nothing by design.
     public init(issuerless: Bool = false) { self.issuerless = issuerless }
 
-    /// The issuer's host, before it posts the request. A token already registered is a
-    /// precondition failure. After the teardown the credit is answered at once, as tier 2.
-    public func register(_ token: UInt64, _ credit: ReplyCredit<Reply>) {
+    /// The issuer's host, before it posts the request, which carries `credit.token`: the table
+    /// keys the credit by it (#1767). A token already registered is a precondition failure. After
+    /// the teardown the credit is answered at once, as tier 2.
+    public func register(_ credit: ReplyCredit<Reply>) {
+        let token = credit.token
         lock.lock()
         if tornDown {
             lock.unlock()

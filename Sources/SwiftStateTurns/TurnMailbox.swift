@@ -53,6 +53,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyBackstops = 0
     /// Reply credits the issuer withdrew with no reply (#1741 MF3).
     private var replyCancels = 0
+    /// The reply credits' tokens made so far, guarded by `lock` (#1767): the last token made.
+    private var replyTokensMade: UInt64 = 0
     /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
     /// accept moves a credit out of the issuer's count from the replier's thread, with no input
     /// that would step the issuer, so it notifies. Guarded by `lock`.
@@ -487,7 +489,7 @@ extension TurnMailbox where Mail: RepliesTo {
         defer { lock.unlock() }
         guard replyTransit + replyAccepted + replyQueued < replyCreditLimit else { return nil }
         replyTransit += 1
-        return MailboxReplyCredit(mailbox: self, wake: wake)
+        return MailboxReplyCredit(mailbox: self, token: nextReplyTokenLocked(), wake: wake)
     }
 
     /// Reserves a reply outside `replyCreditLimit`, so never nil (`TurnActor.reserveGuaranteedReply()`).
@@ -495,7 +497,14 @@ extension TurnMailbox where Mail: RepliesTo {
         lock.lock()
         defer { lock.unlock() }
         guaranteedReplyTransit += 1
-        return MailboxReplyCredit(mailbox: self, guaranteed: true, wake: wake)
+        return MailboxReplyCredit(mailbox: self, token: nextReplyTokenLocked(), guaranteed: true, wake: wake)
+    }
+
+    /// The next reply credit's token, under `lock` (#1767): one counter for both kinds of credit,
+    /// so a token is never made twice on this mailbox. It starts at 1.
+    private func nextReplyTokenLocked() -> UInt64 {
+        replyTokensMade += 1
+        return replyTokensMade
     }
 
     /// A credit left transit or its acceptance, under `lock`: its own class's count goes down.
@@ -567,9 +576,9 @@ extension TurnMailbox where Mail: RepliesTo {
         let spentAlready = credit.spentLocked
         lock.unlock()
         if spentAlready { return (nil, false) }
-        // The issuer's mail is built outside the lock (#1741 S4): `init(reply:)` is the adopter's
+        // The issuer's mail is built outside the lock (#1741 S4): `init(reply:for:)` is the adopter's
         // code. The credit is in its `deinit`, its last reference: no post can spend it meanwhile.
-        let mail = Mail(reply: Mail.Reply.replierEnded(.released))
+        let mail = Mail(reply: Mail.Reply.replierEnded(.released), for: credit.token)
         lock.lock()
         replyBackstops += 1
         let spent = spendReplyLocked(mail, by: credit)

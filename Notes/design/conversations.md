@@ -91,7 +91,7 @@ Declare the request and the reply in the lowest module both machines import. Giv
 
 ### 4. The issuer: the reply input
 
-The reply arrives as mail, converted through the issuer `Mail`'s `init(reply:)`. Its step checks the ticket against the current model and acts only while it is current. A late reply (the ticket superseded, or the issuer's land ended) is dropped and counted. `TODO(cut 1)`.
+The reply arrives as mail, converted through the issuer `Mail`'s `init(reply:for:)`, which also gets the request's token (#1767). Its step checks the ticket against the current model and acts only while it is current. A late reply (the ticket superseded, or the issuer's land ended) is dropped and counted. `TODO(cut 1)`.
 
 ### 5. Settle and terminal paths
 
@@ -129,7 +129,7 @@ Our conversation kinds follow established actor-system patterns. The sources bel
 - [Request-Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#request-response): "the recipient of responses has to be encoded as a field in the message itself" (`replyTo: ActorRef[Response]`). Our reply credit is the `replyTo`: the request carries where the reply goes, typed by the reply.
 - [Fire and Forget](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#fire-and-forget) (tell): our notices, such as the keeper's entry notices, which expect no reply.
 - [Request-Response with ask between two actors](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#request-response-with-ask-between-two-actors): the requester always gets an outcome; with no reply, "the ask is failed with a TimeoutException" (the page's example). Our terminal reply plays that role, without a timer.
-- [Adapted Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#adapted-response): the issuer's `Mail` wrapping the contract's reply (`init(reply:)`).
+- [Adapted Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#adapted-response): the issuer's `Mail` wrapping the contract's reply (`init(reply:for:)`).
 - [Per session child Actor](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#per-session-child-actor): one flow instance per conversation on the replier.
 
 **Erlang/OTP `gen_server` and monitors.**
