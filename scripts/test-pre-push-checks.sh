@@ -192,9 +192,9 @@ case_ inherited-index-file 0 '^ok    shellcheck' 'echo "# probe" >> scripts/pre-
 case_ open-stdin-pipe-checks-checkout 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/env bash\ncd /nonexistent\necho hi\n" > scripts/bad.sh' '' '' '' open-pipe
 # plan-probes checks each push on its own, as CI's Plan index workflow does (#1061; #1037 and #1065
 # went red in CI after a clean pre-push): since the remote head the push replaces. `mkplan` commits
-# r1, a new plan with a Probes section and a Notes section after it, and leaves its sha in $r1;
+# r1, a new plan with Probes and Pull requests sections and a Notes section after them, and leaves its sha in $r1;
 # `revise <line>` appends a line to the plan (at the end, in Notes) and commits r2, the pushed HEAD.
-mkplan='mkplan() { printf "# P\n\nStatus: open\n\n## Probes\n\nProbes: none — a fixture\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
+mkplan='mkplan() { printf "# P\n\nStatus: open\n\n## Probes\n\nProbes: none — a fixture\n\n## Pull requests\n\nPR1.\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
 case_ plan-revision-without-probes-fails 1 '^FAIL  plan-probes' "$mkplan"'; mkplan && revise "More prose, no Probes entry." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 case_ plan-revision-with-probes-passes 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "Probes: none — a prose fixture." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 # A new plan needs its Status line (#1772).
