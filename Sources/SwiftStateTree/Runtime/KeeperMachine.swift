@@ -350,6 +350,8 @@ enum KeeperInput: Sendable {
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
+    /// A join attempt's end, taken as mail (#546 1b-3).
+    case attemptEnded(KeeperAttemptEnd)
 }
 
 /// Which inputs `handle` routes (K2-1, then K2-2a), and where each of the rest is routed (Review,
@@ -382,6 +384,8 @@ enum KeeperInputRoutes {
         .restartLoopsForTesting,
         // #954 F: a test flow's begin and release.
         .flowForTesting,
+        // #546 1b-3: an attempt's end.
+        .attemptEnded,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -415,7 +419,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, listEntries, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, attachTransport, detachTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, listEntries, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, attachTransport, detachTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting, attemptEnded
 }
 
 extension KeeperInput {
@@ -465,6 +469,7 @@ extension KeeperInput {
         case .takeSequenceWhileLentForTesting: .takeSequenceWhileLentForTesting
         case .restartLoopsForTesting: .restartLoopsForTesting
         case .flowForTesting: .flowForTesting
+        case .attemptEnded: .attemptEnded
         }
     }
 
@@ -480,8 +485,9 @@ extension KeeperInput {
 /// goes in.
 enum KeeperContinuation: Sendable {
     /// The leave's own target gets the answer: its caller, a conversation, or nobody
-    /// (`continueAfterLeave`, the one place that answers a leave).
-    case reply(ReplyTarget)
+    /// (`continueAfterLeave`, the one place that answers a leave). `left`: the entry that leaves,
+    /// which a conversation's answer names.
+    case reply(ReplyTarget, left: Epoch?)
 }
 
 /// What a core step does when an input turn its flow waits for is recorded (#700 K2-1, the
@@ -731,6 +737,8 @@ enum KeeperMail: Sendable {
     /// `.landFailureSubmitted` (queued behind `.land`), a claimed note as `.landFailure` (noted,
     /// and applied by the check or by the step that reads it).
     case landFailureClaimed(LandFailure, KeeperFailureKind)
+    /// A join attempt ended (#546 1b-3): guaranteed mail, with a reply.
+    case attemptEnded(KeeperAttemptEnd)
 }
 
 extension KeeperModel {
@@ -746,6 +754,7 @@ extension KeeperModel {
     typealias BarrierPayload = FlowWait<KeeperBarrierPayload>
     typealias HostWait = KeeperBarrierPayload
     typealias Mail = KeeperMail
+    typealias Owed = KeeperOwed
 
     /// `.awaitInitialized` is `.control` too (4d-4): once the core's intake is closed (no step
     /// closes it yet; the cutover's drain will), every later caller must still get the
@@ -846,6 +855,9 @@ extension KeeperModel {
             if let caller = turn.input { turn.reply(to: caller, .success(.transportAttach(refused: refused))) }
         case .detachTransport:
             stepRunningOnFailure(behavior, store, &turn) { m, side, _ in m.detachTransportBody(&side) }
+            // Nobody reads a reply after the detach, and an unspent credit holds the adapter
+            // (#546 1b-3).
+            turn.owe(.attemptRepliesEnd(keeping: []))
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .syncFollowUpDue(id):
             withUnsafeMutablePointer(to: &turn) { t in
@@ -957,6 +969,8 @@ extension KeeperModel {
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
             leaveDriveOrFlow(behavior, store, &turn, request, answers: caller.map { .caller($0) } ?? .nobody)
+        case let .attemptEnded(end):
+            attemptEndedStep(behavior, store, &turn, end)
         case let .syncDue(now, tickDeadline):
             syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, &turn)
         case let .actionResolved(sequence, resolved):
@@ -1311,6 +1325,8 @@ extension KeeperModel {
             // returns false and there is no parked join left to wake.
             turn.behavior.flowReads?.credits.voidTaken(by: .mailStep)
             _ = turn.queue(.joinCallerCancelled, behind: .land)
+        case let .attemptEnded(end):
+            attemptEndTaken(end, &turn)
         }
     }
 
@@ -1336,6 +1352,8 @@ extension KeeperModel {
             case .joinVoided:
                 reads.credits.voidTaken(by: .inStepTake)
                 _ = turn.queue(.joinCallerCancelled, behind: .land)
+            case let .attemptEnded(end):
+                if !turn.queue(.attemptEnded(end), behind: .land) { turn.owe(.attemptReply(token: end.token, .end(.landClosed))) }
             }
         }
     }
@@ -1792,6 +1810,8 @@ extension KeeperModel {
         // The engine's end (#954 5b-2a): it drops the flow items still pending, each in its own
         // step (MF-4), ends every instance, and calls `turn.endAll()` itself.
         flowEndAll(&turn)
+        // Behind the replies this step owes, the instances' own included (#546 1b-3).
+        turn.owe(.attemptRepliesEnd(keeping: attemptRepliesInFlight(store)))
     }
 
     /// Whether `kind`'s count is at least `atLeast` (`.awaitWaitCount`); `.initialization` also
@@ -3773,28 +3793,27 @@ extension KeeperModel {
         _ store: KeeperSideStore,
         _ turn: inout Turn<KeeperModel>,
         _ request: KeeperLeaveRequest,
-        answers: ReplyTarget
+        answers: ReplyTarget,
+        left: Epoch? = nil
     ) {
         guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
-            leaveDrive(behavior, store, &turn, request, .reply(answers))
+            leaveDrive(behavior, store, &turn, request, .reply(answers, left: left))
             return
         }
         // A core is a live keeper's, and a live keeper declares the leave flows (F4c).
         guard let index = answers == .nobody ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
             preconditionFailure("F4c: a live keeper's core declares the leave flows")
         }
-        let caller: InputID?
-        switch answers {
-        case let .caller(id): caller = id
-        case .nobody: caller = nil
-        case .conversation: preconditionFailure(Self.noConversationYet)
-        }
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in
             let attempt = m.membership.takeLeaveFlowNumber()
             frame.side.leaveFlowResolverInputs[attempt] = KeeperLeaveResolverInputs(
                 resolverContext: resolverContext, landContext: landContext, counter: frame.side.sharedAbandonmentCounter)
             let start = KeeperLeaveFlowStart(attempt: attempt, capture: capture, callerless: answers == .nobody)
-            let result = m.flowBegin(index, caller: caller, value: start, &frame, &turn)
+            let result = switch answers {
+            case let .caller(caller): m.flowBegin(index, caller: caller, value: start, &frame, &turn)
+            case let .conversation(token): m.flowBegin(index, replyToken: token, value: start, &frame, &turn)
+            case .nobody: m.flowBegin(index, caller: nil, value: start, &frame, &turn)
+            }
             // The resolve link's prepare took its inputs in this entry, or the begin ended
             // before it: either way the slot is empty at the step's end.
             frame.side.leaveFlowResolverInputs[attempt] = nil
@@ -3813,13 +3832,13 @@ extension KeeperModel {
             guard case let .done(value) = handoff.reply, let answer = value as? KeeperLeaveFlowAnswer else {
                 preconditionFailure("F4a: a keeper handoff outside a batch is a leave flow's answer")
             }
-            leaveDrive(behavior, store, &turn, answer.request, .reply(handoff.target))
+            leaveDrive(behavior, store, &turn, answer.request, .reply(handoff.target, left: answer.entry))
         }
         let callerless = store.withSide { side in
             defer { side.leaveFlowCallerlessAnswers.removeAll() }
             return side.leaveFlowCallerlessAnswers
         }
-        for answer in callerless { leaveDrive(behavior, store, &turn, answer.request, .reply(.nobody)) }
+        for answer in callerless { leaveDrive(behavior, store, &turn, answer.request, .reply(.nobody, left: answer.entry)) }
     }
 
     /// The keeper's `driveLeave` from `request` on, in this step, until the leave's next await
@@ -3844,9 +3863,6 @@ extension KeeperModel {
         }
     }
 
-    /// No mail asks the keeper for a leave yet (#546 cut 1, 1b-3 adds it).
-    static let noConversationYet = "#546 1b-1: the keeper answers no conversation yet"
-
     /// A leave ended (`result`): its target gets the answer. (A join flow's takeover doesn't
     /// continue here: it waits on the leave's end, `.leaveEnd`, and resumes in its own step.)
     mutating func continueAfterLeave(
@@ -3857,13 +3873,58 @@ extension KeeperModel {
         _ continuation: KeeperContinuation
     ) {
         switch continuation {
-        case let .reply(.caller(caller)):
+        case let .reply(.caller(caller), _):
             turn.reply(to: caller, result.map { _ in KeeperReply.done })
-        case .reply(.nobody):
+        case .reply(.nobody, _):
             break
-        case .reply(.conversation):
-            preconditionFailure(Self.noConversationYet)
+        case let .reply(.conversation(token), left):
+            guard let left else { preconditionFailure("#546 1b-3: a mailed end's leave names its entry") }
+            let reply: KeeperAttemptReply = switch result {
+            case .success: .end(.leftEntry(left))
+            case let .failure(error): error as? LandInputRejection == .landClosed ? .end(.landClosed) : .replierEnded(.failed)
+            }
+            turn.owe(.attemptReply(token: token, reply))
         }
+    }
+
+    /// The `.attemptEnded` step: the attempt's join, if it hasn't inserted, else its entry.
+    mutating func attemptEndedStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ end: KeeperAttemptEnd) {
+        behavior.flowReads?.attemptReplies.accept(end.token)
+        if let attempt = end.attempt {
+            // A join's instance is gone once it inserted: a live one hasn't.
+            let joins = Set(flows.records.compactMap { ($0.value.call as? KeeperJoinFlowCall)?.attemptID == attempt ? $0.key : nil })
+            if !joins.isEmpty {
+                flowEnd(where: { id, _ in joins.contains(id) }, &turn)
+                turn.owe(.attemptReply(token: end.token, .end(.voided)))
+                flowKickInputTurns(behavior, &turn)
+                return
+            }
+        }
+        // The entry by its generation, else by the attempt that inserted it.
+        let entry = players[end.player]
+        let named = end.generation ?? (end.attempt != nil && entry?.attemptID == end.attempt ? entry?.generation : nil)
+        var request = KeeperLeaveRequest.done
+        if named != nil || end.matchesIdentity {
+            request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
+                m.leaveBegin(behavior, &side, &outputs, playerID: end.player, clientID: end.clientID, sessionID: end.sessionID,
+                             entryGeneration: named, useEntryIdentity: named != nil, identityIfMoved: named != nil && end.matchesIdentity)
+            }
+        }
+        guard let left = entry?.generation, players[end.player] == nil else {
+            let closing = store.withSide { side in side.isDraining || side.failure != nil }
+            turn.owe(.attemptReply(token: end.token, .end(closing ? .landClosed : .nothing)))
+            return
+        }
+        leaveDriveOrFlow(behavior, store, &turn, request, answers: .conversation(token: end.token), left: left)
+    }
+
+    /// The reply tokens whose leave has been applied and whose record is in flight: `.recordTaken`
+    /// answers them after the core's end.
+    func attemptRepliesInFlight(_ store: KeeperSideStore) -> [UInt64] {
+        let waits = store.withSide { side in side.coreInputReplies.waits }
+        return waits.values.compactMap { wait -> UInt64? in
+            if case let .leave(.reply(.conversation(token), _)) = wait { token } else { nil }
+        }.sorted()
     }
 
     /// The keeper's `awaitInputTurn` for a core's flow: an input neither pending nor applied

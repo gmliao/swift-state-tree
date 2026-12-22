@@ -27,6 +27,8 @@ struct KeeperJoinCall: Sendable {
     /// intake refuses an attempt older than one already holding or joining the player. One
     /// router per keeper: the numbers are that router's.
     var routerAttempt: UInt64? = nil
+    /// The adapter's name of this attempt (#546 1b-3), which its end matches.
+    var attemptID: KeeperAttemptID? = nil
     /// The core's join: its caller's cancel, set once by the facade's `onCancel` (MF2 on #1004).
     /// The join flow reads it at each seam before the commit (the caller's flag) and voids the
     /// join; after the commit the join runs to completion. Nil for a call that can't be

@@ -238,6 +238,9 @@ final class KeeperFlowReads: @unchecked Sendable {
     /// The keeper's three stored mail credits (#546 B3-3d PR 1a): the void's, and the first
     /// note's and first submit's.
     let credits = KeeperCredits()
+    /// The reply credits of the attempts' ends (#546 1b-3), by token. Its teardown is owed by the
+    /// detach's and the core's end's steps, and run by the keeper's `deinit`.
+    let attemptReplies = ReplyCreditTable<KeeperAttemptReply>()
     /// Tests (#546 B3-3d PR 1a, r25e): asked by a drain link's `run` with the link's name before
     /// its calls; an error fails that link, so the teardown ends before its `end` link and
     /// `drainFlowEndIfDone` finishes the destruction. Set before the drain starts.

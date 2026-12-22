@@ -660,6 +660,7 @@ extension LinkWorkerAwaitLint {
     /// validates the command's ticket, or the single port the command exists for, wrapped so it
     /// can't throw.
     static let adapterPath = "Sources/SwiftStateTreeTransport/TransportAdapter.swift"
+    static let attemptMailPath = "Sources/SwiftStateTree/Runtime/KeeperAttemptMail.swift"
     static let sanctionedCommands: [CommandKey: CommandTasks] = [
         CommandKey(path: adapterPath, command: "startJoin"):
             CommandTasks(tasks: [["handle.outcome", "self.joinAnswered"]],
@@ -678,6 +679,10 @@ extension LinkWorkerAwaitLint {
         CommandKey(path: adapterPath, command: "endSessionKeys"):
             CommandTasks(tasks: [["self.disconnectEnds"]],
                          why: "#546 B3-1c PR 4 (plan D4): a playerless end's one ticket-checked answered entry"),
+        CommandKey(path: attemptMailPath, command: "attemptReply"):
+            CommandTasks(tasks: [], why: "#546 1b-3: posts one decided reply to the other machine's mailbox through its credit; no task, no wait"),
+        CommandKey(path: attemptMailPath, command: "attemptRepliesEnd"):
+            CommandTasks(tasks: [], why: "#546 1b-3: posts the terminal reply for each credit left, behind the step's own replies; no task, no wait"),
     ]
     /// Command tasks frozen with their issue and removing change. 0b starts with none.
     static let interimCommands: [CommandKey: CommandTasks] = [
@@ -710,6 +715,10 @@ extension LinkWorkerAwaitLint {
             "The decided fallback of a refused enqueue: the close of the captured generation, counted as detached; no adapter state after its await",
         Launcher(path: adapterPath, command: "droppedWriterClose", callee: "closeSessionDetached"):
             "The writer drop's close by ID, counted as detached (#1399 M2); no adapter state after its await",
+        Launcher(path: attemptMailPath, command: "attemptReply", callee: "keeperBehavior.flowReads?.attemptReplies.reply"):
+            "The name scan includes other reply methods. ReplyCreditTable.reply posts synchronously through the credit",
+        Launcher(path: attemptMailPath, command: "attemptRepliesEnd", callee: "keeperBehavior.flowReads?.attemptReplies.teardown"):
+            "The name scan includes other teardown methods. ReplyCreditTable.teardown posts synchronously through the credits left",
     ]
 
     static func checkCommands(_ files: [(path: String, source: String)],
