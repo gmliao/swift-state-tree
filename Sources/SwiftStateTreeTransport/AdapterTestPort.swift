@@ -272,6 +272,16 @@ package struct AdapterTestPort: Sendable {
         await adapter.releaseHostWorkPark(park)
     }
 
+    /// Failed lands' close commands owed (`AdapterMachine.landFailureCloses`).
+    package var landFailureCloses: UInt64 {
+        get async { await Self.read(adapter) { $0.landFailureCloses } }
+    }
+
+    /// Failure closes launched and not yet taken by the call that awaits them.
+    package var landFailureCloseTasks: Int {
+        get async { await adapter.landFailureCloseTasks.count }
+    }
+
     /// Detached closes (`closeSessionDetached`) not yet returned from the transport.
     package var detachedClosesInFlight: Int {
         get async { await adapter.detachedClosesInFlight }

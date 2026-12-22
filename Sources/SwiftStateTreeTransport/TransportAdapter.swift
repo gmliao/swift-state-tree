@@ -296,6 +296,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     disconnectsEndedDelivered += 1
                     slot.resume(with: .failure(MembershipItemRefused.ended))
                 }
+            case .landFailureClose(let plan):
+                // On this actor, so it starts after the caller's segment: the canceled joins and
+                // the log line come before the first close. The caller awaits it by the ticket.
+                // Not counted as host work: the keeper's drain already waits for it through
+                // `landDidFail`, and a transport's slow close isn't a step this adapter still owes.
+                landFailureCloseTasks[plan.ticket] = Task { await self.closeFailedSessions(plan.closes) }
             case let .flipTimedOut(session, ticket):
                 #if DEBUG
                 commitSeamsForTesting.removeValue(forKey: .beforeFlipTimeoutDelivery)?(self)
@@ -381,6 +387,23 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 if let id {
                     nextDetachedCloseID += 1
                     detachedCloses[id] = task
+                }
+            }
+        }
+    }
+
+    /// A failed land's closes in flight, by their plan's ticket: put here by the command, taken
+    /// once by the call that awaits them (`closeSessionsForLandFailure`).
+    private(set) var landFailureCloseTasks: [UInt64: Task<Void, Never>] = [:]
+
+    /// Closes every session of the plan with 4016, at once and side by side; returns once every
+    /// close returned.
+    private func closeFailedSessions(_ closes: [LandFailureClosePlan.Close]) async {
+        let transport = self.transport
+        await withTaskGroup(of: Void.self) { group in
+            for close in closes {
+                group.addTask {
+                    await transport.closeSession(close.session, with: .landFailed, generation: close.generation)
                 }
             }
         }
@@ -5515,24 +5538,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// destroy calls `onLandDestroyed`.
     func closeSessionsForLandFailure(_ failure: LandFailure) async {
         await holds.at(.landFailureClose)
-        // One query, first after the hold (#546 B3-1c PR 1 commit 4d, plan §2.4): the close set
-        // is read in its step, after the take, and every session's end is written there. The
-        // close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
-        guard case .closeEnds(let ends)? = modelQuery("closeSessionsForLandFailure", .closeEnds(nil)) else { return }
-        let closes = ends.map { finishCloseEnd($0) }
+        // One query, first after the hold (#1312 M3 step 2): the close set is read in its step,
+        // after the take, every session's end is written there, and the closes are owed there;
+        // the hand-off launched them before this returns. The close owns the router's answer it
+        // ends, with no frame (#546 B3-3d §R6.2).
+        guard case let .landFailed(ends, ticket)? = modelQuery("closeSessionsForLandFailure", .landFailed) else { return }
+        for end in ends { _ = finishCloseEnd(end) }
         logger.error("Land failed; closing its sessions with 4016", metadata: [
             "landID": .string(landID),
-            "sessions": .stringConvertible(closes.count),
+            "sessions": .stringConvertible(ends.count),
             "failure": .string(failure.description),
         ])
-        let transport = self.transport
-        await withTaskGroup(of: Void.self) { group in
-            for (sessionID, generation) in closes {
-                group.addTask {
-                    await transport.closeSession(sessionID, with: .landFailed, generation: generation)
-                }
-            }
-        }
+        guard let ticket else { return }
+        // The keeper's destroy must follow the closes, so this waits for them; it writes no
+        // adapter state when it resumes.
+        await landFailureCloseTasks.removeValue(forKey: ticket)?.value
     }
 
     #if DEBUG
