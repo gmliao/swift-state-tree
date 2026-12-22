@@ -592,8 +592,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     ) async {
         if let adapter {
             await beforeLeave()
-            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
-            leaveFinished()
+            // A leave the land's destruction cut returns too, answered `.ended`: not finished.
+            if await adapter.disconnectRanToResult(sessionID: sessionID, clientID: clientID) { leaveFinished() }
         }
         await afterLeave()
         await transport.closeSession(sessionID, with: close(), awaitingClosed: true)

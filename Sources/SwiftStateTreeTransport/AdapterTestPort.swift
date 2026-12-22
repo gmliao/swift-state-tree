@@ -35,11 +35,17 @@ extension AdapterMachine {
     package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions", "flipTimer"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
-    /// no untracked effect is in flight unless parked on a test gate, and no key is live but the
-    /// ones live at rest. `.frozen` while a debug freeze holds a span.
+    /// no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
+    /// pending or running, and no key is live but the ones live at rest. `.frozen` while a debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
         guard !view.hasMail else { return nil }
+        // A committed disconnect whose first answered entry hasn't run (plan D9): its task may
+        // not be visible as host work yet.
+        guard view.machine.pendingDisconnectTransfers == 0 else { return nil }
+        // Its leave after that entry (#1740 Q1): the disconnect's flow ended at its commit, so no
+        // live key stands for the keeper's leave any more, only its host work.
+        guard view.hostWork[.leave].busy == 0 else { return nil }
         guard view.untrackedEffects - view.parkedUntracked == 0 else { return nil }
         guard !view.hasLiveKey(where: { !isLiveAtRest($0) }) else { return nil }
         return .settled
@@ -91,6 +97,156 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle(AdapterMachine.harnessSettle)
     }
 
+    /// Waits until the membership lanes meet `check` (#546 B3-1c PR 4, plan D7): re-checked at
+    /// each of the core's segment ends, so a test waits for an item's place (taken, queued,
+    /// granted) as an event, with no hold in the flow. Bounded by `withinHangBound` at the caller.
+    package func waitForLanes(_ check: @escaping @Sendable (MembershipLanesSnapshot) -> Bool) async {
+        _ = await Self.waitForLanes(adapter, check)
+    }
+
+    private static func waitForLanes(_ adapter: isolated TransportAdapter, _ check: @escaping @Sendable (MembershipLanesSnapshot) -> Bool) async -> Bool? {
+        await adapter.waitForSettle { view in
+            check(MembershipLanesSnapshot(sessions: view.machine.sessionLanes, land: view.machine.landLane)) ? true : nil
+        }
+    }
+
+    /// Waits until at least `count` disconnects have decided (`disconnectsDecided`), re-checked
+    /// at each of the core's segment ends. Bounded by `withinHangBound` at the caller.
+    package func waitForDisconnectsDecided(_ count: Int) async {
+        _ = await Self.waitForDecided(adapter, count)
+    }
+
+    private static func waitForDecided(_ adapter: isolated TransportAdapter, _ count: Int) async -> Bool? {
+        await adapter.waitForSettle { view in view.machine.disconnectsDecided >= count ? true : nil }
+    }
+
+    /// Whether the land's permanent end latched the membership (`AdapterMachine.membershipEnded`).
+    package var membershipEnded: Bool {
+        get async { await Self.read(adapter) { $0.membershipEnded } }
+    }
+
+    /// Steps that latched the permanent end (`AdapterMachine.membershipEndSteps`).
+    package var membershipEndSteps: Int {
+        get async { await Self.read(adapter) { $0.membershipEndSteps } }
+    }
+
+    /// Disconnect callers the permanent end answered `.ended`, counted in its handoff.
+    package var disconnectsEndedDelivered: Int {
+        get async { await adapter.disconnectsEndedDelivered }
+    }
+
+    /// Each outstanding disconnect caller's answer, by key order: "ended", "success", "failure"
+    /// or "pending" (plan D5's slots), read at once: a row asserts the answer before awaiting
+    /// the caller, so its failure doesn't depend on a hang bound (Review s4 on #1740).
+    package var disconnectAnswers: [String] {
+        get async { await Self.answers(adapter) }
+    }
+
+    /// Counts the adapter's disconnects into `counters`, the test's own, apart from the shared
+    /// profiler's window (plan D16).
+    package func countDisconnects(into counters: TransportProfilerCounters) async {
+        await Self.countDisconnects(adapter, counters)
+    }
+
+    private static func countDisconnects(_ adapter: isolated TransportAdapter, _ counters: TransportProfilerCounters) {
+        adapter.disconnectProfilerCounters = counters
+    }
+
+    private static func answers(_ adapter: isolated TransportAdapter) -> [String] {
+        answers(adapter, of: slots(adapter))
+    }
+
+    /// The outstanding disconnect callers' slots, kept past their callers' return.
+    package struct DisconnectSlots: @unchecked Sendable {
+        /// Read on the adapter only (`answers(of:)`).
+        fileprivate let slots: [TransportAdapter.AnswerSlot<Void>]
+    }
+
+    /// Takes hold of the outstanding disconnect callers' slots, by key order, so a row can read
+    /// what a caller it can't await (the router's forward) was answered, after it returned.
+    package func outstandingDisconnectSlots() async -> DisconnectSlots {
+        await Self.slots(adapter)
+    }
+
+    /// Each slot's answer, as `disconnectAnswers` names them.
+    package func answers(of held: DisconnectSlots) async -> [String] {
+        await Self.answers(adapter, of: held)
+    }
+
+    private static func slots(_ adapter: isolated TransportAdapter) -> DisconnectSlots {
+        DisconnectSlots(slots: adapter.disconnectSlots.keys.sorted().compactMap { adapter.disconnectSlots[$0] })
+    }
+
+    private static func answers(_ adapter: isolated TransportAdapter, of held: DisconnectSlots) -> [String] {
+        held.slots.map { answer($0.result) }
+    }
+
+    private static func answer(_ result: Result<Void, any Error>?) -> String {
+        switch result {
+        case nil: "pending"
+        case .success?: "success"
+        case .failure(let error)?: (error as? MembershipItemRefused) == .ended ? "ended" : "failure"
+        }
+    }
+
+    /// Committed disconnect ends the model still holds (`disconnectTransfers`).
+    package var disconnectTransfers: Int {
+        get async { await Self.read(adapter) { $0.disconnectTransfers.count } }
+    }
+
+    /// Disconnects' owed work outstanding (`HostWorkCategory.leave`, plan D9, D13b).
+    package var leaveWork: Int {
+        get async { await adapter.hostWork[.leave].outstanding }
+    }
+
+    /// Waits until no disconnect's owed work is outstanding, re-checked at each settle
+    /// evaluation (a work's end is one). Bounded by `withinHangBound` at the caller.
+    package func waitForLeaveWorkDone() async {
+        _ = await adapter.waitForSettle { $0.hostWork[.leave].outstanding == 0 ? true : nil }
+    }
+
+    /// What one settle evaluation sees of the disconnects' owed work (plan D13).
+    package struct LeaveSettleView: Equatable, Sendable {
+        /// Disconnects whose `detach` committed.
+        package let decided: Int
+        /// Committed ends whose first answered entry hasn't run (`pendingDisconnectTransfers`).
+        package let pending: Int
+        /// Their host work outstanding (`HostWorkCategory.leave`).
+        package let outstanding: Int
+    }
+
+    /// Runs `observe` at every settle evaluation until it returns true (plan D13). The waiter is
+    /// registered in the actor job of the first evaluation, before any other adapter call.
+    package func observeLeaveSettle(until observe: @escaping @Sendable (LeaveSettleView) -> Bool) async {
+        _ = await Self.observeLeaveSettle(adapter, observe)
+    }
+
+    private static func observeLeaveSettle(_ adapter: isolated TransportAdapter, _ observe: @escaping @Sendable (LeaveSettleView) -> Bool) async -> Bool? {
+        await adapter.waitForSettle { view in
+            let machine = view.machine
+            return observe(LeaveSettleView(decided: machine.disconnectsDecided, pending: machine.pendingDisconnectTransfers,
+                                           outstanding: view.hostWork[.leave].outstanding)) ? true : nil
+        }
+    }
+
+    /// `harnessSettle`'s answer now, without waiting: nil when the core isn't settled.
+    package var settleNow: AdapterSettleOutcome? {
+        get async { await Self.settleNow(adapter) }
+    }
+
+    private static func settleNow(_ adapter: isolated TransportAdapter) async -> AdapterSettleOutcome? {
+        await adapter.waitForSettle { view -> AdapterSettleOutcome?? in .some(AdapterMachine.harnessSettle(view)) } ?? nil
+    }
+
+    /// Disconnects whose `detach` committed (`AdapterMachine.disconnectsDecided`).
+    package var disconnectsDecided: Int {
+        get async { await Self.read(adapter) { $0.disconnectsDecided } }
+    }
+
+    private static func read<T: Sendable>(_ adapter: isolated TransportAdapter, _ body: (AdapterMachine) -> T) -> T {
+        adapter.core.read { body($0) }
+    }
+
     package var joinWork: HostWorkSnapshot {
         get async { await adapter.hostWork }
     }
@@ -137,6 +293,8 @@ package struct AdapterTestPort: Sendable {
 extension HostWorkCategory {
     static let joinAnswer = HostWorkCategory()
     static let joinFollowUp = HostWorkCategory()
+    /// A disconnect's owed work (#546 B3-1c PR 4, plan D9): from its launch until its task exits.
+    static let leave = HostWorkCategory()
 }
 
 enum JoinWorkContext {

@@ -20,6 +20,12 @@ extension TransportAdapter {
         await _onDisconnectImpl(sessionID: sessionID, clientID: clientID, generation: generation)
     }
 
+    /// `onDisconnect`, telling whether its leave ran to its result: false when the land's
+    /// permanent end cut it (`.ended`, #546 B3-1c PR 4 plan D6). A shutdown counts the others.
+    package func disconnectRanToResult(sessionID: SessionID, clientID: ClientID) async -> Bool {
+        await _onDisconnectImpl(sessionID: sessionID, clientID: clientID)
+    }
+
     public func isConnected(sessionID: SessionID) -> Bool {
         _isConnectedImpl(sessionID: sessionID)
     }
