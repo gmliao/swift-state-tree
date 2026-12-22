@@ -29,6 +29,7 @@ actor FramedFlowActor: TurnActor {
     var settledEntries: [String] { core.read { $0.settledEntries } }
     var handedOff: [Int] { core.read { $0.handedOff } }
     var conversed: [String] { core.read { $0.conversed } }
+    var doubleAnswersRefused: Int { core.read { $0.flows.doubleAnswersRefused } }
     var doubleAnswers: Int { core.read { $0.doubleAnswers } }
     var stepSettled: Bool { core.read { $0.flows.stepSettled } }
 }

@@ -200,6 +200,12 @@ struct FramedFlowMachine: FlowHost {
             definition([work, commit], commitLink: 1, repliesThroughHost: true, failureIsDone: true),
             // F5-core: the host's teardown.
             definition([work, commit], commitLink: 1, teardown: true),
+            // #1746 (Review): flow 3 whose commit also owes token 4's reply: the handoff for
+            // token 4 would answer it a second time.
+            definition([resolve, .apply("commit owes", apply: { _, frame, value in
+                frame.log.append("committed owing \(value as! Int)")
+                return FlowApplied(value, owes: ["reply 4 done"])
+            })], commitLink: 1, repliesThroughHost: true),
         ]
     }
 

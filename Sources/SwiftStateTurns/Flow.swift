@@ -121,6 +121,10 @@ package enum FlowError: Error, Equatable, Sendable {
     /// caller is answered exactly once; its model writes stay. Counted in `staleAnswers`. The
     /// framework's answer.
     case stepAnswerWithoutCaller(link: Int)
+    /// A conversation's begin of a definition with a step link at `link` (#1746 §6.2): a step's
+    /// answer token and its `.wait` are a caller's, so a conversation's instance can't run one.
+    /// Refused at the begin, with the terminal reply. The framework's answer.
+    case conversationThroughStep(link: Int)
     /// #1637: a step round returned `.wait`, which parks the caller, but the instance has no
     /// caller (it was answered mid-flow, or it is a trigger's). The round's owed effects and
     /// `then` are dropped and the instance ends; its model writes stay. The framework's answer.
@@ -1139,6 +1143,15 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// #1746 §6.2: a conversation's instance owes the terminal reply on every exit, never its
     /// own outcome, and is never handed to its host.
     package static let conversationAnswerOff = FlowMutations(rawValue: 1 << 68)
+    /// #1746 (Code-1): a caller's flow refuses a conversation's begin (`noCaller`), as before.
+    package static let callerFlowRefusesConversation = FlowMutations(rawValue: 1 << 69)
+    /// #1746 (Review): the commit keeps a conversation's handoff whose token its owes replied.
+    package static let handoffKeepsRepliedToken = FlowMutations(rawValue: 1 << 70)
+    /// #1746 (Review): a conversation begins a definition with a step link.
+    package static let conversationRunsSteps = FlowMutations(rawValue: 1 << 71)
+    /// #1746 (the second model): a wake's re-filing reads `record.caller`, so a conversation's
+    /// wait taken by another caller's wake is lost.
+    package static let rewaitReadsCaller = FlowMutations(rawValue: 1 << 72)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1307,6 +1320,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// after a plain `endAll` a flow's own wait has its `.ended` hook queued, and a mail that
     /// steps first (the engine's end) removes the record before the hook finds it.
     package var strayFlowWaits = 0
+    /// #1746: conversations' handoffs dropped because the same step's owes replied to their
+    /// token (an answer that would have gone twice). Zero on a correct host.
+    package var doubleAnswersRefused = 0
     /// Journal entries the debug lost-wait check read (`endLostWaits`): one per removal of a
     /// wait the engine filed, and one more for a removal that waited for its hook or that its
     /// step had in hand. What the check's steps cost, for the tests that pin it to what
@@ -1868,7 +1884,8 @@ extension FlowHost {
         staging.returnsHandoffs = true
         flows.nextInstance += 1
         let id = FlowInstanceID(raw: flows.nextInstance)
-        precondition(caller == nil || replyToken == nil, "#1746: an instance answers a caller or a conversation, not both")
+        // `fatalError`, not `precondition`: its message prints in release builds too.
+        if caller != nil, replyToken != nil { fatalError("#1746 flow engine: an instance answers a caller or a conversation, not both") }
         var record = FlowRecord<Self>(definition: definition, link: 0, value: value, call: value)
         if let caller {
             record.answers = .caller(caller)
@@ -1917,10 +1934,22 @@ extension FlowHost {
         }
         record.passesDrainSeams = declared.passesDrainSeams
         var wrong: FlowError? = declared.call?.mismatch(value, link: 0)
-        // The origin, next to the value: a caller's flow needs its caller before link 0 runs,
-        // and a trigger's flow answers nobody.
-        if wrong == nil, let hasCaller = declared.hasCaller, hasCaller != (caller != nil) {
-            wrong = hasCaller ? .noCaller(link: 0) : .callerOfATrigger
+        // The origin, next to the value: a caller's flow needs somebody to answer before link 0
+        // runs, its caller or a conversation (#1746 §6.2: one flow has both entrances, the call
+        // and the mail), and a trigger's flow has no caller.
+        if wrong == nil, let hasCaller = declared.hasCaller {
+            if hasCaller, record.answers == .nobody || (caller == nil && mutant(.callerFlowRefusesConversation)) {
+                wrong = .noCaller(link: 0)
+            } else if !hasCaller, caller != nil {
+                wrong = .callerOfATrigger
+            }
+        }
+        // #1746 §6.2 (Review, option (b)): a step answers and waits only for a caller, so a
+        // conversation doesn't begin a definition that has one. The keeper's join and leave
+        // flows have none (gates, requests and commits).
+        if wrong == nil, caller == nil, replyToken != nil, !mutant(.conversationRunsSteps),
+           let link = declared.links.firstIndex(where: { if case .step = $0 { true } else { false } }) {
+            wrong = .conversationThroughStep(link: link)
         }
         if wrong == nil, let refusal = declared.buildRefusal(stepAfterCommit: !mutant(.stepAfterCommitHostOnly)) {
             wrong = .refusedDefinition(refusal)
@@ -3807,6 +3836,16 @@ extension FlowHost {
         for (token, owe) in staging.conversationAnswers where !repliedTokens.contains(token) {
             staging.owes.append(owe)
         }
+        // #1746 (Review): a conversation handed to its host whose token this step's own owes
+        // already reply to would be answered twice. The owes stand; the handoff is dropped and
+        // counted (`doubleAnswersRefused`), a host bug the count makes visible.
+        if !repliedTokens.isEmpty, !mutant(.handoffKeepsRepliedToken) {
+            let before = staging.handoffs.count
+            staging.handoffs.removeAll { handoff in
+                if case .conversation(let token) = handoff.target { repliedTokens.contains(token) } else { false }
+            }
+            flows.doubleAnswersRefused += before - staging.handoffs.count
+        }
         for (token, end) in staging.terminalReplies where !repliedTokens.contains(token) {
             if let owe = Self.flowTerminalReply(token: token, end: end) {
                 staging.owes.append(owe)
@@ -3933,7 +3972,8 @@ extension FlowHost {
         // Only a wait this commit took is filed again.
         let takenCallers = staging.rewaits.isEmpty ? [] : Set(taken.map(\.caller))
         for id in staging.rewaits {
-            guard var record = flows.records[id], let caller = record.waiter, let key = record.waitKey,
+            guard var record = flows.records[id], let caller = mutant(.rewaitReadsCaller) ? record.caller : record.waiter,
+                  let key = record.waitKey,
                   takenCallers.contains(caller) else { continue }
             // MF-2: the original absolute deadline, with no remaining-time subtraction.
             let limit: WaitLimit?
@@ -4158,6 +4198,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.staleTimers)
             PlainDataCheck.field(table.lostWaits)
             PlainDataCheck.field(table.strayFlowWaits)
+            PlainDataCheck.field(table.doubleAnswersRefused)
             PlainDataCheck.field(table.lostWaitLooks)
             PlainDataCheck.field(table.nextInstance)
             PlainDataCheck.field(table.nextFiling)

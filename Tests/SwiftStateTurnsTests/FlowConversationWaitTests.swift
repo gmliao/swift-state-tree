@@ -9,9 +9,14 @@ import Testing
 // once: a done exit with its value, an exit body's refusal with its reason. An instance with
 // nobody to answer is still refused at its gate (`noCaller`).
 //
-// Mutants (`FLOW_PROBE_MUTANT`): `tokenWaitNotMinted` (the token instance has no waiter: refused
-// at its gate) reds w1–w6; `conversationAnswerOff` (every exit owes the terminal reply, and
-// nothing is handed to the host) reds w1–w6 and w8, and FlowConversationReplyTests' c2–c6 and c10.
+// Mutants (`FLOW_PROBE_MUTANT`), each red on the Mac:
+// - `tokenWaitNotMinted` (no minted waiter: refused at the gate): w1–w6, w12, w13, w16;
+// - `conversationAnswerOff` (the terminal reply on every exit, nothing handed over): w1–w6,
+//   w8–w13, w16, and FlowConversationReplyTests' c2–c6 and c10;
+// - `callerFlowRefusesConversation` (a caller's flow refuses a conversation): w13;
+// - `handoffKeepsRepliedToken` (the commit's reply and the handoff both answer): w9;
+// - `conversationRunsSteps` (a conversation begins a stepping flow): w15;
+// - `rewaitReadsCaller` (a wake's re-filing loses the conversation's wait): w16.
 
 private let token: UInt64 = 9
 
@@ -39,6 +44,18 @@ private func gateJoin(_ seen: Seen? = nil, timeout: Duration? = nil) -> FlowDefi
 /// The owed replies for `token`.
 private func replies(_ actor: FlowProbeActor) async -> [String] {
     await actor.owedRun.filter { $0.hasPrefix("reply \(token) ") }
+}
+
+/// A caller's typed join: one gate that waits on "leave", then a commit.
+private func callerJoin() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
+    FlowProbeMachine.flow("CallerJoin", call: Int.self)
+        .gate("takeover", yields: Int.self, maxRuns: 2) { _, value, wake in wake.isFirst ? .wait("leave") : .open(value) }
+        .apply("commit", yields: Int.self, commits: .cancelContract) { _, gated in gated.value }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
 }
 
 private func parkedOnLeave(_ actor: FlowProbeActor) async -> Int {
@@ -120,9 +137,9 @@ struct FlowConversationWaitTests {
         #expect(await parkedOnLeave(actor) == 1)
         actor.clock.advance(to: 1)
         guard await actor.fixture.reach("wait ended #1") else { return }
-        let got = await replies(actor)
-        #expect(got.count == 1 && got.allSatisfy { $0.hasPrefix("reply \(token) failed ") }, "not one answer with the timeout's reason: \(got)")
+        #expect(await replies(actor) == ["reply \(token) failed \(FlowError.deadline(link: 0))"])
         #expect(await actor.flows.isEmpty)
+        #expect(await actor.barrierWaiterCount == 0, "the minted waiter stayed registered")
         await actor.send(.end)
     }
 
@@ -136,6 +153,144 @@ struct FlowConversationWaitTests {
         #expect(await actor.handedOff == [7])
         let owed = await actor.owed
         #expect(owed.isEmpty, "the engine answered a handed-over token: \(owed)")
+        await actor.send(.end)
+    }
+
+    // MARK: Review on d2b7e6475 and Code-1's finding
+
+    @Test("w9: a handoff whose token the commit's own owes already reply to is dropped and counted: one answer")
+    func handoffAfterTheCommitsReply() async {
+        let actor = FramedFlowActor()
+        await actor.send(.converse(8, value: 6, token: 4))
+        let owed = await actor.owed
+        #expect(owed == ["reply 4 done"], "the commit's own reply didn't stand: \(owed)")
+        #expect(await actor.conversed.isEmpty, "the host answered token 4 a second time")
+        #expect(await actor.doubleAnswersRefused == 1)
+        await actor.send(.end)
+    }
+
+    @Test("w10: a refusal in the commit's step, through the host: the host answers it with the reason, and the engine owes nothing")
+    func refusalThroughTheHost() async {
+        let actor = FramedFlowActor()
+        await actor.send(.converse(3, value: -1, token: 4))
+        #expect(await actor.conversed == ["4 -1"])
+        let owed = await actor.owed
+        #expect(owed.isEmpty, "the engine answered a handed-over token: \(owed)")
+        await actor.send(.end)
+    }
+
+    @Test("w11: a parked instance of a definition that replies through its host, at the land's end: the engine answers with the drain exit's refusal, and the host gets nothing")
+    func parkedHostReplierDrained() async {
+        let actor = FramedFlowActor()
+        await actor.send(.converse(6, value: 2, token: 4))
+        guard await actor.fixture.reach("framed request") else { return }
+        await actor.send(.end)
+        let owed = await actor.owed
+        #expect(owed == ["reply 4 refused landShuttingDown"], "not one answer from the engine: \(owed)")
+        #expect(await actor.conversed.isEmpty, "the host was handed a drained instance's answer")
+        actor.fixture.open("framed result")
+    }
+
+    @Test("w12: a newer join of the same player supersedes a parked token join: the old one answers once with its refusal, and the newer one parks")
+    func supersededWhileParked() async {
+        let intake: FlowLink<FlowProbeMachine> = .validate(
+            "intake", supersedes: { _ in FlowScope("player p1") }, acquires: nil,
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, wake in
+            wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+        }
+        let join = FlowDefinition<FlowProbeMachine>(
+            name: "join", links: [intake, gate],
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) })
+        let actor = FlowProbeActor([join])
+        await actor.send(.converse(definition: 0, value: 1, token: token))
+        #expect(await parkedOnLeave(actor) == 1)
+        await actor.send(.converse(definition: 0, value: 1, token: 10))
+        #expect(await replies(actor) == ["reply \(token) refused superseded"])
+        #expect(await parkedOnLeave(actor) == 1, "the newer join didn't park")
+        #expect(!(await actor.owedRun.contains { $0.hasPrefix("reply 10 ") }), "the newer join was answered")
+        await actor.send(.end)
+    }
+
+    @Test("w13: one caller's flow, both entrances: a call and a conversation park on one key and are each answered once")
+    func callersFlowTakesAConversation() async throws {
+        var set = FlowSet<FlowProbeMachine>()
+        let start = set.add(callerJoin())
+        let actor = FlowProbeActor(set.definitions)
+        let call = Task { try await actor.sendAndWait(.call(start, value: 1), cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("begun #1") else { return }
+        await actor.send(.converseCall(start, value: 2, token: token))
+        #expect(await parkedOnLeave(actor) == 2, "the conversation was refused by the caller's flow")
+        #expect(await actor.flows.mismatches == 0)
+        await actor.send(.release("leave"))
+        let answer = await raceHangBound(call)
+        if case .success(let value)? = answer { #expect(value == 1) } else { Issue.record("the caller wasn't answered: \(String(describing: answer))") }
+        #expect(await replies(actor) == ["reply \(token) answered 2"])
+        await actor.send(.end)
+    }
+
+    @Test("w14: the same caller's flow begun with nobody to answer is refused at the begin")
+    func callersFlowRefusesNobody() async {
+        var set = FlowSet<FlowProbeMachine>()
+        _ = set.add(callerJoin())
+        let actor = FlowProbeActor(set.definitions)
+        await actor.send(.trigger(definition: 0, value: 3))
+        #expect(await actor.flows.mismatches == 1)
+        #expect(await parkedOnLeave(actor) == 0)
+        #expect(await actor.owedRun.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("w15: a conversation doesn't begin a definition with a step link: refused at the begin, with the terminal reply")
+    func conversationRefusesASteppingFlow() async {
+        let stepping = FlowProbeMachine.flow("Steps", call: Int.self)
+            .step("wait", yields: Int.self) { _, _, step, wake, _ in
+                let start = step.call as! Int
+                let kind = wake.kind
+                _ = consume wake
+                return kind == .first ? .wait("leave") : .exit(.done(start))
+            }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .end()
+        var set = FlowSet<FlowProbeMachine>()
+        let start = set.add(stepping)
+        let actor = FlowProbeActor(set.definitions)
+        await actor.send(.converseCall(start, value: 2, token: token))
+        #expect(await actor.flows.mismatches == 1, "a conversation began a definition with a step link")
+        #expect(await replies(actor) == ["reply \(token) ended"])
+        #expect(await parkedOnLeave(actor) == 0)
+        await actor.send(.end)
+    }
+
+    @Test("w16: a caller's wake takes a conversation's wait on the same key and files it again: still registered, its deadline kept, answered once")
+    func conversationsWaitFiledAgain() async {
+        let actor = FlowProbeActor([gateJoin(timeout: .seconds(5))])
+        await actor.send(.converse(definition: 0, value: 2, token: token))
+        let call = Task { try await actor.sendAndWait(.begin(definition: 0, value: 1), cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await parkedOnLeave(actor) == 2)
+        let deadline = await actor.flows.records.values.first { $0.replyToken == token }?.waitDeadline
+        #expect(deadline != nil, "control: the conversation's wait has no deadline")
+        // The caller's wake (its cancel flag, then the wake): the key's other waits are taken and
+        // filed again.
+        guard let caller = await actor.flows.records.values.compactMap(\.caller).first else {
+            Issue.record("control: the caller's instance isn't parked")
+            return
+        }
+        actor.board.cancel(caller)
+        await actor.send(.hostStep { model, turn in model.flowCallerWake(caller, &turn) })
+        _ = await raceHangBound(call)
+        let refiled = await actor.flows.records.values.first { $0.replyToken == token }
+        #expect(refiled?.waitKey == "leave" && refiled?.waitDeadline == deadline, "the conversation's wait wasn't filed again with its deadline")
+        #expect(await actor.barrierWaiterCount == 1, "the conversation's wait was lost")
+        await actor.send(.release("leave"))
+        #expect(await replies(actor) == ["reply \(token) answered 2"])
         await actor.send(.end)
     }
 

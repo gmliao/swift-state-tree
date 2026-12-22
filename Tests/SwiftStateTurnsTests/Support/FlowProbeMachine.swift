@@ -111,6 +111,8 @@ struct FlowProbeMachine: FlowHost {
         case fire(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int)
         /// #1736: a typed trigger's begin for a conversation's request, owing the reply for `token`.
         case fireReply(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int, token: UInt64)
+        /// #1746: a caller's typed start begun for a conversation (the typed token begin).
+        case converseCall(FlowStart<FlowProbeMachine, FlowCaller, Int>, value: Int, token: UInt64)
         case resume(FlowInstanceID)
         /// The instance's timer armed for the instant.
         case timer(FlowInstanceID, at: TurnInstant)
@@ -231,6 +233,8 @@ struct FlowProbeMachine: FlowHost {
         case .fire(let start, let value):
             flowBegin(start, value: value, &turn)
         case .fireReply(let start, let value, let token):
+            flowBegin(start, replyToken: token, value: value, &turn)
+        case .converseCall(let start, let value, let token):
             flowBegin(start, replyToken: token, value: value, &turn)
         case .resume(let id):
             #if DEBUG

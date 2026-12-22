@@ -7,9 +7,10 @@ import Testing
 // token. Its commit's owes reply. Otherwise the instance's own outcome answers it once (#1746
 // §6.2, the maintainer: a flow answers a caller, a conversation or nobody): a done exit with
 // its value, an exit body's refusal or failure with its reason. Only the engine's own exits (a
-// framework exit, which runs no exit body) owe the terminal reply. Whether a step replied is read from what the step commits, never from what a round
-// staged (Review's must): `replySpent` is written in the commit. A failed final check or a
-// fail-stop drops the step and owes nothing: the replier host's teardown answers (tier 2).
+// framework exit, which runs no exit body) owe the terminal reply. Whether a step replied is
+// read from what the step commits, never from what a round staged (Review's must):
+// `replySpent` is written in the commit. A failed final check or a fail-stop drops the step and
+// owes nothing: the replier host's teardown answers (tier 2).
 //
 // The probe's owed "reply <token> …" is a reply (`FlowProbeMachine.flowReplyToken(of:)`); its
 // answer is "reply <token> answered <value>" or "refused"/"failed" with the reason, and its

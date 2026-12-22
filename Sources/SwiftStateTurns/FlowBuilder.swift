@@ -1586,9 +1586,22 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, M.Frame == Flo
     }
 }
 
-/// A conversation replier's typed begins (#1736 §5.4, #1741 S3): a trigger's flow begun for a
-/// request, owing the reply for its token.
+/// A conversation replier's typed begins (#1736 §5.4, #1741 S3): a trigger's or a caller's flow
+/// begun for a request, owing the reply for its token (#1746 §6.2: a caller's flow has two
+/// entrances, the call and the conversation). A conversation's instance has no cancel of its
+/// own (`onCancelled` never runs for it): its cancel is a message of its own, such as the
+/// attempt's end. A definition with a step link refuses a conversation at the begin
+/// (`FlowError.conversationThroughStep`).
 extension ConversationReplier {
+    /// Begins a caller's flow for a conversation's request (#1746 §6.2), in the host's frame.
+    @discardableResult
+    package mutating func flowBegin<Call>(
+        _ start: FlowStart<Self, FlowCaller, Call>, replyToken: UInt64, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) -> FlowEntryResult {
+        if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
+        return flowBegin(start.index, replyToken: replyToken, value: value, &frame, &turn)
+    }
+
     /// Begins a trigger's flow for a conversation's request (#1736 §5.4), in the host's frame:
     /// the instance owes the reply for `replyToken`, from its commit or, on any other exit the
     /// engine makes, as the terminal reply.
@@ -1605,6 +1618,13 @@ extension ConversationReplier where Frame == FlowNoFrame {
     /// `flowBegin(_:replyToken:value:_:_:)` for a frameless host.
     @discardableResult
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, replyToken: UInt64, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowBegin(start, replyToken: replyToken, value: value, &frame, &turn)
+    }
+
+    /// `flowBegin(_:replyToken:value:_:_:)` for a caller's start on a frameless host.
+    @discardableResult
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, replyToken: UInt64, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
         return flowBegin(start, replyToken: replyToken, value: value, &frame, &turn)
     }

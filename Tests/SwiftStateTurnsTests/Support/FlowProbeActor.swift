@@ -198,6 +198,10 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "replySpentNotPersisted": .replySpentNotPersisted,
             "tokenWaitNotMinted": .tokenWaitNotMinted,
             "conversationAnswerOff": .conversationAnswerOff,
+            "callerFlowRefusesConversation": .callerFlowRefusesConversation,
+            "handoffKeepsRepliedToken": .handoffKeepsRepliedToken,
+            "conversationRunsSteps": .conversationRunsSteps,
+            "rewaitReadsCaller": .rewaitReadsCaller,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
