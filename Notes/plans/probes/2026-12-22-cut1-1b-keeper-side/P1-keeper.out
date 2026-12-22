@@ -1,0 +1,24 @@
+# commit d63669c38437c50d78a160315f4ce03009931f3b · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P1 tick-parked before: players=0 attempts=1 reservations=0 leavesInFlight=0 pendingItems=1
+P1 tick-parked after the end, no tick: threw landShuttingDown | players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=1
+P1 tick-parked after two ticks: players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0 log []
+P1 resolver before: players=0 attempts=1 reservations=0 leavesInFlight=0 pendingItems=0
+P1 resolver after the end, still held: threw landShuttingDown | players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0 KeeperHarnessStanding(effectsInFlight: 0, flowRequestsInFlight: 0, flowRequestsRetiring: 1, parkedWorkers: 0, settleWaiters: 0)
+P1 resolver settle after its release: settled | players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0 log []
+P1 gate first join: answered allow
+P1 gate before: players=0 attempts=1 reservations=1 leavesInFlight=1 pendingItems=0
+P1 gate after the end, the old leave held: threw landShuttingDown | players=0 attempts=0 reservations=0 leavesInFlight=1 pendingItems=0
+P1 gate settle after the leave's release: settled | players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0 log ["join:c1", "leave:c1"]
+P1 gate a later join: answered allow log ["join:c1", "leave:c1", "join:c3"]
+P2 join: answered allow
+P2 freeze: drained
+P2 waits while frozen: 1 | players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0 settle now frozen
+P2 core ended: true leave caller: answered () | waits left in the table: 0
+P2b join: answered allow
+P2b freeze: drained
+P2b waits while frozen: 1
+P2b after the shutdown, leave caller: answered () | waits left in the table: 0 log ["join:c1", "leave:c1"]
+P3 join: answered allow
+P3 after the shutdown: players=0 attempts=0 reservations=0 leavesInFlight=0 pendingItems=0
+P3 a leave after the shutdown: answered () drops KeeperLeaveDrops(notFound: 0, entryMoved: 0, clientMismatchOtherSession: 0, clientMismatchOwnSession: 0, clientMismatchNoSession: 0, sessionMismatch: 0)
+✔ Test run with 6 tests in 1 suite passed after 0.035 seconds.
