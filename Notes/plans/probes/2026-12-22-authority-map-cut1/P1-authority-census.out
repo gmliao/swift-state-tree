@@ -1,4 +1,4 @@
-# commit 140f85eaba4f3b07ed6b79d7a55f44377c0273ca · Python 3.14.5
+# commit b1ec9c7847109c829e65c69c74046a31854cf03b · Python 3.14.5
 ok   A1 JoinAttemptEnd: lock-shared, no owner: Sources/SwiftStateTreeTransport/JoinTimeout.swift:185 final class JoinAttemptEnd: @unchecked Sendable {
 ok   A1 its inserted mark, written by the keeper: Sources/SwiftStateTreeTransport/JoinTimeout.swift:201 func markInserted() { lock.withLock { inserted = true } }
 ok   A1 its budget expiry, the adapter's: Sources/SwiftStateTreeTransport/JoinTimeout.swift:233 func expire() -> JoinExpiryDecision {
@@ -44,5 +44,6 @@ ok   F4 B6's re-read in the clearing segment: Sources/SwiftStateTreeTransport/Tr
 ok   F5 the mailbox ring is sized at creation: Sources/SwiftStateTurns/TurnMailbox.swift:60 slots = Array(repeating: nil, count: capacity + creditLimit)
 ok   G1 a tick land answers the leave at its append: Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift:55 case applied
 ok   G2 the keeper's core passes no mailbox capacity: Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:276 mailCreditLimit: LandTurnCoreLimits.mailCreditLimit)
+ok   G4 leaveBegin, which answers .done when there is nothing to leave: Sources/SwiftStateTree/Runtime/LandKeeper.swift:5238 mutating func leaveBegin(
 ok   G3 the default mailbox capacity is 8: Sources/SwiftStateTurns/TurnCore.swift:556 public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock
-anchors: 46, missing: 0
+anchors: 47, missing: 0

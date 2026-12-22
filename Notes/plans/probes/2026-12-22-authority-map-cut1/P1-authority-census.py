@@ -64,6 +64,7 @@ ANCHORS = [
     # G. Revision 0.2: the leave's answer on a tick land, the keeper's mailbox capacity.
     ("G1 a tick land answers the leave at its append", R + "KeeperLeaveFlow.swift", "    case applied"),
     ("G2 the keeper's core passes no mailbox capacity", R + "LiveLandTurns.swift", "mailCreditLimit: LandTurnCoreLimits.mailCreditLimit)"),
+    ("G4 leaveBegin, which answers .done when there is nothing to leave", R + "LandKeeper.swift", "func leaveBegin"),
     ("G3 the default mailbox capacity is 8", "Sources/SwiftStateTurns/TurnCore.swift", "public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8"),
 ]
 
