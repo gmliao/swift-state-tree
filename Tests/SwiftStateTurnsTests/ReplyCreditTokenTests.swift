@@ -117,7 +117,9 @@ struct ReplyCreditTokenTests {
         #expect(Set(mailbox.removeAll()) == [TokenMail(reply: .ended(.released), for: keptA), TokenMail(reply: .ended(.released), for: keptG)])
     }
 
-    #if DEBUG
+    // The exit rows below run in both builds: their guards (`fatalError`, `precondition`) stop
+    // the process in release too, and the rows read no message (a release exit has none, #1757).
+
     /// On the cloud only (an exit test; the dev Mac runs no trap probes). The table's own second
     /// reply for a token finds no credit and posts nothing (`ReplyCreditTableTests` rt2); this is
     /// the credit's guard under it: one credit can't post two replies.
@@ -160,5 +162,4 @@ struct ReplyCreditTokenTests {
             withExtendedLifetime(first) { _ = mailbox.reserveReply(for: 5, wake: {}) }
         }
     }
-    #endif
 }
