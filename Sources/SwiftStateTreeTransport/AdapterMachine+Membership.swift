@@ -250,7 +250,7 @@ extension AdapterMachine {
     /// A joined disconnect's apply (plan D6): both lanes the item owns go to `.leaving(id)`
     /// together, so its exit frees neither; only its leave's completion does.
     mutating func transferLanesToLeaving(_ item: MembershipItem) {
-        precondition(ownsLanes(item) && !item.joinStart, "AdapterMachine: a leave transfer of lanes the item doesn't own")
+        precondition(item.disconnect && ownsLanes(item), "AdapterMachine: a leave transfer of lanes the item doesn't own")
         sessionLanes[item.session]?.owner = .leaving(item.id)
         landLane.owner = .leaving(item.id)
     }

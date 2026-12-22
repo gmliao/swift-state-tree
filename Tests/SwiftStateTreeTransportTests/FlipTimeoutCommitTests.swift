@@ -384,8 +384,8 @@ struct FlipTimeoutCommitTests {
         #expect(await f.adapter.inTurnJoinFailures == [.timeout: 1])
         #expect(await AdapterTestPort(adapter: f.adapter).leaveWork == 1, "control: the other leave ended")
         leave.open()
-        await pending.value
-        await other.value
+        #expect(await withinHangBound { await pending.value }, "the timeout never returned")
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
         await f.harness.keeper.forceShutdown()
     }
@@ -413,9 +413,9 @@ struct FlipTimeoutCommitTests {
         #expect(first == "session lane", "the timeout didn't wait for its own session's disconnect")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1, "the parked timeout isn't counted once")
         leave.open()
-        await other.value
-        await own.value
-        await pending.value
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
+        #expect(await withinHangBound { await own.value }, "the session's disconnect never returned")
+        #expect(await withinHangBound { await pending.value }, "the timeout never returned")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
         #expect(await f.adapter.flipTimeoutDeliveriesForTesting?[ticket] == nil)
         #expect(await f.adapter.inTurnJoinFailures == [.disconnected: 1])
@@ -444,7 +444,7 @@ struct FlipTimeoutCommitTests {
         #expect(lanes.sessions[session]?.owner != nil && lanes.sessions[session]?.queue.isEmpty == true, "the disconnect doesn't own its session's lane: \(lanes)")
         #expect(lanes.sessions[session]?.owner == lanes.land.queue.first.map { .item($0) }, "the timeout still owns the lane: \(lanes)")
         leave.open()
-        await other.value
+        #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
         #expect(await withinHangBound { await own.value }, "the disconnect was stranded behind the timeout")
         #expect(await f.adapter.inTurnJoinFailures == [.timeout: 1])
         #expect(await AdapterTestPort(adapter: f.adapter).disconnectsDecided == 2)
