@@ -10,8 +10,6 @@ import Foundation
 /// Plain data (#1741 MF4): an adopter's `@PlainData` reply carries it in an owed command.
 @PlainData
 public enum ConversationEnd: Sendable, Equatable {
-    /// The replier's flow finished without replying (§5.4 tier 1, the engine's exit).
-    case unanswered
     /// The replier's flow was drained (tier 1).
     case drained
     /// The replier's flow failed: a refusal, a worker's failure, `onFailure` (tier 1).

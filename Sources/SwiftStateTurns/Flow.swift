@@ -90,7 +90,8 @@ package enum FlowError: Error, Equatable, Sendable {
     /// flow with another flow's value, and none of the flow's own code can read it.
     case mismatch(link: Int, expected: String, got: String)
     /// A caller's flow begun with no caller: refused at the begin when the definition says it
-    /// has a caller (link 0), or, in a hand-built definition, where a gate asked to park one.
+    /// has a caller (link 0), or, in a hand-built definition, where a gate asked to park an
+    /// instance with nobody to answer (no caller and no reply token, #1746 §6.2).
     /// The framework's answer.
     case noCaller(link: Int)
     /// A trigger's flow begun with a caller: refused at the begin, so the caller isn't answered
@@ -120,6 +121,10 @@ package enum FlowError: Error, Equatable, Sendable {
     /// caller is answered exactly once; its model writes stay. Counted in `staleAnswers`. The
     /// framework's answer.
     case stepAnswerWithoutCaller(link: Int)
+    /// A conversation's begin of a definition with a step link at `link` (#1746 §6.2): a step's
+    /// answer token and its `.wait` are a caller's, so a conversation's instance can't run one.
+    /// Refused at the begin, with the terminal reply. The framework's answer.
+    case conversationThroughStep(link: Int)
     /// #1637: a step round returned `.wait`, which parks the caller, but the instance has no
     /// caller (it was answered mid-flow, or it is a trigger's). The round's owed effects and
     /// `then` are dropped and the instance ends; its model writes stay. The framework's answer.
@@ -857,14 +862,31 @@ enum FlowRoundOutcome: Equatable {
 
 /// A reply the commit hands to its host instead of sending it (`repliesThroughHost`, plan §7.5,
 /// rev 0.5.17). Step-local: the entry returns it, and nothing stores it.
+///
+/// The handoff carries the instance's target (#1746 §6.2): a caller or a conversation, never
+/// nobody. The engine counts it as handed over, so none of its own exits answers it again; from
+/// the handoff on, the host owes the reply.
 package struct FlowHandoff: Sendable {
-    package let caller: InputID
+    package let target: ReplyTarget
     package let reply: FlowExit<any FlowValue>
+
+    /// A caller's handoff: the target's caller. A host that gets conversations' handoffs reads
+    /// `target` instead; this traps on one.
+    package var caller: InputID {
+        guard case .caller(let caller) = target else { preconditionFailure("FlowHandoff: a conversation's handoff has no caller") }
+        return caller
+    }
 
     /// A host that answers on the commit's behalf after its drain (the keeper's join, #954
     /// 5b-2b) builds the handoff it sends.
     package init(caller: InputID, reply: FlowExit<any FlowValue>) {
-        self.caller = caller
+        self.target = .caller(caller)
+        self.reply = reply
+    }
+
+    /// A conversation's handoff (#1746 §6.2): the host answers `token`.
+    package init(conversation token: UInt64, reply: FlowExit<any FlowValue>) {
+        self.target = .conversation(token: token)
         self.reply = reply
     }
 }
@@ -1116,6 +1138,20 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// #1741 (Review r0): the commit doesn't persist `replySpent`, so an instance that replied
     /// in one step and ends in a later one owes a second, terminal reply.
     package static let replySpentNotPersisted = FlowMutations(rawValue: 1 << 66)
+    /// #1746 §6.2: a conversation's instance gets no minted waiter, so its gate refuses it.
+    package static let tokenWaitNotMinted = FlowMutations(rawValue: 1 << 67)
+    /// #1746 §6.2: a conversation's instance owes the terminal reply on every exit, never its
+    /// own outcome, and is never handed to its host.
+    package static let conversationAnswerOff = FlowMutations(rawValue: 1 << 68)
+    /// #1746 (Code-1): a caller's flow refuses a conversation's begin (`noCaller`), as before.
+    package static let callerFlowRefusesConversation = FlowMutations(rawValue: 1 << 69)
+    /// #1746 (Review): the commit keeps a conversation's handoff whose token its owes replied.
+    package static let handoffKeepsRepliedToken = FlowMutations(rawValue: 1 << 70)
+    /// #1746 (Review): a conversation begins a definition with a step link.
+    package static let conversationRunsSteps = FlowMutations(rawValue: 1 << 71)
+    /// #1746 (the second model): a wake's re-filing reads `record.caller`, so a conversation's
+    /// wait taken by another caller's wake is lost.
+    package static let rewaitReadsCaller = FlowMutations(rawValue: 1 << 72)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1136,7 +1172,8 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     package var generation: Generation?
     /// The link the instance is at.
     package var link: Int
-    package var caller: InputID?
+    /// Who the instance answers (#1746 §6.2), said once: a caller, a conversation, or nobody.
+    package var answers: ReplyTarget = .nobody
     package var value: any FlowValue
     /// The begin's value, kept as the begin left it (#1266): the release forward
     /// (`flowReleaseAcquired`) and the generation source read it, never the links' value.
@@ -1180,9 +1217,22 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     package var signals: [any FlowValue] = []
     /// #1637 PR 1b: the instance's signal group, from its definition's `signalGroup` at the begin.
     package var signalGroup: String?
+    /// The caller the instance answers, while it hasn't answered it. Writing nil after the
+    /// caller's answer leaves nobody to answer; it never clears a conversation.
+    package var caller: InputID? {
+        get { if case .caller(let caller) = answers { caller } else { nil } }
+        set {
+            if let newValue { answers = .caller(newValue) } else if case .caller = answers { answers = .nobody }
+        }
+    }
     /// #1736: the conversation reply a callerless instance owes, by the request's plain token
     /// (the credit itself is in the replier host's `ReplyCreditTable`).
-    package var replyToken: UInt64?
+    package var replyToken: UInt64? { if case .conversation(let token) = answers { token } else { nil } }
+    /// #1746 §6.2: the barrier waiter a conversation's instance waits as, minted from the core's
+    /// input counter at its begin, so it sorts with callers in the barrier's release order.
+    package var tokenWaiter: InputID?
+    /// Who the instance waits as at the barrier: its caller, or its conversation's minted waiter.
+    package var waiter: InputID? { caller ?? tokenWaiter }
     /// #1736: a committed step's owes held the reply for `replyToken`. Written only in the
     /// commit, from the owes it commits (Review's must): a round's staged reply that a refusal
     /// or a settlement drops leaves it false.
@@ -1270,6 +1320,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// after a plain `endAll` a flow's own wait has its `.ended` hook queued, and a mail that
     /// steps first (the engine's end) removes the record before the hook finds it.
     package var strayFlowWaits = 0
+    /// #1746: conversations' handoffs dropped because the same step's owes replied to their
+    /// token (an answer that would have gone twice). Zero on a correct host.
+    package var doubleAnswersRefused = 0
     /// Journal entries the debug lost-wait check read (`endLostWaits`): one per removal of a
     /// wait the engine filed, and one more for a removal that waited for its hook or that its
     /// step had in hand. What the check's steps cost, for the tests that pin it to what
@@ -1428,6 +1481,9 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// #1736 §5.4 tier 1: the owed terminal reply for `token`, which the engine owes when a
     /// callerless instance carrying the token ends with no reply committed. Default: nil.
     static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed?
+    /// #1746 §6.2: the owed answer for `token`, its instance's own outcome: a value, or a
+    /// refusal or failure with its reason. Default: nil (the terminal reply stands in).
+    static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed?
     /// What a worker's value act gets from the host's actor (`FlowFenceHost.Access`, D64): a
     /// non-`Sendable` value with the operations the host allows a worker. `Never` for a host
     /// whose workers only use the plain act.
@@ -1567,6 +1623,10 @@ package struct FlowStaging<M: FlowHost> {
     /// #1736 §5.4 tier 1: the callerless instances with an unspent reply token this step ended,
     /// each with why. The commit owes a terminal reply for each whose token its owes don't reply to.
     var terminalReplies: [(token: UInt64, end: ConversationEnd)] = []
+    /// #1746 §6.2: the callerless instances this step ended with an outcome of their own, each
+    /// owing that outcome as its token's answer. The commit owes each whose token its owes don't
+    /// reply to.
+    var conversationAnswers: [(token: UInt64, owed: M.Owed)] = []
     /// #1637 D2: each touched instance's caller as it stood when the step first touched it (the
     /// begin's caller for a begun one). A settled step answers these, whatever a dropped round
     /// staged.
@@ -1650,6 +1710,9 @@ enum FlowExitKind {
     /// The framework's own answer: no exit body runs.
     case framework(any Error)
 
+    /// The engine's own exit, with no exit body: the flow has no outcome of its own to answer.
+    var isFramework: Bool { if case .framework = self { true } else { false } }
+
     var label: String {
         switch self {
         case .drain: "drain"
@@ -1670,6 +1733,8 @@ extension FlowHost {
     package static func flowReplyToken(of command: Owed) -> UInt64? { nil }
 
     package static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed? { nil }
+
+    package static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed? { nil }
 
     /// #1736: the reply tokens `owes` carries; empty for a host without conversations.
     static func flowReplyTokens(_ owes: [Owed]) -> Set<UInt64> {
@@ -1721,7 +1786,7 @@ extension FlowHost {
     /// key or another: that is another registration, so it stays registered through every take,
     /// and the hook's guard ends it.
     func ownWait(_ record: FlowRecord<Self>, _ turn: inout Turn<Self>) -> BarrierRegistrationID? {
-        guard let caller = record.caller, let serial = record.waitSerial,
+        guard let caller = record.waiter, let serial = record.waitSerial,
               turn.core.rt.barrierWaiters[caller]?.serial == serial else { return nil }
         return BarrierRegistrationID(caller: caller, serial: serial)
     }
@@ -1819,8 +1884,20 @@ extension FlowHost {
         staging.returnsHandoffs = true
         flows.nextInstance += 1
         let id = FlowInstanceID(raw: flows.nextInstance)
-        var record = FlowRecord<Self>(definition: definition, link: 0, caller: caller, value: value, call: value)
-        record.replyToken = replyToken
+        // `fatalError`, not `precondition`: its message prints in release builds too.
+        if caller != nil, replyToken != nil { fatalError("#1746 flow engine: an instance answers a caller or a conversation, not both") }
+        var record = FlowRecord<Self>(definition: definition, link: 0, value: value, call: value)
+        if let caller {
+            record.answers = .caller(caller)
+        } else if let replyToken {
+            record.answers = .conversation(token: replyToken)
+            // #1746 §6.2: minted at the begin, as a caller's ID is its arrival, so the barrier's
+            // order is the instances' begin order.
+            if !mutant(.tokenWaitNotMinted) {
+                turn.core.nextInput &+= 1
+                record.tokenWaiter = InputID(raw: turn.core.nextInput)
+            }
+        }
         staging.begun.append(id)
         if let caller { staging.callersAtStart[id] = caller }
         // The input's own begin is the step's first begin of the stamped definition: it takes the
@@ -1857,10 +1934,22 @@ extension FlowHost {
         }
         record.passesDrainSeams = declared.passesDrainSeams
         var wrong: FlowError? = declared.call?.mismatch(value, link: 0)
-        // The origin, next to the value: a caller's flow needs its caller before link 0 runs,
-        // and a trigger's flow answers nobody.
-        if wrong == nil, let hasCaller = declared.hasCaller, hasCaller != (caller != nil) {
-            wrong = hasCaller ? .noCaller(link: 0) : .callerOfATrigger
+        // The origin, next to the value: a caller's flow needs somebody to answer before link 0
+        // runs, its caller or a conversation (#1746 §6.2: one flow has both entrances, the call
+        // and the mail), and a trigger's flow has no caller.
+        if wrong == nil, let hasCaller = declared.hasCaller {
+            if hasCaller, record.answers == .nobody || (caller == nil && mutant(.callerFlowRefusesConversation)) {
+                wrong = .noCaller(link: 0)
+            } else if !hasCaller, caller != nil {
+                wrong = .callerOfATrigger
+            }
+        }
+        // #1746 §6.2 (Review, option (b)): a step answers and waits only for a caller, so a
+        // conversation doesn't begin a definition that has one. The keeper's join and leave
+        // flows have none (gates, requests and commits).
+        if wrong == nil, caller == nil, replyToken != nil, !mutant(.conversationRunsSteps),
+           let link = declared.links.firstIndex(where: { if case .step = $0 { true } else { false } }) {
+            wrong = .conversationThroughStep(link: link)
         }
         if wrong == nil, let refusal = declared.buildRefusal(stepAfterCommit: !mutant(.stepAfterCommitHostOnly)) {
             wrong = .refusedDefinition(refusal)
@@ -2445,7 +2534,7 @@ extension FlowHost {
         // flow's wait that isn't (a host waited a handed payload again, an engine bug, or a test
         // that built one) is counted and answered here and never moves the instance: a real
         // branch, not an assertion, since the rule cases run the engine with rules off.
-        guard let record = flows.records[instance], record.caller == ended.caller, record.waitSerial == ended.serial else {
+        guard let record = flows.records[instance], record.waiter == ended.caller, record.waitSerial == ended.serial else {
             // Counted, and its caller answered where the hook owes the answer, as the default
             // hook does.
             flows.strayFlowWaits += 1
@@ -2456,7 +2545,8 @@ extension FlowHost {
         case .ended, .answered:
             flows.waitEndedForAFlow += 1
             // Only where the hook owes the answer: an `.answered` wait's caller has its reply.
-            if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
+            // A conversation's minted waiter has no continuation: its exit answers the token.
+            if let error = why.error, record.caller != nil { turn.reply(to: ended.caller, .failure(error)) }
         case .withdrawn, .timedOut:
             var parked = record
             parked.waitKey = nil
@@ -3345,7 +3435,20 @@ extension FlowHost {
         // #1736 §5.4 tier 1: a callerless instance owing a reply that no committed step has
         // sent. Whether this step's own owes reply to it is the commit's to read (Review's must).
         if record.caller == nil, let token = record.replyToken, !record.replySpent, !mutant(.exitSkipsTerminalReply) {
-            staging.terminalReplies.append((token, Self.conversationEnd(kind)))
+            if staging.returnsHandoffs, flows.landFailure == nil, commitStepAnswer, !mutant(.conversationAnswerOff),
+               Self.flowDefinitions(turn.behavior)[record.definition].repliesThroughHost {
+                // #1746 §6.2: the host answers after its drain (the join admits between the
+                // commit and the answer), as it answers a caller. Handed over: the engine owes
+                // nothing more for the token.
+                staging.handoffs.append(FlowHandoff(conversation: token, reply: answer))
+            } else if !kind.isFramework, !mutant(.conversationAnswerOff),
+                      let owe = Self.flowConversationAnswer(token: token, answer) {
+                // The instance's own outcome answers it: a value, or a refusal with its reason.
+                staging.conversationAnswers.append((token, owe))
+            } else {
+                // The engine's own exits, which run no exit body, keep the terminal reply.
+                staging.terminalReplies.append((token, Self.conversationEnd(kind)))
+            }
         }
         staging.writes.removeValue(forKey: id)
         staging.remove(id, record)
@@ -3354,7 +3457,8 @@ extension FlowHost {
     /// Why an exit ended a conversation's replier without its reply.
     static func conversationEnd(_ kind: FlowExitKind) -> ConversationEnd {
         switch kind {
-        case .done: .unanswered
+        // A done exit answers with its value (#1746 §6.2) unless the host has no answer to owe.
+        case .done: .ended
         case .drain: .drained
         case .failure: .failed
         case .superseded, .cancelled, .framework: .ended
@@ -3514,7 +3618,7 @@ extension FlowHost {
             // engine took or ended has its serial cleared or its record removed, and a wait
             // filed again has another serial.
             guard let id = payload.flow, let record = flows.records[id],
-                  record.caller == registration.caller, record.waitSerial == registration.serial,
+                  record.waiter == registration.caller, record.waitSerial == registration.serial,
                   !record.awaitingEnd, !record.resumeQueued else { continue }
             // Not decided yet. Its hook hasn't returned (the hook comes, and `flowWaitEnded`
             // ends the wait there): held aside, and the hook's step hands it back, so no step
@@ -3552,9 +3656,9 @@ extension FlowHost {
     /// the rule off.
     mutating func parkAtGate(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ key: BarrierKey,
                              _ gateLimit: FlowGateWaitLimit, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        guard let caller = record.caller else {
-            // A caller's flow begun with no caller (the erased `flowBegin`): nobody can be
-            // parked, so the instance ends.
+        guard let caller = record.waiter else {
+            // A flow with nobody to answer (no caller and no reply token, the erased
+            // `flowBegin`): nobody can be parked, so the instance ends (#1746 §6.2).
             flows.mismatches += 1
             exit(record, id, .framework(FlowError.noCaller(link: record.link)), &staging, &turn)
             return
@@ -3682,7 +3786,8 @@ extension FlowHost {
         }
         let failed: FlowWaitFailure
         // `countsLater`: the commit files here, and the key's count would hash the host's key (D47).
-        switch turn.registerWait(caller, on: key, holding: FlowWait.flow(id), limit: limit, countsLater: true) {
+        switch turn.registerWait(caller, on: key, holding: FlowWait.flow(id), limit: limit, countsLater: true,
+                                 mintedWaiter: record.caller == nil) {
         case .waiting:
             // The registration just made: the record names it from here on.
             record.waitSerial = turn.core.rt.lastBarrierSerial
@@ -3728,6 +3833,19 @@ extension FlowHost {
         }
         // #1736 §5.4 tier 1: the ended instances whose reply this step doesn't commit owe the
         // terminal one, after the step's own owes.
+        for (token, owe) in staging.conversationAnswers where !repliedTokens.contains(token) {
+            staging.owes.append(owe)
+        }
+        // #1746 (Review): a conversation handed to its host whose token this step's own owes
+        // already reply to would be answered twice. The owes stand; the handoff is dropped and
+        // counted (`doubleAnswersRefused`), a host bug the count makes visible.
+        if !repliedTokens.isEmpty, !mutant(.handoffKeepsRepliedToken) {
+            let before = staging.handoffs.count
+            staging.handoffs.removeAll { handoff in
+                if case .conversation(let token) = handoff.target { repliedTokens.contains(token) } else { false }
+            }
+            flows.doubleAnswersRefused += before - staging.handoffs.count
+        }
         for (token, end) in staging.terminalReplies where !repliedTokens.contains(token) {
             if let owe = Self.flowTerminalReply(token: token, end: end) {
                 staging.owes.append(owe)
@@ -3854,7 +3972,8 @@ extension FlowHost {
         // Only a wait this commit took is filed again.
         let takenCallers = staging.rewaits.isEmpty ? [] : Set(taken.map(\.caller))
         for id in staging.rewaits {
-            guard var record = flows.records[id], let caller = record.caller, let key = record.waitKey,
+            guard var record = flows.records[id], let caller = mutant(.rewaitReadsCaller) ? record.caller : record.waiter,
+                  let key = record.waitKey,
                   takenCallers.contains(caller) else { continue }
             // MF-2: the original absolute deadline, with no remaining-time subtraction.
             let limit: WaitLimit?
@@ -4032,7 +4151,7 @@ extension FlowRecord: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(record.definition)
             PlainDataCheck.field(record.generation)
             PlainDataCheck.field(record.link)
-            PlainDataCheck.field(record.caller)
+            PlainDataCheck.field(record.answers)
             PlainDataCheck.existential(record.value)
             PlainDataCheck.existential(record.call)
             PlainDataCheck.field(record.beganUnder)
@@ -4052,7 +4171,7 @@ extension FlowRecord: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(record.awaitingEnd)
             for signal in record.signals { PlainDataCheck.existential(signal) }
             PlainDataCheck.field(record.signalGroup)
-            PlainDataCheck.field(record.replyToken)
+            PlainDataCheck.field(record.tokenWaiter)
             PlainDataCheck.field(record.replySpent)
         }
     }
@@ -4079,6 +4198,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.staleTimers)
             PlainDataCheck.field(table.lostWaits)
             PlainDataCheck.field(table.strayFlowWaits)
+            PlainDataCheck.field(table.doubleAnswersRefused)
             PlainDataCheck.field(table.lostWaitLooks)
             PlainDataCheck.field(table.nextInstance)
             PlainDataCheck.field(table.nextFiling)
@@ -4301,6 +4421,9 @@ package protocol ConversationReplier: FlowHost {
     static func conversationReplyToken(of command: Owed) -> UInt64?
     /// The owed terminal reply for `token` (§5.4 tier 1).
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> Owed
+    /// The owed answer for `token`, its instance's own outcome: a value, or a refusal or failure
+    /// with its reason (#1746 §6.2). The engine's own exits owe the terminal reply instead.
+    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed
 }
 
 extension ConversationReplier {
@@ -4308,6 +4431,10 @@ extension ConversationReplier {
 
     package static func flowTerminalReply(token: UInt64, end: ConversationEnd) -> Owed? {
         conversationTerminalReply(token: token, end: end)
+    }
+
+    package static func flowConversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> Owed? {
+        conversationAnswer(token: token, answer)
     }
 
     /// Begins `definition` with no caller for a conversation's request (#1736 §5.4): the
