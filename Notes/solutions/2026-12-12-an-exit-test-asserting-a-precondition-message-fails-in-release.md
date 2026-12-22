@@ -18,6 +18,7 @@ tags:
 related:
   - "#1380"
   - "#1387"
+  - "#1742"
 ---
 
 # An exit test that asserts a `precondition`'s message passes in debug and fails in release CI
@@ -36,6 +37,8 @@ Use `if !condition { fatalError("...") }` where an exit test reads the message, 
 
 ## Prevention
 
-- An exit test that asserts stderr text pins a `fatalError`, never a `precondition`.
+- An exit test that asserts stderr text pins a `fatalError`. If the source has to stay a `precondition`, check the text only under `#if DEBUG` and add a control: the same child without the fault, with `processExitsWith: .success`. In release the pair shows that the fault stops the process; it can't tell this precondition from another trap the same fault sets off (`KeeperDomainTests.ownerAndDomainAreOne`, `OwedDomainTests` R12; #1742).
+- `assumeIsolated`'s "Incorrect actor executor assumption" comes from the runtime and prints in release too.
 - A pin that only needs the process to die (`processExitsWith: .failure` with no text) works with either.
+- CI's release job runs a filtered set, so a suite outside it goes red only in a full `swift test -c release`.
 - Run the suite in both debug and `-c release` (with `-Xswiftc -enable-testing`) before pushing a new exit test.
