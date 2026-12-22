@@ -1267,6 +1267,56 @@ struct DisconnectPermanentEndTests {
         #expect(afterLeave.sessions.isEmpty && afterLeave.land.isFree, "a lane entry outlived the late completion: \(afterLeave)")
     }
 
+    /// #1763 and #1746 §5.9 (`.joinBudgetExpired`). The membership ends when the failure is
+    /// announced, and the epoch sweep comes only at the destroy. Between them a join start that
+    /// was queued behind the held leave keeps its place, and its budget can run out there. The
+    /// router ends the attempts of the sessions it took (`removeSession`) before it closes them:
+    /// their expiry finds nothing to do. A live attempt's expiry ends the start, once.
+    @Test("a join budget that runs out between the failure's notice and the destroy: nothing for an attempt the router ended; a live one ends once", arguments: [true, false])
+    func budgetExpiresAfterTheLandFailed(routerEnded: Bool) async throws {
+        let f = await RegisterSessionFixture()
+        let (leave, disconnect) = try await heldLeave(f)
+        let hook = TestGate(), entered = TestGate()
+        entered.open()
+        defer { hook.open(); leave.open() }
+        let port = AdapterTestPort(adapter: f.adapter)
+        await f.adapter.onConnect(sessionID: s1, clientID: c3)
+        let end = JoinAttemptEnd()
+        let start = Task { [s1, c3] in
+            try await f.adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p3"), clientID: c3, sessionID: s1,
+                authInfo: nil, connectionGeneration: nil, joinResponse: RegisterSessionFixture.joinResponse,
+                joinAttempt: 1, joinDeadline: nil, attemptEnd: end)
+        }
+        let s1ID = s1
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[s1ID]?.queue.count == 1 }, "control: the start isn't queued")
+        let joinsBefore = await f.keeper.currentState().joins
+
+        await f.adapter.setLandFailureHook { await entered.arrive(); await hook.arrive(); return true }
+        let notice = Task { await f.adapter.landDidFail(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase))) }
+        try #require(await entered.waitForArrivals(1), "the hook was entered")
+        #expect(await port.membershipEnded)
+        #expect(await withinHangBound { await disconnect.value }, "the held disconnect's caller still waits")
+        #expect(await f.adapter.membershipLanesForTesting().sessions[s1ID]?.queue.count == 1, "control: the start left its place")
+
+        if routerEnded { end.markEnded() }
+        #expect(await f.adapter.endJoinBeforeAdmission(s1, finalFrame: nil, attemptEnd: end) == !routerEnded)
+        #expect(end.stage == (routerEnded ? .ledgerRead : .timedOut))
+        #expect(await f.adapter.membershipLanesForTesting().sessions[s1ID]?.queue.count == (routerEnded ? 1 : nil), "the expiry's effect on the start's place")
+        #expect(await !f.adapter.endJoinBeforeAdmission(s1, finalFrame: nil, attemptEnd: end), "a second expiry ended it again")
+
+        hook.open()
+        #expect(await withinHangBound { await notice.value }, "the notice never returned")
+        await f.adapter.onLandDestroyed()
+        try #require(await withinHangBound { _ = try? await start.value }, "the start's caller never returned")
+        #expect((try? await start.value) == nil, "the start ran on a failed land")
+        #expect(await f.keeper.currentState().joins == joinsBefore, "the start reached the keeper")
+        #expect(await f.adapter.membershipLanesForTesting().sessions.isEmpty, "a lane entry outlived the land")
+        #expect(await port.membershipEndSteps == 1)
+        leave.open()
+        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+    }
+
     @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing")
     func duplicatePermanentEndAndEpochOnlyControl() async throws {
         let f = await RegisterSessionFixture()
