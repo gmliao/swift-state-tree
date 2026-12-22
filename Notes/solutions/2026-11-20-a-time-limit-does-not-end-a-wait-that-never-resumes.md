@@ -25,6 +25,7 @@ related:
   - "#458"
   - "#674"
   - "#702"
+  - "#1747"
 ---
 
 # A time limit does not end a wait that never resumes
@@ -97,6 +98,14 @@ The guarantee is for a wait on an event or a reply that never comes. A stall of 
 A trip must come from the timer winning the race, not from the timer merely firing. If the timer fired while a result was landing, the flag would shorten every later wait in a passing run.
 
 When the test process is killed at a timeout, its buffered output is lost. Run it under a pty (`script -qfec`) to see which tests never ended.
+
+## Recurrence: finding the row that hangs (#1747)
+
+A mutant that answered no disconnect caller at the land's permanent end left a run of 56 tests hanging. The log seemed to show six unfinished tests, two of which the mutant can't reach. Only one had really hung: a bare `await disconnect.value` in `landClosesDuringOnLeaveResolver`.
+
+- **A parameterized test prints `Test case passing 1 argument … started` for each argument, and no matching end line.** Its end is one line, `Test "…" with 2 test cases passed`. Match that line before calling the test unfinished.
+- To find the row, run each suspect alone in its own process under a timeout. The hung one is the process still alive.
+- A thread dump shows no suspended task. Two idle threads (`sigsuspend` and `epoll_wait`) mean that the test waits for something nothing resumes, not that a thread is blocked.
 
 ## Stopping a mutation run
 
