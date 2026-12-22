@@ -19,10 +19,14 @@ The code PR found four places where rev 0.4.1 can't hold as written. Each is pin
 - **D6, a joined disconnect after the latch clears its player (#1740 s1)** when no other session is left: it owes no keeper leave, so no completion would emit the clear.
 - **Shutdown progress.** A leave the permanent end cut now returns to its caller (answered `.ended`), so the router's shutdown counts it cut, not finished (`disconnectRanToResult`; `GracefulShutdownTests` leavesCut).
 - **D1, the same session ID can't be used.** A reused session ID is refused while its tombstone lives (`EndedSessionSet`, minimum capacity 1). The only way to evict it is another session's end, which needs `.membership` and so waits behind the held leave. D1 is therefore the same player on a new session, while the old session's leave is held. It ends bound to the new session alone, with its entry there (D1/D3). D19's ID reuse evicts the tombstone explicitly before it reconnects.
+- **Row D7 is dropped.** `.leaveCompleted` is a query on the adapter's core, not mail, and the adapter reserves no mail credit, so no credit limit can stall it.
+- **Row D13 has no `onSettleEvaluationForTesting` hook.** It observes every settle evaluation through a settle waiter, `AdapterTestPort.observeLeaveSettle`, and reads the harness's own check with `settleNow`. `harnessSettle` counts the leave's host work too: the flow ends at the commit, so no live key stands for the keeper's leave.
 - **D18e's mutant is equivalent by construction.** A late `leaveCompleted` is refused three ways: the transfer is gone (the ticket check), the owners were cleared, and `drainLanes` is latched with nothing queued. The code PR names this redundancy rather than retargeting the mutant.
 
 Probes: none — this section records the code PR's rows and mutants, run at the PR head.
 Probes: none — the #1740 r1 additions record the fix round's rows (each red first at the old code) and the kit 1 R0 results, run at the PR head.
+
+Probes: none — the #1740 r3 additions record that D7 is dropped, D13's seam and the settle's guard, each pinned by the code PR's rows.
 
 ## Rev 0.4.1 · Reconcile at the PR 3 merge (5cb39bdcc) and the teardown step
 

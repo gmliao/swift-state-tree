@@ -35,14 +35,17 @@ extension AdapterMachine {
     package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions", "flipTimer"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
-    /// no untracked effect is in flight unless parked on a test gate, and no key is live but the
-    /// ones live at rest. `.frozen` while a debug freeze holds a span.
+    /// no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
+    /// pending or running, and no key is live but the ones live at rest. `.frozen` while a debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
         guard !view.hasMail else { return nil }
         // A committed disconnect whose first answered entry hasn't run (plan D9): its task may
         // not be visible as host work yet.
         guard view.machine.pendingDisconnectTransfers == 0 else { return nil }
+        // Its leave after that entry (#1740 Q1): the disconnect's flow ended at its commit, so no
+        // live key stands for the keeper's leave any more, only its host work.
+        guard view.hostWork[.leave].busy == 0 else { return nil }
         guard view.untrackedEffects - view.parkedUntracked == 0 else { return nil }
         guard !view.hasLiveKey(where: { !isLiveAtRest($0) }) else { return nil }
         return .settled
@@ -150,13 +153,45 @@ package struct AdapterTestPort: Sendable {
     }
 
     private static func answers(_ adapter: isolated TransportAdapter) -> [String] {
-        adapter.disconnectSlots.keys.sorted().map { key -> String in
-            switch adapter.disconnectSlots[key]?.result {
-            case nil: "pending"
-            case .success?: "success"
-            case .failure(let error)?: (error as? MembershipItemRefused) == .ended ? "ended" : "failure"
-            }
+        answers(adapter, of: slots(adapter))
+    }
+
+    /// The outstanding disconnect callers' slots, kept past their callers' return.
+    package struct DisconnectSlots: @unchecked Sendable {
+        /// Read on the adapter only (`answers(of:)`).
+        fileprivate let slots: [TransportAdapter.AnswerSlot<Void>]
+    }
+
+    /// Takes hold of the outstanding disconnect callers' slots, by key order, so a row can read
+    /// what a caller it can't await (the router's forward) was answered, after it returned.
+    package func outstandingDisconnectSlots() async -> DisconnectSlots {
+        await Self.slots(adapter)
+    }
+
+    /// Each slot's answer, as `disconnectAnswers` names them.
+    package func answers(of held: DisconnectSlots) async -> [String] {
+        await Self.answers(adapter, of: held)
+    }
+
+    private static func slots(_ adapter: isolated TransportAdapter) -> DisconnectSlots {
+        DisconnectSlots(slots: adapter.disconnectSlots.keys.sorted().compactMap { adapter.disconnectSlots[$0] })
+    }
+
+    private static func answers(_ adapter: isolated TransportAdapter, of held: DisconnectSlots) -> [String] {
+        held.slots.map { answer($0.result) }
+    }
+
+    private static func answer(_ result: Result<Void, any Error>?) -> String {
+        switch result {
+        case nil: "pending"
+        case .success?: "success"
+        case .failure(let error)?: (error as? MembershipItemRefused) == .ended ? "ended" : "failure"
         }
+    }
+
+    /// Committed disconnect ends the model still holds (`disconnectTransfers`).
+    package var disconnectTransfers: Int {
+        get async { await Self.read(adapter) { $0.disconnectTransfers.count } }
     }
 
     /// Disconnects' owed work outstanding (`HostWorkCategory.leave`, plan D9, D13b).

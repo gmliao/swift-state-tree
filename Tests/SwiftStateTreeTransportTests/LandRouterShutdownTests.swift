@@ -269,7 +269,8 @@ struct LandRouterShutdownTests {
     /// router's shutdown held while it waits for that forward, and the keeper forced to shut
     /// down meanwhile. The land's permanent end answers the forwarded caller `.ended`, so the
     /// forward reaches `.disconnectForwarded` with both holds still closed; the router's group
-    /// then finishes while the old leave stays held. No timeout drives any of it.
+    /// then finishes while the old leave stays held. No timeout drives any of it. Mutants: skip
+    /// the delivery; answer the caller success instead of `.ended`.
     @Test("D18d: a forced keeper shutdown answers a held forwarded disconnect, and the router's shutdown finishes before the old leave")
     func forwardedDisconnectAtForcedShutdown() async throws {
         let h = try await RouterShutdownHarness.make()
@@ -289,11 +290,17 @@ struct LandRouterShutdownTests {
         let close = Task { await h.router.closeSessionsForShutdown(progress: progress) }
         try #require(await waiting.waitForArrivals(1), "control: the shutdown never waited for the forward")
 
+        let port = AdapterTestPort(adapter: h.container.transportAdapter)
+        let forwardedCaller = await port.outstandingDisconnectSlots()
+        #expect(await port.answers(of: forwardedCaller) == ["pending"], "control: the forwarded caller isn't waiting")
+        #expect(forwarded.arrivalCount == 0, "control: the forward returned before the shutdown")
         let keeper = h.keeper
         let shutdown = Task { await keeper.forceShutdown() }
         // Both holds closed: only the permanent end can answer the forwarded caller.
         #expect(await forwarded.waitForArrivals(1), "the forwarded caller wasn't answered at the permanent end")
         #expect(leave.arrivalCount == 1 && waiting.arrivalCount == 1)
+        #expect(await port.disconnectsEndedDelivered == 1)
+        #expect(await port.answers(of: forwardedCaller) == ["ended"], "the permanent end answered the forwarded caller something else")
 
         waiting.open()
         #expect(await withinHangBound { await close.value }, "the router's shutdown didn't finish while the old leave was held")

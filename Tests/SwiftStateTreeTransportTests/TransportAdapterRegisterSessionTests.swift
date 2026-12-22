@@ -1580,7 +1580,8 @@ struct DisconnectFlowRowsTests {
     /// the model or outstanding as host work, so no settle can pass over it: held at the owed
     /// task's first entry, held at the keeper's leave, and at the end. Mutants: drop
     /// `pendingDisconnectTransfers` from `harnessSettle` (it settles at the held first entry);
-    /// begin no host work for the leave (the waiter answers while the leave is held).
+    /// begin no host work for the leave (the waiter answers while the leave is held); drop the
+    /// host work's guard from `harnessSettle` (it settles while the leave is held).
     @Test("D13: every settle evaluation from the commit to the work's end sees the disconnect", arguments: [true, false])
     func settleSeesTheDisconnect(joined: Bool) async throws {
         let f = await RegisterSessionFixture()
@@ -1605,6 +1606,7 @@ struct DisconnectFlowRowsTests {
         if joined {
             try #require(await leave.waitForArrivals(1), "control: the leave never held")
             #expect(!trace.ended, "a settle evaluation missed the held leave: \(trace.views)")
+            #expect(await port.settleNow == nil, "the harness settled while the keeper's leave was held")
             #expect(trace.views.contains { $0.decided == 1 && $0.pending == 0 && $0.outstanding == 1 }, "control: no evaluation saw the acknowledged end: \(trace.views)")
             leave.open()
         }
@@ -1635,7 +1637,7 @@ struct DisconnectFlowRowsTests {
     /// #546 B3-1c PR 4 plan D14, the delayed key-only cleanup: a playerless disconnect's owed
     /// `.endSessionKeys` task held at its first entry. The caller waits for it: its slot stays
     /// unanswered and its host work outstanding until the entry runs. Mutant: answer the slot in
-    /// the handoff (before the task's entry).
+    /// the handoff (before the task's entry); keep the acknowledged transfer.
     @Test("D14: a playerless disconnect's caller waits for its delayed key-only cleanup")
     func keyOnlyCleanupDelayed() async throws {
         let f = await RegisterSessionFixture()
@@ -1657,6 +1659,7 @@ struct DisconnectFlowRowsTests {
         #expect(await withinHangBound { await disconnect.value }, "the caller never returned")
         #expect(await port.leaveWork == 0)
         #expect(await port.disconnectAnswers.isEmpty)
+        #expect(await port.disconnectTransfers == 0, "the key-only end's transfer outlived its cleanup")
     }
 
     /// #546 B3-1c PR 4 plan D8: the last session's leave, after its keeper leave and the sync it
