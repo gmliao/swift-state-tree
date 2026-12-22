@@ -675,6 +675,9 @@ extension LinkWorkerAwaitLint {
             CommandTasks(tasks: [], why: "Only the adapter's detached close by ID (a launcher below)"),
         CommandKey(path: adapterPath, command: "disconnectsEnded"):
             CommandTasks(tasks: [], why: "#546 B3-1c PR 4 (plan D6): answers the callers' slots in the handoff; no task"),
+        CommandKey(path: adapterPath, command: "landFailureClose"):
+            CommandTasks(tasks: [["self.closeFailedSessions"]],
+                         why: "#1312 M3 step 2: the one port the command exists for, the transport's 4016 closes; no adapter state after its await"),
         CommandKey(path: adapterPath, command: "endSessionKeys"):
             CommandTasks(tasks: [["self.disconnectEnds"]],
                          why: "#546 B3-1c PR 4 (plan D4): a playerless end's one ticket-checked answered entry"),
@@ -708,6 +711,8 @@ extension LinkWorkerAwaitLint {
             "An ended session's close behind its queued frames (#911): a writer close, and on refusal the detached close",
         Launcher(path: adapterPath, command: "finalClose", callee: "closeSessionDetached"):
             "The decided fallback of a refused enqueue: the close of the captured generation, counted as detached; no adapter state after its await",
+        Launcher(path: adapterPath, command: "landFailureClose", callee: "self.closeFailedSessions"):
+            "The failure's closes side by side in one task group, which the command's task awaits (#1312 M3 step 2)",
         Launcher(path: adapterPath, command: "droppedWriterClose", callee: "closeSessionDetached"):
             "The writer drop's close by ID, counted as detached (#1399 M2); no adapter state after its await",
     ]

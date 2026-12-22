@@ -34,6 +34,9 @@ package struct AdapterMachine: FlowHost {
         /// R4): each caller's answer slot gets it once, in the handoff; one answered already keeps
         /// its answer.
         case disconnectsEnded([UInt64])
+        /// A failed land's 4016 closes, all of them one command (#1312 M3 step 2): the host
+        /// launches them in one task, which `closeSessionsForLandFailure` awaits by the ticket.
+        case landFailureClose(LandFailureClosePlan)
     }
 
     package enum Input: Sendable {
@@ -259,10 +262,13 @@ package struct AdapterMachine: FlowHost {
         /// A session's end, one step (#546 B3-1c PR 1 commit 4c): `AdapterSessions.endSession`,
         /// the join waiter's flip timer `flipArm` (while live), its inbound queue and its lag.
         case endSession(SessionID, generation: UInt64?, marksAttemptLeft: Bool, flipArm: UInt64?, entry: EntryGuard?, clearsInboundClosed: Bool)
-        /// Closes' ends (#546 B3-1c PR 1 commit 4d): `nil`, every connected or joined session,
-        /// the set read in the step (the land failure's close); else the sessions named. Each
-        /// session's `AdapterSessions.closeEnd` and its inbound queue's end. `.closeEnds`.
-        case closeEnds([SessionID]?)
+        /// The named sessions' close ends (#546 B3-1c PR 1 commit 4d): each session's
+        /// `AdapterSessions.closeEnd` and its inbound queue's end. `.closeEnds`.
+        case closeEnds([SessionID])
+        /// The land failed and no host closed its sessions (#1312 M3 step 2), one step: every
+        /// connected or joined session, the set read here, gets its close end as in `.closeEnds`,
+        /// and their closes are owed as one command (none for an empty set). `.landFailed`.
+        case landFailed
         /// The land's teardown, one step (#546 B3-1c PR 1 commit 4d): every ticket, the
         /// membership epoch, every lag record and inbound queue, and the failed marks of the
         /// joins in `failing`. `.count` of the inbound frames dropped. `permanent`: the adapter's
@@ -317,6 +323,8 @@ package struct AdapterMachine: FlowHost {
         case sessions(SessionsAnswer)
         case sessionEnded(SessionEndFacts?)
         case closeEnds([CloseEndFacts])
+        /// The ends `.landFailed` made, and the ticket of the closes it owed (nil: none).
+        case landFailed([CloseEndFacts], ticket: UInt64?)
         case finalFrame(FinalFrameFacts?)
         /// `.joinBudgetExpired`'s decision, which the host carries out after the step.
         case joinBudget(JoinExpiryDecision)
@@ -432,6 +440,8 @@ package struct AdapterMachine: FlowHost {
     package var membershipEnded: Bool = false
     /// Steps that latched `membershipEnded` (plan D18c's witness: one, however many deliveries).
     package var membershipEndSteps: Int = 0
+    /// Failed lands' close commands owed (#1312 M3 step 2): the last one's ticket.
+    package var landFailureCloses: UInt64 = 0
     /// Disconnects whose `detach` committed (plan D16's witness): a playerless end counts too.
     package var disconnectsDecided: Int = 0
     /// Each session's armed flip timer (#1625 C3), by session: the arm its `.flipTimer` key
@@ -675,6 +685,13 @@ package struct AdapterMachine: FlowHost {
         }
     }
 
+    /// A session's close end and its inbound queue's, whose dropped frames the facts carry.
+    private mutating func endForClose(_ session: SessionID) -> CloseEndFacts {
+        var facts = sessions.closeEnd(session)
+        facts.inboundDropped = endInboundQueue(session)
+        return facts
+    }
+
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         checkLanesDrained()
         switch query {
@@ -721,12 +738,16 @@ package struct AdapterMachine: FlowHost {
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
         case .closeEnds(let named):
-            let targets = named ?? Array(Set(sessions.clients.keys).union(sessions.players.keys)).sorted { $0.rawValue < $1.rawValue }
-            return .closeEnds(targets.map { s in
-                var facts = sessions.closeEnd(s)
-                facts.inboundDropped = endInboundQueue(s)
-                return facts
-            })
+            return .closeEnds(named.map { endForClose($0) })
+        case .landFailed:
+            let targets = Set(sessions.clients.keys).union(sessions.players.keys).sorted { $0.rawValue < $1.rawValue }
+            let ends = targets.map { endForClose($0) }
+            guard !ends.isEmpty else { return .landFailed([], ticket: nil) }
+            landFailureCloses += 1
+            turn.owe(.landFailureClose(LandFailureClosePlan(
+                ticket: landFailureCloses,
+                closes: ends.map { LandFailureClosePlan.Close(session: $0.session, generation: $0.generation) })))
+            return .landFailed(ends, ticket: landFailureCloses)
         case let .finalClose(s, generation, owedBy, frame, spec, endsInbound):
             var dropped = 0
             if endsInbound {
@@ -745,9 +766,7 @@ package struct AdapterMachine: FlowHost {
             })
         case let .lagCloseEnd(s, code, at):
             guard case .applied(true) = answerLag(.lagClose(s, code: code, at: at), &turn) else { return .closeEnds([]) }
-            var facts = sessions.closeEnd(s)
-            facts.inboundDropped = endInboundQueue(s)
-            return .closeEnds([facts])
+            return .closeEnds([endForClose(s)])
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
