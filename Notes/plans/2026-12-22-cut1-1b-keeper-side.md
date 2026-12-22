@@ -1,6 +1,6 @@
 # Cut 1, step 1b: the keeper takes an attempt's messages by mail (#546)
 
-Status: open · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
+Status: open · revision 0.3.1 (Review's round on 1b-2: the settle between two release batches; k0's shared key) · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
 
 `R/` is `Sources/SwiftStateTree/Runtime/`. "Verified" points to a probe below. "Assumption" names the row that settles it.
 
@@ -47,7 +47,7 @@ Status: open · revision 0.3 (1b-2's pull request: what an intake that runs late
   - the empty-room timer counts it as a join in flight (`hasJoinInFlight`);
   - a takeover its intake starts is driven in the flow's step too. A tick can come between two release batches (64 waits each), so a player can be in by then. From the source; the row sets that entry by hand;
   - the gate's key is released in arrival order, so the later of one player's two joins wins.
-  - the harness settles wait while a released input is left for a later batch (`TurnSettleView.hasReleasedInput`, Review): with 100 joins on a tick land the keeper's settle answered while 36 still waited for their intake;
+  - the keeper's harness settle waits while a released input is left for a later batch (`TurnSettleView.hasReleasedInput`, Review): with 100 joins on a tick land the keeper's settle answered while 36 still waited for their intake;
   - Left for 1b-4, which has the first path to it: `accept()` (G7) has to count a join parked here.
 - **The initialization wait, for an end: none.** An attempt's own join waits at that gate, so until the initialization ends there is no entry to leave. The end ends the waiting join (`voided`), or finds nothing. A host's leave keeps the facade's wait.
 - **The `.join` and `.leave` holds stay with the calls.** Most leaves aren't flows (G4), so a mailed end has no gate to hold it at. This replaces #1746's G3 for 1b: no test file moves here. In mail mode a row holds the OnLeave resolver when it needs a leave in progress. A row that needs the end not yet taken needs another way in; #1746's census P7 lists those before 1c.
@@ -121,3 +121,5 @@ Probes: none — revision 0.1 folds Review's first round, whose points are sourc
 Probes: none — revision 0.2 records a decision and a finding that row k13 pins, with a mutant for each half (`LeaveReplyTargetTests`, 1b-1's pull request).
 
 Probes: none — revision 0.3's claims are 1b-2's rows, each with a mutant.
+
+Probes: none — revision 0.3.1's settle finding is 1b-2's row `notSettledBetweenBatches`, red without the fix.

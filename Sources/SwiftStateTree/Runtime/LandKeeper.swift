@@ -7205,9 +7205,10 @@ extension KeeperModel {
         error parkedError: (any Error)?
     ) -> KeeperInitializeRequest {
         // No intake that waits for the initialization took a number during the resolvers:
-        // every join, leave, action, client event, server input and `forceShutdown` awaits
-        // `ensureInitialized` first, and the loops aren't configured yet. A failure the
-        // transport reported meanwhile is the one exception (`numbersTakenOnlyByLandFailures`).
+        // every leave, action, client event, server input and `forceShutdown` awaits
+        // `ensureInitialized` first, and the loops aren't configured yet. A join sent to the core
+        // waits at its flow's own gate (#546 1b-2): it has an attempt number there, and takes no
+        // sequence number before its intake. A failure the transport reported meanwhile is the one exception (`numbersTakenOnlyByLandFailures`).
         assert(
             numbersTakenOnlyByLandFailures(since: ask.sequenceAfterTake, side),
             "an intake took a sequence number during OnInitialize's resolvers"
