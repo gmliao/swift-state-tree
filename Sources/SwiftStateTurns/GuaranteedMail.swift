@@ -22,6 +22,8 @@ extension TurnActor where M.Mail: TakesGuaranteedMail {
     /// batches, so mail posted behind a burst waits for it.
     ///
     /// An ended core stores it and steps it too, with no key left alive: the machine answers there.
+    /// A replay steps the recorded mail only, so mail posted during one is stored and not stepped,
+    /// guaranteed or not.
     ///
     /// Limit: `post(_:)` still takes a whole `Mail`, so `post(Mail(guaranteed: message))` compiles
     /// and is an ordinary post, refused when the mailbox is full. Its `Bool` says so, and the

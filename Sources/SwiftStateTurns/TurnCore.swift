@@ -535,8 +535,9 @@ public final class TurnCore<M: TurnMachine> {
     ///     abandonments and sends that arrive during the batch don't count.
     ///   - clock: what `Turn.now`, deadlines and timers read and sleep on.
     ///   - mailboxCapacity: how much ordinary mail the mailbox holds at once, and how much one
-    ///     entry steps; at least 1. Its physical slots are this plus `mailCreditLimit`. Ignored
-    ///     for a machine without mail.
+    ///     entry steps; at least 1. Its physical slots start at this plus `mailCreditLimit` and
+    ///     `replyCreditLimit`, and grow when guaranteed mail fills them (`TakesGuaranteedMail`).
+    ///     Ignored for a machine without mail.
     ///   - mailCreditLimit: how many mail credits (`TurnActor.reserveMail()`) may be outstanding
     ///     at once, each a slot past `mailboxCapacity` (#546 D0); 0, the default, reserves none.
     ///     Ignored for a machine without mail.

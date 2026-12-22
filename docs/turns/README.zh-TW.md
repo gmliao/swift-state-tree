@@ -415,6 +415,8 @@ if let failure = turn.takeMail().first { failed = failed ?? failure }
 if failed == nil { turn.emit(.sync, for: .land) }
 ```
 
+這次取用會移除所有已存的 mail，所以 step 必須處理它回傳的每一個。這個 machine 唯一的 mail 是失敗，而且第一個勝出。
+
 取 mailbox 是環境讀取，和 `now` 一樣：replay 時提供錄下的那次取用。`Mail` 是 `Never`（預設）的 machine 沒有 mailbox，也不為它付出任何成本。
 
 API：`Mail`、`handleMail`、`TurnMailbox`、`TurnActor.mailbox`（由 `TurnCore.mailbox` 指定）、`post`、`Turn.takeMail`、`TurnCore.init`（`mailboxCapacity:`）、`TurnStats`（`emptyMailboxWakes`、`refusedMail`）。

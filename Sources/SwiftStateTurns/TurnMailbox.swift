@@ -42,10 +42,10 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     private var replyTransit = 0
     private var replyAccepted = 0
     private var replyQueued = 0
-    /// Guaranteed reply credits (`TurnActor.reserveGuaranteedReply()`), in the same three states,
-    /// guarded by `lock`: apart, because they don't count against `replyCreditLimit`.
+    /// Guaranteed reply credits (`TurnActor.reserveGuaranteedReply()`), guarded by `lock`: apart,
+    /// because they don't count against `replyCreditLimit`. An accepted one is counted nowhere:
+    /// it has no limit to count against, and the replier's settle covers it.
     private var guaranteedReplyTransit = 0
-    private var guaranteedReplyAccepted = 0
     private var guaranteedReplyQueued = 0
     /// The most mail the mailbox has held at once, guarded by `lock`.
     private var highest = 0
@@ -504,7 +504,7 @@ extension TurnMailbox where Mail: RepliesTo {
         case (false, false): replyTransit -= 1
         case (false, true): replyAccepted -= 1
         case (true, false): guaranteedReplyTransit -= 1
-        case (true, true): guaranteedReplyAccepted -= 1
+        case (true, true): break
         }
     }
 
@@ -517,7 +517,7 @@ extension TurnMailbox where Mail: RepliesTo {
         }
         leaveStateLocked(credit)
         credit.acceptedLocked = true
-        if credit.guaranteed { guaranteedReplyAccepted += 1 } else { replyAccepted += 1 }
+        if !credit.guaranteed { replyAccepted += 1 }
         let observer = replySettleObserver
         lock.unlock()
         // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.

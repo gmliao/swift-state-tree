@@ -113,45 +113,63 @@ struct GuaranteedMailTests {
         #expect(mailbox.append(.note(4)) != nil, "the capacity came back at the take")
     }
 
-    /// Every class posted and taken at random, against a plain array. Mutant: serve guaranteed
-    /// mail from a queue of its own.
-    @Test("gm3: posts of every class come out in post order, whatever is posted and taken between", arguments: 0 ..< 200)
+    /// What the mailbox should do, kept apart from it: a plain array, and the three limits.
+    private struct Model {
+        enum Class { case ordinary, credited, reply, unlimited }
+        static let limits: [Class: Int] = [.ordinary: 3, .credited: 2, .reply: 2]
+        var stored: [(mail: MixedMail, kind: Class)] = []
+        var mails: [MixedMail] { stored.map(\.mail) }
+        /// Whether a post of `kind` is stored now; it is appended when it is.
+        mutating func post(_ mail: MixedMail, _ kind: Class) -> Bool {
+            if let limit = Self.limits[kind], stored.count(where: { $0.kind == kind }) >= limit { return false }
+            stored.append((mail, kind))
+            return true
+        }
+    }
+
+    /// Every class posted and taken at random. The model predicts each refusal from its own
+    /// counts, never from the mailbox's answer; a credit is spent at once, so its limit is on what
+    /// is queued. Mutant: serve guaranteed mail from a queue of its own.
+    @Test("gm3: posts of every class come out in post order, and only the limited ones are refused, at their limits", arguments: 0 ..< 200)
     func everyClassKeepsPostOrder(seed: Int) {
         var numbers = Numbers(state: UInt64(seed))
         let mailbox = TurnMailbox<MixedMail>(capacity: 3, creditLimit: 2, replyCreditLimit: 2, assertsOnReplyBackstop: false)
-        var expected: [MixedMail] = []
-        // Ordinary notes count up from 0; a credited one is negative.
-        var ordinary = 0, highest = 0
+        var model = Model()
+        var highest = 0
         for n in 0 ..< 300 {
+            var agrees = true
             switch numbers.below(8) {
             case 0, 1:
-                if mailbox.append(.note(n)) != nil { expected.append(.note(n)); ordinary += 1 } else { #expect(ordinary == 3, "refused below the capacity") }
+                agrees = (mailbox.append(.note(n)) != nil) == model.post(.note(n), .ordinary)
             case 2:
-                if let credit = mailbox.reserve(wake: noWake) { credit.post(.note(-n - 1)); expected.append(.note(-n - 1)) }
+                let credit = mailbox.reserve(wake: noWake)
+                agrees = (credit != nil) == model.post(.note(n), .credited)
+                credit?.post(.note(n))
             case 3:
-                if let credit = mailbox.reserveReply(wake: noWake) { credit.post(.done(n)); expected.append(.reply(.done(n))) }
+                let credit = mailbox.reserveReply(wake: noWake)
+                agrees = (credit != nil) == model.post(.reply(.done(n)), .reply)
+                credit?.post(.done(n))
             case 4:
                 mailbox.reserveGuaranteedReply(wake: noWake).post(.done(n))
-                expected.append(.reply(.done(n)))
+                _ = model.post(.reply(.done(n)), .unlimited)
             case 5:
                 _ = mailbox.appendGuaranteed(.init(guaranteed: .asked(n)))
-                expected.append(.designated(.asked(n)))
+                _ = model.post(.designated(.asked(n)), .unlimited)
             case 6:
-                for _ in 0 ..< min(numbers.below(6), expected.count) {
-                    let mail = mailbox.removeHead(atOrBelow: mailbox.watermark)
-                    guard mail == expected[0] else { Issue.record("seed \(seed), op \(n): took \(String(describing: mail)), expected \(expected[0])"); return }
-                    if case .note(let id) = expected.removeFirst(), id >= 0 { ordinary -= 1 }
+                for _ in 0 ..< numbers.below(6) {
+                    let expected = model.stored.isEmpty ? nil : model.stored.removeFirst().mail
+                    agrees = agrees && mailbox.removeHead(atOrBelow: mailbox.watermark) == expected
                 }
                 _ = mailbox.closeCheck()
             default:
                 guard numbers.below(6) == 0 else { continue }
-                guard mailbox.removeAll() == expected else { Issue.record("seed \(seed), op \(n): a whole take differs"); return }
-                expected = []
-                ordinary = 0
+                agrees = mailbox.removeAll() == model.mails
+                model.stored = []
             }
-            highest = max(highest, expected.count)
+            guard agrees else { Issue.record("seed \(seed): the mailbox and the model part at op \(n)"); return }
+            highest = max(highest, model.stored.count)
         }
-        #expect(mailbox.removeAll() == expected)
+        #expect(mailbox.removeAll() == model.mails)
         #expect(mailbox.highestQueued == highest)
         #expect(mailbox.outstandingReplies == 0)
     }
@@ -284,6 +302,19 @@ struct GuaranteedMailTests {
         #expect(mailbox.closeCheck(), "the closing check sees the post it owes")
         _ = mailbox.removeAll()
         #expect(posts(4), "empty again after the close")
+    }
+
+    /// Cut 1 answers a session's end from this step when the land has ended. Mutant: drop a
+    /// guaranteed post to an ended core.
+    @Test("gm10: guaranteed mail posted after the core ended is stepped, once")
+    func postAfterTheEnd() async throws {
+        let a = await MailboxActor.started()
+        let mailbox = try #require(a.mailbox)
+        await a.send(.control([.endAll]))
+        a.post(guaranteed: MailNote("ended"))
+        await a.drained()
+        #expect(await a.log == ["mail ended"])
+        #expect(mailbox.isEmpty)
     }
 
     /// A control, with no mutant: the record's key doesn't know a mail's class.

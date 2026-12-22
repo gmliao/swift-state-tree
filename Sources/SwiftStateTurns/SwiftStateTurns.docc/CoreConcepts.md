@@ -229,6 +229,8 @@ if let failure = turn.takeMail().first { failed = failed ?? failure }
 if failed == nil { turn.emit(.sync, for: .land) }
 ```
 
+The take removes all stored mail, so the step has to handle every one it returns. This machine's only mail is a failure, and the first one wins.
+
 A take is an environment read, like `now`: a replay serves the recorded take. A machine whose `Mail` is `Never` (the default) has no mailbox and pays nothing for it.
 
 API: ``TurnMachine/Mail``, ``TurnMachine/handleMail(_:_:)``, ``TurnMailbox``, ``TurnActor/mailbox`` (from ``TurnCore/mailbox``), ``TurnActor/post(_:)``, ``TakesGuaranteedMail``, ``TurnActor/post(guaranteed:)``, ``TurnActor/reserveGuaranteedReply()``, ``Turn/takeMail()``, ``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:)``, ``TurnStats``.
