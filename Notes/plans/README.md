@@ -13,6 +13,15 @@ Status values:
 
 Statuses were checked against `main` and the PR history on 2026-11-05; the rows still open were checked again on 2026-12-04.
 
+A new plan gets no row below (#1772): its status and the evidence for it are in the plan's own `Status:` line, above its first `## ` heading (`Status: open`, `Status: done (#123)`). To list every plan by status, or one status:
+
+```bash
+scripts/plans-index.py
+scripts/plans-index.py open
+```
+
+The tables below stay as the record for the plans they list. A listed plan's own `Status:` line wins over its row, so update the plan, not the table.
+
 ## Turn rule, sync and in-turn sync
 
 | Date | Plan | Status | Evidence |

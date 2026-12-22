@@ -4,6 +4,10 @@
 # Probes section. A new plan also needs a `## Pull requests` section, or the line
 # `Pull requests: none \u2014 <reason>` (a hyphen or a colon may stand in for the dash); a changed
 # plan isn't checked for it.
+# A plan that is new against the target branch (origin/main), also under `--since`, needs a
+# `Status:` line above its first `## ` heading whose value is done, partial, superseded or open:
+# new plans have no row in Notes/plans/README.md, so that line is their status (#1772). The line
+# is read as scripts/plans-index.py reads it.
 #
 # A plan is a Markdown file directly in Notes/plans/, except README.md (the index) and the
 # `.zh-TW.md` companions; specs/ and other subfolders aren't plans. The change is the working tree
@@ -75,6 +79,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec python3 - "$@" <<'PY'
+import importlib.util
 import pathlib
 import posixpath
 import re
@@ -84,6 +89,11 @@ import tempfile
 import time
 
 PLANS = "Notes/plans/"
+# own_status: the one reading of a plan's Status line, shared with the list.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("plans_index", pathlib.Path("scripts/plans-index.py").resolve())
+plans_index = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(plans_index)
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$")
 PROBES_HEADING = re.compile(r"(?:\d+(?:\.\d+)*\.?\s+)?Probes", re.IGNORECASE)
 PROBES_LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?Probes(?::(?:\*\*|__)?|(?:\*\*|__):)\s*\S")
@@ -157,6 +167,19 @@ def pull_requests_errors(path, text):
                 "(a hyphen or a colon may stand in for the dash)"]
     return [f"{path}: a new plan without a Pull requests section: add `## Pull requests` with one line per pull request "
             "(the items it carries), or the line `Pull requests: none \u2014 <reason>`"]
+
+
+def status_errors(root, path):
+    """The failure of a new plan's Status rule, if any."""
+    if plans_index.own_status((pathlib.Path(root) / path).read_text(encoding="utf-8", errors="replace")):
+        return []
+    return [f"{path}: a new plan needs a `Status:` line above its first `## ` heading, with the value "
+            "done, partial, superseded or open (Notes/plans/README.md)"]
+
+
+def new_plan_status_errors(root, base):
+    """status_errors for every plan new against base."""
+    return [error for path, status in changed_plans(root, base) if status == "A" for error in status_errors(root, path)]
 
 
 def probes_entry(line):
@@ -634,11 +657,12 @@ def self_test():
     entry = f"P2: {pf}.swift, its output in {pf}.out.\n"
     # A new plan also needs its Pull requests section: the fixtures of new plans carry it, so each
     # case isolates the Probes rule, and the Pull requests cases below leave it out or vary it.
-    pr_ok = "# P\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n"
+    pr_ok = "# P\n\nStatus: open\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n"
     prs = "\n## Pull requests\n\nPR1: the whole change, one commit.\n"
 
     def probe_plan(line, files=None):
         return {plan: base_plan.replace("Output above.\n", "Output above.\n\n" + line), **(valid if files is None else files)}
+    st_body = "\n\n## Probes\n\nProbes: none \u2014 a fixture.\n\n## Pull requests\n\nPR1.\n"
     cases = [
         ("a revision with prose only fails", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA contract change.\n", 1)}, [plan]),
         ("a revision with a Probes: line passes", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA change.\n\nProbes: none \u2014 a typo.\n", 1)}, []),
@@ -669,15 +693,15 @@ def self_test():
         ("a line added in the section after Probes fails", {plan: base_plan}, {plan: base_plan.replace("More prose.\n", "More prose.\nAnd more.\n")}, [plan]),
         ("a numbered ### 13.5 Probes section counts", {plan: numbered}, {plan: numbered.replace("P1: ok.\n", "P1: ok.\n" + entry), **valid}, []),
         ("a line in the numbered section after it fails", {plan: numbered}, {plan: numbered.replace("Text.\n", "Text.\nMore.\n")}, [plan]),
-        ("a heading that only mentions Probes isn't a section", {plan: "# P\n\n## 2. What the probe shows (§ Probes)\n\nx\n"},
-         {plan: "# P\n\n## 2. What the probe shows (§ Probes)\n\nx\ny\n"}, [plan]),
+        ("a heading that only mentions Probes isn't a section", {plan: "# P\n\nStatus: open\n\n## 2. What the probe shows (§ Probes)\n\nx\n"},
+         {plan: "# P\n\nStatus: open\n\n## 2. What the probe shows (§ Probes)\n\nx\ny\n"}, [plan]),
         ("an empty line added under Probes isn't an entry", {plan: numbered}, {plan: numbered.replace("P1: ok.\n", "P1: ok.\n\n")}, [plan]),
-        ("a new plan without the heading fails", {}, {plan: "# P\n\n## Design\n\nProse.\n" + prs}, [plan]),
-        ("a new plan with the heading and `Probes: none \u2014 reason` passes", {}, {plan: "# P\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n" + prs}, []),
-        ("a new plan with the heading and prose only fails (#1137)", {}, {plan: "# P\n\n## Probes\n\nNone: a data move proved by the tests.\n" + prs}, [plan]),
-        ("a new plan naming a valid probe file passes", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.swift, {pf}.out.\n" + prs, **valid}, []),
-        ("a new plan naming a missing probe file fails", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.out.\n" + prs}, [plan]),
-        ("a new untracked plan without the heading fails", {}, {plan: ("untracked", "# P\n" + prs)}, [plan]),
+        ("a new plan without the heading fails", {}, {plan: "# P\n\nStatus: open\n\n## Design\n\nProse.\n" + prs}, [plan]),
+        ("a new plan with the heading and `Probes: none \u2014 reason` passes", {}, {plan: "# P\n\nStatus: open\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n" + prs}, []),
+        ("a new plan with the heading and prose only fails (#1137)", {}, {plan: "# P\n\nStatus: open\n\n## Probes\n\nNone: a data move proved by the tests.\n" + prs}, [plan]),
+        ("a new plan naming a valid probe file passes", {}, {plan: f"# P\n\nStatus: open\n\n## Probes\n\nP1: {pf}.swift, {pf}.out.\n" + prs, **valid}, []),
+        ("a new plan naming a missing probe file fails", {}, {plan: f"# P\n\nStatus: open\n\n## Probes\n\nP1: {pf}.out.\n" + prs}, [plan]),
+        ("a new untracked plan without the heading fails", {}, {plan: ("untracked", "# P\n\nStatus: open\n" + prs)}, [plan]),
         # The Pull requests section of a new plan (AGENTS.md, Documentation): a section, or `Pull requests: none \u2014 <reason>`.
         ("a new plan with a Pull requests section passes", {}, {plan: pr_ok + "\n## Pull requests\n\nPR1: #1, one commit.\n"}, []),
         ("a new plan with a numbered `### 9. Pull requests` section passes", {}, {plan: pr_ok + "\n### 9. Pull requests\n\nPR1: #1.\n"}, []),
@@ -794,6 +818,13 @@ def self_test():
          {"Notes/plans/probes/q/P1-y.out": None}, []),
         ("a probe added that no plan names passes (a later revision names and checks it)", {plan: base_plan},
          {"Notes/plans/probes/q/P1-y.swift": "// probe: swiftc\n", "Notes/plans/probes/q/P1-y.out": out_ok}, []),
+        # #1772: a new plan's Status line.
+        ("a new plan without a Status line fails", {}, {plan: "# P" + st_body}, [plan]),
+        ("a new plan with a value that isn't one of the four fails", {}, {plan: "# P\n\nStatus: design, rev 2" + st_body}, [plan]),
+        ("a new plan whose Status line is under a ## heading fails", {}, {plan: "# P" + st_body + "Status: open\n"}, [plan]),
+        ("a new untracked plan without a Status line fails", {}, {plan: ("untracked", "# P" + st_body)}, [plan]),
+        ("a new plan with `**Status:** partial (#1).` passes", {}, {plan: "# P\n\n**Status:** partial (#1)." + st_body}, []),
+        ("a changed old plan without a Status line passes", {plan: "# P" + st_body}, {plan: "# P\n\nProbes: none \u2014 a typo." + st_body}, []),
     # ci-prose: fixtures end
         ("a deleted plan is skipped", {plan: base_plan}, {plan: None}, []),
         ("no plan changed passes", {"a.txt": "x\n"}, {"a.txt": "y\n"}, []),
@@ -825,6 +856,7 @@ def self_test():
                 if staged:
                     git(root, "add", "--", path)
             errors, _ = errors_in(root, "HEAD")
+            errors += new_plan_status_errors(root, "HEAD")
             got = sorted(e.split(":", 1)[0] for e in errors)
             ok = got == sorted(want)
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {errors}, wanted {want}"))
@@ -922,6 +954,11 @@ if args[:1] == ["--since"]:
     # target branch brought in.
     only = pushed_paths(".", fork, args[2] if len(args) == 3 else "")
 errors, checked = errors_in(".", fork, only)
+# The Status rule compares with the target branch whatever the push: a later push that drops a
+# new plan's line changes no "new" file. With no target (a push event), with the push's base.
+target = args[2] if len(args) == 3 else ""
+new_since = resolve_base(".", "", target)[0] if target else fork
+errors += new_plan_status_errors(".", new_since or fork)
 for e in errors:
     print(f"::error::{e}")
 if not errors:

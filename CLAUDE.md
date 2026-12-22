@@ -93,7 +93,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 
 **Cross-platform:** Avoid `#if os(macOS)` / `#if os(Linux)` unless unavoidable. Prefer Foundation APIs that work on both platforms.
 
-**Lessons:** Before designing a fix, search `Notes/solutions/` for the symptom or bug class. When a fix carries a reusable lesson (a cause that could recur elsewhere, a trap that took more than one attempt, a review finding that names a rule), add an entry in the same change and run `scripts/solutions-index.py`, which writes the index from the entry's `title:`. Format in `Notes/solutions/README.md`.
+**Lessons:** Before designing a fix, search `Notes/solutions/` for the symptom or bug class. When a fix carries a reusable lesson (a cause that could recur elsewhere, a trap that took more than one attempt, a review finding that names a rule), add an entry in the same change (`scripts/solutions-index.py [word]` prints the list; nothing is committed for it). Format in `Notes/solutions/README.md`.
 
 **EnvConfig pattern:** Use `getEnvString`/`getEnvBool`/`getEnvUInt16` helpers (in `Sources/SwiftStateTree/Support/EnvHelpers.swift`) and named constants from `*EnvKeys` enums instead of `ProcessInfo.processInfo.environment["KEY"]` directly.
 
@@ -112,7 +112,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 - `Sources/SwiftStateTreeNIO/HTTP/NIOAdminRoutes.swift` — admin HTTP routes including replay start
 - `Sources/SwiftStateTree/Support/SafeTaskSleep.swift` — safe sleep wrapper
 - `Sources/SwiftStateTree/Support/EnvHelpers.swift` — env config helpers
-- `Notes/plans/` — task-specific implementation plans (AI agents should store plans here; naming, the status index and when to update it are in AGENTS.md § Documentation)
+- `Notes/plans/` — task-specific implementation plans (AI agents should store plans here; naming, the `Status:` line and when to update it are in AGENTS.md § Documentation; `scripts/plans-index.py` lists them)
 - `Notes/solutions/` — reusable lessons from solved problems (bug classes, traps, measurement pitfalls), with an index; search it before designing a fix
 - `Notes/guides/DEBUGGING_TECHNIQUES.md` — debugging guide for complex issues
 - `Tools/CLI/scenarios/` — E2E test scenario JSON files

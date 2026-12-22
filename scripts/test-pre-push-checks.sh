@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/pre-push-checks.sh, each case in a throwaway clone of this checkout's HEAD
-# (with the working tree's pre-push-checks.sh, lint-text-encoding.py, check-plan-index.sh and
-# check-turns-doc-blocks.py and solutions-index.py copied in),
+# (with the working tree's pre-push-checks.sh, lint-text-encoding.py, check-plan-index.sh,
+# check-plan-probes.sh, plans-index.py, check-turns-doc-blocks.py and solutions-index.py copied in),
 # against that HEAD as the base.
 # Usage: scripts/test-pre-push-checks.sh [case-name-regex]   (default: every case)
 # The setup commands are strings eval'd in the clone, so their $variables are meant to stay
@@ -106,6 +106,8 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   cp "$root/scripts/check-plan-index.sh" "$dir/scripts/check-plan-index.sh"
   cp "$root/scripts/check-turns-doc-blocks.py" "$dir/scripts/check-turns-doc-blocks.py"
   cp "$root/scripts/solutions-index.py" "$dir/scripts/solutions-index.py"
+  cp "$root/scripts/check-plan-probes.sh" "$dir/scripts/check-plan-probes.sh"
+  cp "$root/scripts/plans-index.py" "$dir/scripts/plans-index.py"
   git -C "$dir" -c user.name=t -c user.email=t@t commit -q -am "pre-push-checks under test" --allow-empty
   base="$(git -C "$dir" rev-parse HEAD)"
   (cd "$dir" && eval "$setup")
@@ -152,10 +154,9 @@ case_ script-pipefail-reader 1 '^FAIL  pipefail-readers' 'printf "#!/usr/bin/env
 case_ sync-lag-default-change 1 '^FAIL  sync-lag-defaults' 'sed -i.bak "s/resyncAfter: Duration = .seconds(3)/resyncAfter: Duration = .seconds(4)/" Sources/SwiftStateTreeTransport/SyncLag.swift && rm Sources/SwiftStateTreeTransport/SyncLag.swift.bak'
 # A union merge of the plan index keeps both versions of a row one side changed.
 case_ plan-index-duplicate-row 1 '^FAIL  plan-index' 'grep -m1 "^| .*\\](2026-" Notes/plans/README.md >> Notes/plans/README.md'  # ci-prose: not read
-# The solutions index runs on every push, and an entry whose row is missing from the generated
-# index fails it.
+# The solutions check runs on every push, and a malformed entry fails it.
 case_ solutions-index-runs 0 '^ok    solutions-index' ':'
-case_ solutions-index-stale 1 '^FAIL  solutions-index' 'printf -- "---\ntitle: \"Probe\"\ndate: 2026-11-25\ntags:\n  - probe\n---\n# Probe\n" > Notes/solutions/2026-11-25-probe.md'  # ci-prose: not read
+case_ solutions-index-malformed 1 '^FAIL  solutions-index' 'printf -- "---\ndate: 2026-11-25\n---\n# Probe\n" > Notes/solutions/2026-11-25-probe.md'  # ci-prose: not read
 # A Swift block added to the Turns docs that no tested file contains (f515e11f turned main red so).
 case_ turns-doc-block-untested 1 'README.md: a Swift block in no tested file, starting: let prePushProbe = 1' 'printf "\n\x60\x60\x60swift\nlet prePushProbe = 1\n\x60\x60\x60\n" >> docs/turns/README.md'  # ci-prose: not read
 # The image pin runs on every push, and a .devcontainer-only digest drift fails it (Swift Build &
@@ -193,9 +194,11 @@ case_ open-stdin-pipe-checks-checkout 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/
 # went red in CI after a clean pre-push): since the remote head the push replaces. `mkplan` commits
 # r1, a new plan with a Probes section and a Notes section after it, and leaves its sha in $r1;
 # `revise <line>` appends a line to the plan (at the end, in Notes) and commits r2, the pushed HEAD.
-mkplan='mkplan() { printf "# P\n\n## Probes\n\nProbes: none — a fixture\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && printf "| 2026-12-04 | [Pre-push probe](2026-12-04-pre-push-probe.md) | open | fixture |\n" >> Notes/plans/README.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
+mkplan='mkplan() { printf "# P\n\nStatus: open\n\n## Probes\n\nProbes: none — a fixture\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
 case_ plan-revision-without-probes-fails 1 '^FAIL  plan-probes' "$mkplan"'; mkplan && revise "More prose, no Probes entry." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 case_ plan-revision-with-probes-passes 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "Probes: none — a prose fixture." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
+# A new plan needs its Status line (#1772).
+case_ plan-new-without-status-fails 1 '^FAIL  plan-probes' 'printf "# P\n\n## Probes\n\nProbes: none — a fixture\n\n## Pull requests\n\nPR1.\n" > Notes/plans/2026-12-04-pre-push-probe.md'  # ci-prose: not read
 # A new branch has no remote head: the plans are checked since the base's merge base, where the
 # plan is new and has its Probes section.
 case_ plan-new-branch-since-merge-base 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "More prose." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $zeros" > "$stdinfile"'
