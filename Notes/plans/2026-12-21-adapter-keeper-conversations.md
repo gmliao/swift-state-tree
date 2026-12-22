@@ -1,6 +1,6 @@
 # The adapter and the keeper talk only through conversations (#546, #1335)
 
-Status: open · revision 0.2.3 (the maintainer's (a): engine-made exits owe the terminal reply) · revision 0.2.2 (Review's §5 GO shoulds: who registers the credit, the table's teardown, terminal replies by tier with `deinit` as a backstop only) · revision 0.2.1 (Review on §4: cut 1's receiver states, the late post, the lint's match) · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
+Status: open · revision 0.2.4 (#1741 Review r2: a land failure is answered by tier 2) · revision 0.2.3 (the maintainer's (a): engine-made exits owe the terminal reply) · revision 0.2.2 (Review's §5 GO shoulds: who registers the credit, the table's teardown, terminal replies by tier with `deinit` as a backstop only) · revision 0.2.1 (Review on §4: cut 1's receiver states, the late post, the lint's match) · revision 0.2 (§5 revised for Review's NOT YET on #1736: MF1, MF2, S1, S2) · read at main `5cb39bdcc`, with B3-1c PR 4's work in progress (`a2e0a1516`). This plan changes documentation only. Q-A and Q-B were decided by the maintainer on 2026-12-21 (§6); both are one core piece, built by the intake pull request.
 
 ## 1. Decision and scope
 
@@ -138,7 +138,8 @@ No Task in the adapter awaits another machine's method. **The match:** inside a 
 | Terminal path | The requester's reply |
 |---|---|
 | The replier refuses at its drain or its initialization | an explicit reply from the refusing step (`.landClosed`), as today's closed intake answers (KO:286–289) |
-| A land failure ends the replier's instances (`flowEndAll`, its `onFailure`) | tier 1: the failure's step owes `.reply(token, terminal)` for each instance |
+| A land failure ends the replier's instances (`flowEndAll`, its `onFailure`) | tier 2: the ending step's final check fails on the failed land, so its staged terminal replies are dropped with the step's other owes; the replier host's teardown answers every credit left (#1741 row c12) |
+| `flowEndAll` on a failed land (the land's end after a failure) | none owed by the step (its final check fails); tier 2, as above |
 | `flowEnd(where:)` ends one instance | tier 1: the ending step owes the terminal reply |
 | The replier's core ends (`endAll`, destroy) with the request mail still unread | tier 2: the replier host's teardown posts for every credit left in its table |
 | The instance's last step fails its final check (the owed post never runs), or a fail-stop | tier 2: the replier host's teardown posts the terminal reply |
@@ -146,6 +147,7 @@ No Task in the adapter awaits another machine's method. **The match:** inside a 
 
 Rows:
 - r5a: one row per path above. The requester gets exactly one reply, and no row reaches the `deinit` backstop (its DEBUG assertion would fire).
+- r5a': c12, `flowEndAll` on a failed land owes nothing and the instance ends; the teardown answers (tier 2).
 - r5b: a double post traps (cloud).
 - Mutants:
   - drop the teardown's posts: r5a's core-ends row is red, because the requester is never answered (PR 4's disconnect caller, which the router's forward shutdown waits on), or the backstop's assertion fires;
@@ -187,6 +189,8 @@ The intake pull request builds 5.1–5.5 together, on the turn-core track. No ad
 - **The follow-up leaves** (Turn core): S4, after #1665 cut 3.
 
 ## Probes
+
+Probes: none — revision 0.2.4 corrects §5.4's land-failure tier to the code #1741 reviewed, pinned by row c12; it adds no other claim.
 
 Probes: none — revision 0.2.3 records the maintainer's tier-1 decision and adds no claim about the code.
 

@@ -12,7 +12,7 @@ import Foundation
 /// `Turn.takeMail()` takes from the same queue, in order.
 public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     @usableFromInline let lock = NSLock()
-    /// A ring of `capacity + creditLimit` slots, guarded by `lock`. Accepted posts, ordinary
+    /// A ring of `capacity + creditLimit + replyCreditLimit` slots, guarded by `lock`. Accepted posts, ordinary
     /// and credited, are numbered one after another and removed in order, so the head's
     /// sequence number is `lastSequence - count + 1` and no slot stores one. Each slot keeps
     /// its mail's class, which a removal reads to decrement the right count (#546 D0). A
@@ -32,6 +32,21 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// Credited mail in the ring, guarded by `lock`. A credit counts against `creditLimit`
     /// from its reservation until its mail is removed.
     private var creditedQueued = 0
+    /// Reply credits (#1736 §5.3), guarded by `lock`: reserved and not yet accepted or posted
+    /// (in transit), accepted by the replier's step and not yet posted, and replies in the ring.
+    /// A reply credit counts against `replyCreditLimit` from its reservation until its reply is
+    /// removed.
+    private var replyTransit = 0
+    private var replyAccepted = 0
+    private var replyQueued = 0
+    /// Reply credits released unspent, whose backstop posted the terminal reply (§5.4 tier 3).
+    private var replyBackstops = 0
+    /// Reply credits the issuer withdrew with no reply (#1741 MF3).
+    private var replyCancels = 0
+    /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
+    /// accept moves a credit out of the issuer's count from the replier's thread, with no input
+    /// that would step the issuer, so it notifies. Guarded by `lock`.
+    private var replySettleObserver: (@Sendable () -> Void)?
     private var lastSequence: UInt64 = 0
     /// A span on the actor removed mail and will run its closing check (`closeCheck`) before it
     /// ends, so a post meanwhile needs no wake of its own (#1093). Guarded by `lock` and changed
@@ -50,20 +65,32 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// credit is outstanding from its reservation until its mail is removed, or until it is
     /// released unspent. 0 for a mailbox that takes no credited mail.
     public let creditLimit: Int
+    /// How many reply credits may be outstanding at once (#1736 §5.1): a limit of its own, so
+    /// conversations can't take the standing credits. 0 for a mailbox that takes no replies.
+    public let replyCreditLimit: Int
+    /// Whether a reply credit's backstop (released unspent) asserts in DEBUG builds; a test of
+    /// the backstop itself turns it off.
+    let assertsOnReplyBackstop: Bool
 
-    @usableFromInline package init(capacity: Int, creditLimit: Int = 0) {
+    @usableFromInline package init(capacity: Int, creditLimit: Int = 0, replyCreditLimit: Int = 0, assertsOnReplyBackstop: Bool = true) {
         // `fatalError`, not `precondition`: its message prints in release builds too.
         if capacity < 1 { fatalError("TurnMailbox: capacity must be at least 1") }
         if creditLimit < 0 { fatalError("TurnMailbox: creditLimit must not be negative") }
+        if replyCreditLimit < 0 { fatalError("TurnMailbox: replyCreditLimit must not be negative") }
         self.capacity = capacity
         self.creditLimit = creditLimit
-        slots = Array(repeating: nil, count: capacity + creditLimit)
+        self.replyCreditLimit = replyCreditLimit
+        self.assertsOnReplyBackstop = assertsOnReplyBackstop
+        slots = Array(repeating: nil, count: capacity + creditLimit + replyCreditLimit)
     }
 
-    /// One ring slot: a mail and whether a credit posted it.
+    /// The class of mail a slot holds, which its removal decrements.
+    @usableFromInline enum SlotClass { case ordinary, credited, reply }
+
+    /// One ring slot: a mail and its class.
     @usableFromInline struct Slot {
         var mail: Mail
-        var credited: Bool
+        var mailClass: SlotClass
     }
 
     /// Appends `mail`, unless the mailbox's ordinary mail is at `capacity`: then it counts a refusal and returns nil.
@@ -79,15 +106,15 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
             return nil
         }
         ordinaryQueued += 1
-        return enqueueLocked(mail, credited: false)
+        return enqueueLocked(mail, as: .ordinary)
     }
 
     /// Appends under `lock`, held by the caller: the next sequence number, the slot after the
     /// last, and whether this post owns the wake (`append`'s rule).
-    private func enqueueLocked(_ mail: Mail, credited: Bool) -> Bool {
+    private func enqueueLocked(_ mail: Mail, as mailClass: SlotClass) -> Bool {
         let needsWake = count == 0 && !checking
         lastSequence &+= 1
-        slots[(head + count) % slots.count] = Slot(mail: mail, credited: credited)
+        slots[(head + count) % slots.count] = Slot(mail: mail, mailClass: mailClass)
         count += 1
         #if DEBUG
         if needsWake { edgeWakesOwned += 1 }
@@ -124,7 +151,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         let wake = credit.wakeLocked.take()
         reservedUnspent -= 1
         creditedQueued += 1
-        return (wake, enqueueLocked(mail, credited: true))
+        return (wake, enqueueLocked(mail, as: .credited))
     }
 
     /// An unspent credit's release, from its `deinit`, on any thread, under `lock`.
@@ -132,6 +159,19 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if !credit.spentLocked { reservedUnspent -= 1 }
+    }
+
+    /// Sets or clears the issuer's settle re-check, with the core's host-work transfer observer
+    /// (`TurnCore.observeSettleTransfers`). Every path that lowers `outstandingReplies` off the
+    /// issuer's steps calls it after the lock: a reply credit's accept (#1741 MF1) and its
+    /// withdraw while in transit (#1741 r2). A reply's take lowers it in the issuer's own step.
+    package func observeReplySettleChanges(_ notify: (@Sendable () -> Void)?) {
+        lock.lock()
+        let replaced = replySettleObserver
+        replySettleObserver = notify
+        lock.unlock()
+        // The replaced closure's captures are released here, after the lock.
+        withExtendedLifetime(replaced) {}
     }
 
     /// Tests: the three counts.
@@ -147,9 +187,38 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         head = (head + 1) % slots.count
         count -= 1
         if let slot {
-            if slot.credited { creditedQueued -= 1 } else { ordinaryQueued -= 1 }
+            switch slot.mailClass {
+            case .ordinary: ordinaryQueued -= 1
+            case .credited: creditedQueued -= 1
+            case .reply: replyQueued -= 1
+            }
         }
         return slot?.mail
+    }
+
+    // MARK: Reply credits (#1736 §5)
+
+    /// The reply credits the issuer's settle counts as outstanding (§5.3): those in transit,
+    /// and the replies posted and not yet taken. An accepted credit is the replier's to settle.
+    package var outstandingReplies: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return replyTransit + replyQueued
+    }
+
+    /// How many reply credits the issuer withdrew with no reply (#1741 MF3).
+    package var replyCancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return replyCancels
+    }
+
+    /// How many reply credits were released unspent and posted their backstop (§5.4 tier 3): a
+    /// diagnostic, as `refusedCount` is; above 0, a replier's tiers 1 and 2 missed a path.
+    package var replyBackstopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return replyBackstops
     }
 
     /// True when the mailbox holds no mail.
@@ -364,4 +433,101 @@ struct MailReplayStage<Mail: Sendable> {
     @inlinable var first: MailRecordEntry<Mail>? { head < entries.count ? entries[head] : nil }
 
     @inlinable mutating func removeFirst() { head += 1 }
+}
+
+// MARK: - Reply credits (#1736 §5): the issuer's side
+
+extension TurnMailbox where Mail: RepliesTo {
+    /// Reserves one reply slot past the ordinary capacity and the standing credits, or nil when
+    /// `replyCreditLimit` reply credits are outstanding. `wake` is the post's, as `reserve`'s.
+    package func reserveReply(wake: @escaping @Sendable () -> Void) -> ReplyCredit<Mail.Reply>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard replyTransit + replyAccepted + replyQueued < replyCreditLimit else { return nil }
+        replyTransit += 1
+        return MailboxReplyCredit(mailbox: self, wake: wake)
+    }
+
+    /// The replier's step took the request (§5.3): in transit → accepted, once.
+    func acceptReply(_ credit: MailboxReplyCredit<Mail>) {
+        lock.lock()
+        guard !credit.spentLocked, !credit.acceptedLocked else {
+            lock.unlock()
+            return
+        }
+        credit.acceptedLocked = true
+        replyTransit -= 1
+        replyAccepted += 1
+        let observer = replySettleObserver
+        lock.unlock()
+        // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
+        observer?()
+    }
+
+    /// A reply credit's spend, under `lock`: as `spend`'s, moving the credit from transit or
+    /// accepted to a queued reply. Never refused: the reservation holds its slot.
+    func spendReply(_ mail: Mail, by credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        // Withdrawn by the issuer (#1741 MF3): the post is dropped, not a double post.
+        if credit.cancelledLocked { return (nil, false) }
+        if credit.spentLocked { fatalError("ReplyCredit: posted twice") }
+        return spendReplyLocked(mail, by: credit)
+    }
+
+    /// The issuer's withdraw (#1741 MF3): an unspent credit gives its slot back with no post,
+    /// counted in `replyCancels`; after a post, nothing. A credit in transit leaves the issuer's
+    /// settle count, so the settle observer re-checks its waiters after the lock, as an accept's
+    /// does (#1741 r2): a withdraw outside a step has no mail or step after it. Returns the wake
+    /// for the caller to drop after the lock (it holds the issuer's actor).
+    func cancelReply(_ credit: MailboxReplyCredit<Mail>) -> (@Sendable () -> Void)? {
+        lock.lock()
+        guard !credit.spentLocked else {
+            lock.unlock()
+            return nil
+        }
+        credit.spentLocked = true
+        credit.cancelledLocked = true
+        let leftTheCount = !credit.acceptedLocked
+        if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
+        replyCancels += 1
+        let wake = credit.wakeLocked.take()
+        let observer = leftTheCount ? replySettleObserver : nil
+        lock.unlock()
+        // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
+        observer?()
+        return wake
+    }
+
+    /// A reply credit's release, from its `deinit`: unspent, it posts the terminal reply
+    /// (§5.4 tier 3) and counts a backstop; a DEBUG build asserts, since tiers 1 and 2 answer
+    /// every path first. The caller runs the returned wake after the lock is dropped.
+    func releaseReply(_ credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
+        lock.lock()
+        let spentAlready = credit.spentLocked
+        lock.unlock()
+        if spentAlready { return (nil, false) }
+        // The issuer's mail is built outside the lock (#1741 S4): `init(reply:)` is the adopter's
+        // code. The credit is in its `deinit`, its last reference: no post can spend it meanwhile.
+        let mail = Mail(reply: Mail.Reply.replierEnded(.released))
+        lock.lock()
+        replyBackstops += 1
+        let spent = spendReplyLocked(mail, by: credit)
+        let asserts = assertsOnReplyBackstop
+        lock.unlock()
+        #if DEBUG
+        if asserts { assertionFailure("ReplyCredit: released unspent; its replier's tiers 1 and 2 owed the reply (#1736 §5.4)") }
+        #else
+        _ = asserts
+        #endif
+        return spent
+    }
+
+    private func spendReplyLocked(_ mail: Mail, by credit: MailboxReplyCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
+        credit.spentLocked = true
+        let wake = credit.wakeLocked.take()
+        if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
+        replyQueued += 1
+        return (wake, enqueueLocked(mail, as: .reply))
+    }
 }
