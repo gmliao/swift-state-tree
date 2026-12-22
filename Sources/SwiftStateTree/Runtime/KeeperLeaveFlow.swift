@@ -52,11 +52,11 @@ struct KeeperLeaveResolved: FlowValue {
 @PlainData
 enum KeeperLeaveFlowAnswer: KeeperFlowAnswer {
     /// Appended on a tick land: the item applies at the tick.
-    case applied
+    case applied(entry: Epoch)
     /// Appended on a tickless land: the caller waits for the item's input turn.
-    case awaitInputTurn(sequence: Int64)
+    case awaitInputTurn(sequence: Int64, entry: Epoch)
     /// The append's drain check dropped it (`leaveAppend`): the caller gets `landClosed`.
-    case dropped
+    case dropped(entry: Epoch)
 
     /// Only the host reads the answer (`leaveFlowAnswers`); this is its success form.
     var keeperReply: KeeperReply { .done }
@@ -65,8 +65,15 @@ enum KeeperLeaveFlowAnswer: KeeperFlowAnswer {
     var request: KeeperLeaveRequest {
         switch self {
         case .applied: .done
-        case let .awaitInputTurn(sequence): .awaitInputTurn(sequence: sequence)
+        case let .awaitInputTurn(sequence, _): .awaitInputTurn(sequence: sequence)
         case .dropped: .droppedByDrain
+        }
+    }
+
+    /// The entry that left.
+    var entry: Epoch {
+        switch self {
+        case let .applied(entry), let .awaitInputTurn(_, entry), let .dropped(entry): entry
         }
     }
 }
@@ -193,9 +200,9 @@ extension KeeperModel {
             return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: resolved.outputs, resolvedAtTick: lastCommittedTickId)
         }
         let answer: KeeperLeaveFlowAnswer = switch request {
-        case .done: .applied
-        case let .awaitInputTurn(sequence): .awaitInputTurn(sequence: sequence)
-        case .droppedByDrain: .dropped
+        case .done: .applied(entry: capture.entryGeneration)
+        case let .awaitInputTurn(sequence): .awaitInputTurn(sequence: sequence, entry: capture.entryGeneration)
+        case .droppedByDrain: .dropped(entry: capture.entryGeneration)
         case .runOnLeaveResolvers: preconditionFailure("F4a: an append requests no resolvers")
         }
         if resolved.start.callerless { frame.side.leaveFlowCallerlessAnswers.append(answer) }
