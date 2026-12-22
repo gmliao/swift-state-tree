@@ -38,15 +38,13 @@ struct KeeperJoinAttempt: Sendable {
 // MARK: - The flow's values
 
 /// The join flow's call (#954 5b-2b): the plain part of `KeeperJoinCall`. The call's references
-/// (its services, the insert's mark) are in `KeeperFlowReads`' row for `caller`, and its cancel
-/// is the caller's flag there.
+/// (its services, the insert's mark) are in `KeeperFlowReads`' row for `attempt`, and its cancel
+/// is its caller's flag there.
 @PlainData
 struct KeeperJoinFlowCall: FlowValue {
     /// The attempt's number, taken by the `.join` step that begins the flow: the key of its
-    /// record (`joinAttempts`) and of its release.
+    /// record (`joinAttempts`), of its row (`KeeperFlowReads`) and of its release.
     let attempt: UInt64
-    /// The join's caller: every flow join is a call (the `.join` step's input).
-    let caller: InputID
     let requested: PlayerID
     let deviceID: String?
     let isGuest: Bool
@@ -58,9 +56,8 @@ struct KeeperJoinFlowCall: FlowValue {
     /// The router's attempt number (`KeeperJoinCall.routerAttempt`), nil when none (#548).
     let routerAttempt: UInt64?
 
-    init(attempt: UInt64, caller: InputID, _ call: KeeperJoinCall) {
+    init(attempt: UInt64, _ call: KeeperJoinCall) {
         self.attempt = attempt
-        self.caller = caller
         self.requested = PlayerID(call.session.playerID)
         self.deviceID = call.session.deviceID
         self.isGuest = call.session.isGuest
@@ -227,9 +224,11 @@ struct KeeperJoinResolverInputs: Sendable {
     let counter: LandAbandonmentCounter
 }
 
-/// The call's non-plain parts, under its caller in `KeeperFlowReads` (Review on 5b-2b-1, c1–c3).
+/// The call's non-plain parts, under its attempt number in `KeeperFlowReads` (Review on 5b-2b-1,
+/// c1–c3).
 struct KeeperJoinCallRow: Sendable {
-    let attempt: UInt64
+    /// The join's caller, whose cancel flag goes with the row.
+    let caller: InputID
     let services: LandServices
     let inserted: (@Sendable () -> Void)?
     /// An attached harness's mark that the join's reply is fixed (#1154 D3, P8): called in the
@@ -253,23 +252,23 @@ enum KeeperJoinResolverInputsTake {
 
 extension KeeperFlowReads {
     /// Registers the join's row and its caller's flag, before its begin.
-    func registerJoin(_ caller: InputID, _ row: KeeperJoinCallRow, cancelled: @escaping @Sendable () -> Bool) {
-        setCallerFlag(caller, cancelled)
-        withJoinRows { $0[caller] = row }
+    func registerJoin(_ attempt: UInt64, _ row: KeeperJoinCallRow, cancelled: @escaping @Sendable () -> Bool) {
+        setCallerFlag(row.caller, cancelled)
+        withJoinRows { $0[attempt] = row }
     }
 
-    /// The row of `caller`, for a link body through the frame (`KeeperFlowFrame.joinRow`).
-    func joinRow(_ caller: InputID) -> KeeperJoinCallRow? {
-        withJoinRows { $0[caller] }
+    /// The row of `attempt`, for a link body through the frame (`KeeperFlowFrame.joinRow`).
+    func joinRow(_ attempt: UInt64) -> KeeperJoinCallRow? {
+        withJoinRows { $0[attempt] }
     }
 
-    func parkResolverInputs(_ caller: InputID, _ inputs: KeeperJoinResolverInputs) {
-        withJoinRows { $0[caller]?.resolverInputs = inputs }
+    func parkResolverInputs(_ attempt: UInt64, _ inputs: KeeperJoinResolverInputs) {
+        withJoinRows { $0[attempt]?.resolverInputs = inputs }
     }
 
     /// The worker's take: once, removing them. A row its join's end kept for this take
     /// (`endedBeforeTake`) goes with it.
-    func takeResolverInputs(_ caller: InputID) -> KeeperJoinResolverInputsTake {
+    func takeResolverInputs(_ attempt: UInt64) -> KeeperJoinResolverInputsTake {
         withJoinRows { rows in
             // A draining land drops every row at its prune, kept ones too: nothing waits there.
             // The flag is read here, under the rows' lock, after the row was found missing: read
@@ -278,12 +277,12 @@ extension KeeperFlowReads {
             // with parked inputs only after it read the flag set (`pruneJoinRows`), and the flag
             // never clears, so once that removal is visible under this lock the flag reads set
             // here too (check-then-act under one lock).
-            guard let row = rows[caller] else { return drainFlag.isSet ? .ended : .missing }
+            guard let row = rows[attempt] else { return drainFlag.isSet ? .ended : .missing }
             if row.endedBeforeTake {
-                rows[caller] = nil
+                rows[attempt] = nil
                 return .ended
             }
-            rows[caller]?.resolverInputs = nil
+            rows[attempt]?.resolverInputs = nil
             return row.resolverInputs.map { .inputs($0) } ?? .missing
         }
     }
@@ -301,17 +300,17 @@ extension KeeperFlowReads {
         let ending = drainFlag.isSet
         let ended: [(InputID, (@Sendable () -> Void)?)] = withJoinRows { rows in
             if ending {
-                for (caller, row) in rows where row.endedBeforeTake { rows[caller] = nil }
+                for (attempt, row) in rows where row.endedBeforeTake { rows[attempt] = nil }
             }
-            let ended = rows.filter { !$0.value.endedBeforeTake && !live($0.value.attempt) }.map { ($0.key, $0.value.replied) }
-            for (caller, _) in ended {
-                if !ending, rows[caller]?.resolverInputs != nil {
-                    rows[caller]?.endedBeforeTake = true
+            let ended = rows.filter { !$0.value.endedBeforeTake && !live($0.key) }.sorted { $0.key < $1.key }
+            for (attempt, _) in ended {
+                if !ending, rows[attempt]?.resolverInputs != nil {
+                    rows[attempt]?.endedBeforeTake = true
                 } else {
-                    rows[caller] = nil
+                    rows[attempt] = nil
                 }
             }
-            return ended
+            return ended.map { ($0.value.caller, $0.value.replied) }
         }
         for (caller, replied) in ended {
             setCallerFlag(caller, nil)
@@ -334,8 +333,8 @@ extension KeeperFlowFrame {
 
     /// A link body's read of its join's row (c3): through the frame, so only a body the engine
     /// lent the frame reaches it.
-    func joinRow(_ caller: InputID, _ behavior: KeeperBehavior) -> KeeperJoinCallRow? {
-        behavior.flowReads?.joinRow(caller)
+    func joinRow(_ attempt: UInt64, _ behavior: KeeperBehavior) -> KeeperJoinCallRow? {
+        behavior.flowReads?.joinRow(attempt)
     }
 }
 
@@ -478,13 +477,13 @@ extension KeeperModel {
     /// main's `canJoinContext`: a returning player's old entry lends nothing to the join).
     func joinParkResolverInputs(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ admitted: KeeperJoinAdmitted) {
         let call = admitted.call
-        guard let reads = behavior.flowReads, let row = reads.joinRow(call.caller) else { return }
+        guard let reads = behavior.flowReads, let row = reads.joinRow(call.attempt) else { return }
         let side = frame.side
         let ctx = makeContext(behavior, side, playerID: call.requested, clientID: call.clientID, sessionID: call.sessionID,
                               servicesOverride: row.services, deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata,
                               readsEntry: false)
         let resolverContext = ResolverContext(landContext: ctx, actionPayload: nil, eventPayload: nil, currentState: state)
-        reads.parkResolverInputs(call.caller, KeeperJoinResolverInputs(resolverContext: resolverContext, landContext: ctx, counter: side.sharedAbandonmentCounter))
+        reads.parkResolverInputs(call.attempt, KeeperJoinResolverInputs(resolverContext: resolverContext, landContext: ctx, counter: side.sharedAbandonmentCounter))
     }
 
     /// CanJoin's and OnJoin's resolvers, merged by name (one run per type), in the worker.
@@ -494,7 +493,7 @@ extension KeeperModel {
         // The take comes first, with or without resolvers: it ends the row's parked inputs, and
         // a row a join's end kept for it (`pruneJoinRows`) goes only with it.
         let inputs: KeeperJoinResolverInputs
-        switch behavior.flowReads?.takeResolverInputs(ask.admitted.call.caller) ?? .missing {
+        switch behavior.flowReads?.takeResolverInputs(ask.admitted.call.attempt) ?? .missing {
         case let .inputs(parked):
             inputs = parked
         case .ended:
@@ -536,7 +535,7 @@ extension KeeperModel {
         // F-a: the session left while the resolvers ran (main: the leave removed the entry).
         if membership.joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
         var decision: JoinDecision = .allow
-        if let canJoin = behavior.ops.canJoin, let row = frame.joinRow(call.caller, behavior) {
+        if let canJoin = behavior.ops.canJoin, let row = frame.joinRow(call.attempt, behavior) {
             let side = frame.side
             // Main's `canJoinContext`: the requested player, no entry read (#1309).
             let ctx = makeContext(behavior, side, playerID: call.requested, clientID: call.clientID, sessionID: call.sessionID,
@@ -590,7 +589,7 @@ extension KeeperModel {
     mutating func joinInsertFlow(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ decided: KeeperJoinDecidedValue) -> KeeperJoinCommitted {
         let call = decided.admitted.call
         let player = decided.player
-        let row = frame.joinRow(call.caller, behavior)
+        let row = frame.joinRow(call.attempt, behavior)
         var entry = KeeperPlayerEntry(deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata)
         entry.routerAttempt = call.routerAttempt
         entry.clientID = call.clientID
