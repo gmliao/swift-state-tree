@@ -1031,7 +1031,7 @@ extension KeeperJoinFlowTests {
         #expect(answer(true, "resolve", .worker) == shuttingDown)
         #expect(answer(false, "resolve", .worker) == shuttingDown)
         // A takeover wait (W5 #943, J2c's kick), and the other links.
-        for label in ["intake", "takeover"] {
+        for label in ["initialization", "intake", "takeover"] {
             #expect(answer(true, label, .wait) == shuttingDown, "\(label)")
         }
         // No place: a begin on a land that already ended (`ensureInitialized`).

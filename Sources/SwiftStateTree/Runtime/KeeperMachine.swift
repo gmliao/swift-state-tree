@@ -936,6 +936,8 @@ extension KeeperModel {
             // A `leave` flow's append hands its caller to the host (F4a): parked or answered
             // here, after the frame's step, in the same core turn.
             leaveFlowAnswers(behavior, store, &turn, handoffs)
+            // An intake that waited for the initialization ran in this step (#546 1b-2).
+            joinFlowDriveTakeovers(behavior, store, &turn)
             flowKickInputTurns(behavior, &turn)
             drainFlowEndIfDone(behavior, store, &turn)
             initializationFlowAfterEntry(behavior, store, &turn, settled: settled)
@@ -1487,16 +1489,21 @@ extension KeeperModel {
         // instance resumes in a later step, so the teardown and the stop's resume above see
         // nothing it stores in this step.
         if !flows.records.isEmpty {
-            let inFlight = membership.leavesInFlight
+            let inFlight = membership.leavesInFlight, initialized = didInitialize
             // Tests: a failure posted here is the release's engine take's (Codex r3 on #1430).
             store.withSide { side in side.probe?("end-of-step-flow-release") }
             flowRelease(where: { key in
-                if case let .leaveEnd(player, generation) = key { inFlight[player] != generation } else { false }
+                switch key {
+                case let .leaveEnd(player, generation): inFlight[player] != generation
+                // The joins parked at the initialization's gate (#546 1b-2).
+                case .initialized: initialized
+                default: false
+                }
             }, &turn)
         }
-        // The one end hook of the join rows (c1): an attempt with no record left.
-        let attempts = membership.joinAttempts
-        let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
+        // The one end hook of the join rows (c1): an attempt with no record left, and not waiting
+        // for the initialization, before its intake makes one (#546 1b-2).
+        let ended = behavior.flowReads?.pruneJoinRows(live: { membership.joinAttempts[$0] != nil || joinAwaitsIntake($0) }) ?? 0
         // Intake, validation and resolver refusals all end a join row here (#1306).
         // A committed join has inserted its player and cancelled the timer.
         if ended > 0, players.isEmpty, behavior.ops.config.destroyWhenEmptyAfter != nil {
