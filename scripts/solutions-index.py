@@ -4,7 +4,8 @@ a generated table that every lesson adds a row to conflicts between pull request
 
 Usage:
   scripts/solutions-index.py             list every entry, newest first
-  scripts/solutions-index.py <word>      list the entries with <word> in the title or a tag
+  scripts/solutions-index.py <word> ...  list the entries with every word in the title or a tag;
+                                         exit 1 and say how to search the text when none has
   scripts/solutions-index.py --check     exit 1 when an entry is malformed
   scripts/solutions-index.py --self-test run the fixture tests (a temporary directory)
 
@@ -18,6 +19,7 @@ import datetime
 import io
 import pathlib
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -133,10 +135,10 @@ def load_entries(solutions):
     return entries, errors
 
 
-def matches(entry, word):
-    """Whether the search word is in the entry's title or in one of its tags, ignoring case."""
-    word = word.casefold()
-    return any(word in text.casefold() for text in [entry.title, *entry.tags])
+def matches(entry, words):
+    """Whether every search word is in the entry's title or in one of its tags, ignoring case."""
+    texts = [text.casefold() for text in [entry.title, *entry.tags]]
+    return all(any(word.casefold() in text for text in texts) for word in words)
 
 
 def line(entry):
@@ -145,8 +147,8 @@ def line(entry):
 
 
 def run(argv, solutions=SOLUTIONS, out=sys.stdout):
-    if argv != ["--check"] and (len(argv) > 1 or (argv and argv[0].startswith("-"))):
-        print("usage: scripts/solutions-index.py [word | --check | --self-test]", file=out)
+    if argv != ["--check"] and any(arg.startswith("-") for arg in argv):
+        print("usage: scripts/solutions-index.py [word ... | --check | --self-test]", file=out)
         return 2
     entries, errors = load_entries(solutions)
     readme_path = solutions / "README.md"  # ci-prose: workflow plan-index.yml
@@ -156,10 +158,18 @@ def run(argv, solutions=SOLUTIONS, out=sys.stdout):
         for error in errors:
             print(error, file=out)
         return 1
-    if argv != ["--check"]:
-        for entry in reversed(entries):
-            if not argv or matches(entry, argv[0]):
-                print(line(entry), file=out)
+    if argv == ["--check"]:
+        return 0
+    words = [word for arg in argv for word in arg.split()]
+    found = [entry for entry in reversed(entries) if matches(entry, words)]
+    for entry in found:
+        print(line(entry), file=out)
+    if words and not found:
+        print(f"no entry has in its title or tags: {' '.join(words)}", file=out)
+        print("search the entries' full text:", file=out)
+        for word in words:
+            print(f"  grep -ril {shlex.quote(word)} Notes/solutions/", file=out)
+        return 1
     return 0
 
 
@@ -214,7 +224,17 @@ def self_test():
     expect(call(["--check"], directory) == (0, ""), "2 --check passes, printing nothing")
     expect(call(["zeb"], directory)[1].splitlines() == [zebra], "3 a search word matches a title, ignoring case")
     expect(call(["ONE"], directory)[1].splitlines() == [zebra], "4 a search word matches a tag, ignoring case")
-    expect(call(["second"], directory) == (0, ""), "5 a search word doesn't match the file name")
+    code, output = call(["second"], directory)
+    expect(
+        code == 1 and output.splitlines() == ["no entry has in its title or tags: second", "search the entries' full text:",
+                                             "  grep -ril second Notes/solutions/"],
+        "5 no match (a file name doesn't count) exits 1 and prints the full-text search",
+    )
+    expect(call(["alp", "y"], directory) == (0, alpha + "\n"), "10 several words must all match, in the title or the tags")
+    expect(call(["alp y"], directory) == (0, alpha + "\n"), "11 words in one quoted argument count separately")
+    code, output = call(["alpha", "zebra"], directory)
+    expect(code == 1 and output.splitlines()[2:] == ["  grep -ril alpha Notes/solutions/", "  grep -ril zebra Notes/solutions/"],
+           "12 words that only different entries have match nothing")
     expect((directory / "README.md").read_text(encoding="utf-8") == README, "6 nothing is written")
 
     bad = {

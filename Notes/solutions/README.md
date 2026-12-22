@@ -56,6 +56,7 @@ The list isn't committed, so that two pull requests that each add a lesson don't
 ```bash
 scripts/solutions-index.py            # every entry
 scripts/solutions-index.py timeout    # entries with "timeout" in the title or a tag
+scripts/solutions-index.py lost wakeup  # entries with both words
 ```
 
 `scripts/solutions-index.py --check` (in pre-push and CI) fails on a malformed entry.

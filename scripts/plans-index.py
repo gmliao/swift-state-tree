@@ -25,10 +25,10 @@ FIRST_WORD = re.compile(r"[A-Za-z]+(?![\w-])")
 ROW_LINK = re.compile(r"\]\(\s*<?([^)>#\s]+)")
 
 
-def own_status(text):
-    """The status word of the plan's own `Status:` line, or None (no line, or another value)."""
+def status_line(text):
+    """(index in text.splitlines(), match) of the plan's own `Status:` line, or (None, None)."""
     fence = None
-    for line in text.splitlines():
+    for index, line in enumerate(text.splitlines()):
         m = FENCE.match(line)
         if m:
             if fence is None:
@@ -42,10 +42,18 @@ def own_status(text):
             break
         found = STATUS_LINE.match(line)
         if found:
-            word = FIRST_WORD.match(found.group("value"))
-            value = word.group(0).lower() if word else ""
-            return value if value in STATUSES else None
-    return None
+            return index, found
+    return None, None
+
+
+def own_status(text):
+    """The status word of the plan's own `Status:` line, or None (no line, or another value)."""
+    found = status_line(text)[1]
+    if not found:
+        return None
+    word = FIRST_WORD.match(found.group("value"))
+    value = word.group(0).lower() if word else ""
+    return value if value in STATUSES else None
 
 
 def table_statuses(readme):
@@ -99,7 +107,12 @@ def run(argv, directory=PLANS, out=sys.stdout):
     order = [s for s in STATUSES if s in present] + sorted(present - set(STATUSES) - {NO_STATUS})
     order += [NO_STATUS] if NO_STATUS in present else []
     if argv:
-        order = [argv[0].lower()]
+        wanted = argv[0].lower()
+        known = list(STATUSES) + sorted(present - set(STATUSES))
+        if wanted not in known:
+            print(f"unknown status: {argv[0]}; known: {', '.join(known)}", file=out)
+            return 2
+        order = [wanted]
     for status in order:
         rows = sorted((name, title, note) for s, name, title, note in found if s == status)
         print(f"{status} ({len(rows)})", file=out)
@@ -148,6 +161,10 @@ def self_test():
         expect(out.getvalue().splitlines() == ["done (2)", "  Notes/plans/2026-01-02-b.md  B",
                                               "  Notes/plans/2026-01-01-a.md  A  (the table says open)"],
                "8 one status lists only it, newest first")
+        out = io.StringIO()
+        code = run(["bogus"], directory, out)
+        expect(code == 2 and out.getvalue() == "unknown status: bogus; known: open, partial, superseded, done, deferred, none\n",
+               "9 an unknown status exits 2 and lists the known ones")
     # ci-prose: fixtures end
     print("plans-index self-test: " + (f"{len(failures)} failed" if failures else "all passed"))
     return 1 if failures else 0

@@ -8,6 +8,8 @@
 # `Status:` line above its first `## ` heading whose value is done, partial, superseded or open:
 # new plans have no row in Notes/plans/README.md, so that line is their status (#1772). The line
 # is read as scripts/plans-index.py reads it.
+# A changed plan needs no Probes entry when that `Status:` line is all that changed and its new
+# value starts with one of the four words; a line added to a plan that had none counts too.
 #
 # A plan is a Markdown file directly in Notes/plans/, except README.md (the index) and the
 # `.zh-TW.md` companions; specs/ and other subfolders aren't plans. The change is the working tree
@@ -221,6 +223,23 @@ def probes_lines(text):
 
 def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True, encoding="utf-8").stdout
+
+
+def status_only_change(before, after):
+    """Whether the plan's `Status:` line is all that differs, and its new value starts with one of
+    the four words (#1772): marking a plan done records no design point, so it needs no Probes
+    entry. A line added to a plan that had none may bring one blank line with it."""
+    old, new = before.splitlines(), after.splitlines()
+    if old == new or plans_index.own_status(after) is None:
+        return False
+    old_at, new_at = plans_index.status_line(before)[0], plans_index.status_line(after)[0]
+    if old_at is not None:
+        del old[old_at]
+    rest = new[:new_at] + new[new_at + 1:]
+    if rest == old:
+        return True
+    return old_at is None and any(
+        0 <= j < len(rest) and not rest[j].strip() and rest[:j] + rest[j + 1:] == old for j in (new_at - 1, new_at))
 
 
 def changed_plans(root, base):
@@ -454,12 +473,15 @@ def errors_in(root, base, only=None):
                 continue
             errors += probe_errors(root, path, entry_lines(text.splitlines(), inside, range(1, len(text.splitlines()) + 1)))
             continue
+        if status_only_change(git(root, "show", f"{base}:{path}"), text):
+            continue
         lines = text.splitlines()
         added = added_lines(root, base, path)
         entries = entry_lines(lines, inside, added)
         if not entries:
             errors.append(f"{path}: this revision adds no Probes entry: add a line under its Probes section naming "
-                          "the probe files run (Notes/plans/probes/), or a line `Probes: none \u2014 <reason>`")
+                          "the probe files run (Notes/plans/probes/), or a line `Probes: none \u2014 <reason>` "
+                          "(a change of the `Status:` line alone needs none)")
         else:
             errors += probe_errors(root, path, entries)
     more, also = probe_change_errors(root, base, only)
@@ -663,6 +685,8 @@ def self_test():
     def probe_plan(line, files=None):
         return {plan: base_plan.replace("Output above.\n", "Output above.\n\n" + line), **(valid if files is None else files)}
     st_body = "\n\n## Probes\n\nProbes: none \u2014 a fixture.\n\n## Pull requests\n\nPR1.\n"
+    st_none = "# P\n\n## Design\n\nDesign.\n\n## Probes\n\nProbes: none \u2014 a fixture.\n"
+    st_open = st_none.replace("# P\n", "# P\n\nStatus: open\n")
     cases = [
         ("a revision with prose only fails", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA contract change.\n", 1)}, [plan]),
         ("a revision with a Probes: line passes", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA change.\n\nProbes: none \u2014 a typo.\n", 1)}, []),
@@ -825,6 +849,13 @@ def self_test():
         ("a new untracked plan without a Status line fails", {}, {plan: ("untracked", "# P" + st_body)}, [plan]),
         ("a new plan with `**Status:** partial (#1).` passes", {}, {plan: "# P\n\n**Status:** partial (#1)." + st_body}, []),
         ("a changed old plan without a Status line passes", {plan: "# P" + st_body}, {plan: "# P\n\nProbes: none \u2014 a typo." + st_body}, []),
+        # #1772: a change of the Status line alone needs no Probes entry.
+        ("status: open to done alone passes", {plan: st_open}, {plan: st_open.replace("open", "done (#9)")}, []),
+        ("status: new evidence on the line alone passes", {plan: st_open}, {plan: st_open.replace("open", "open (#9)")}, []),
+        ("status: a line added to a plan without one passes", {plan: st_none}, {plan: st_none.replace("# P\n", "# P\n\nStatus: done\n")}, []),
+        ("status: the line and another line fails", {plan: st_open}, {plan: st_open.replace("open", "done").replace("Design.", "Another design.")}, [plan]),
+        ("status: changed to an invalid word fails", {plan: st_open}, {plan: st_open.replace("open", "finished")}, [plan]),
+        ("status: the line removed fails", {plan: st_open}, {plan: st_open.replace("Status: open\n\n", "")}, [plan]),
     # ci-prose: fixtures end
         ("a deleted plan is skipped", {plan: base_plan}, {plan: None}, []),
         ("no plan changed passes", {"a.txt": "x\n"}, {"a.txt": "y\n"}, []),
