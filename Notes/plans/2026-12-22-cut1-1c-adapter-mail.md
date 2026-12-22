@@ -27,7 +27,7 @@ Status: open · revision 0.2 (Main: one rule for an end that comes before the ad
     - An end while the mark isn't set needs no mark: the router hasn't called `admitJoin` and won't, because the attempt is no longer current at its check.
     - So every mark has exactly one reader, the admission already on its way, and there is at most one per session.
 - **O4. Every end of a router's session reaches the adapter.** In mail mode the router's synchronous `markEnded` (B2) goes away, and an attempt's end reaches the adapter only through the forward. `removeSession` has four callers (`T/LandRouter.swift:389` disconnect, `:548` shutdown, `:630` a land's stop, `:1799` a refused handshake). Each forwards to the adapter of the instance the session was bound to (`forwardDisconnect`'s Task, or `leaveAndClose`'s `disconnectRanToResult`). A session that is still in its land lookup has no adapter, and no attempt there. Review reads the same. Census P1 checks it at 1c-2's base, including that no caller removes a session with an attempt but no `bound`. The other way a bound session ends its attempt, `endAttempt` (`T/LandRouter.swift:1423`, sixteen calls), runs only before the binding or after the adapter answered the admission (the handler's outcome, or the budget's decision), so the adapter's attempt has already settled there. From the source; P1 lists each call.
-- **O5. Bug #1763's rule, if the maintainer chooses it:** "when a land fails, the adapter ends its membership in the step that learns of the failure; from then on nothing in the adapter waits for an answer from that keeper". #1746 §5.3.1's exception for the land's permanent end then also covers its failure, whichever the adapter learns first. Today's path has a fix of about ten lines with six rows (Main, in #1763), which can land on its own before 1c. 1c then owes only the mail-mode part (rows D1–D4, D3 above all). If the rule isn't chosen, section D drops out, and mail mode keeps today's behaviour at a failure.
+- **O5. Bug #1763's rule: decided by the maintainer** (2026-12-22): "when a land fails, the adapter ends its membership in the step that learns of the failure; from then on nothing in the adapter waits for an answer from that keeper", and nothing waits for a running OnLeave. #1746 §5.3.1's exception becomes **"the land's permanent end, or its failure, whichever the adapter learns first"**; that line goes into #1746's file with 1c-1's pull request (here it would conflict with #1765). The calls-mode fix is its own pull request (7600x-code-3). 1c owes the mail-mode part: rows D1–D4 in 1c-2, D3 above all.
 
 ## 1. Scope
 
@@ -46,7 +46,9 @@ So "no two channels side by side" holds per land, and the default's behaviour do
   - Who waits: the disconnect (`onDisconnect` returns when the reply settles), and the stop's and the shutdown's `leaveAndClose` through `disconnectRanToResult`.
   - A disconnect of a session with two records (a member and its rejoin) waits for both replies.
   - For the shutdown, "ran to its result" is E's `voided`, `leftEntry(g)` or `nothing`. `landClosed` and `replierEnded` read as cut.
-- **A third record is refused** (the second model). A session whose older attempt still waits on its end's reply starts no new attempt: the admission is refused as `alreadyJoined`, retryable, until that reply settles. So the bound of two records per session holds. Row r8.
+- **A new attempt while an older one's end is out: post J, and the keeper decides** (Code-2's probe, Review and Main; replacing rev 0.2's refusal). The adapter neither refuses nor queues it: the keeper is the only owner of membership. E was posted before J, and the mailbox keeps the order, so when J's intake runs the keeper has the old leave in flight and J waits at the takeover gate (`.awaitLeave`, `R/KeeperJoinFlow.swift:407`), to be admitted after OnLeave.
+  - Calls mode today: after a disconnect, the start waits on the session's lane (`.leaving`). After a refused admission, the outcome depends on timing: `alreadyJoined` (`:409–413`, #1188) if the adapter's owed leave hasn't reached the keeper (the probe below), a wait if it has. In mail mode it is always the wait: better defined than today. No client can reach it, because the router refuses a second join on a joining or bound session (`T/LandRouter.swift:931`, `:943`); only a host's direct `admitJoin` can.
+  - **The bound:** per session, one record waiting on its end plus one live attempt. It holds because the live one waits behind that end, and j9 refuses another start while it is open. So each has one J and one E, four messages at most. Row r8.
 - **What stays of the start:** its place on the session's lane, the ledger read (`validateStart`'s `connectionLive`), and a direct join's deadline (#1295 R2). Only `makeJoin`'s call becomes J. Both are owed commands, so an end can't overtake its join (§5.3, "Order").
 - **A session bound without a start** (a host's direct registration, `registerSession`, test-only): it has no start key. Its end is an E that names the entry's generation alone (#1746 §5.3, "Identity and match"). Row r6.
 
@@ -58,13 +60,14 @@ So "no two channels side by side" holds per land, and the default's behaviour do
 |---|---|---|---|
 | a failure, nothing inserted (`decideFailedJoin`) | the error; stale if the connection left and it was a cancellation | none (nothing to leave) | at J's reply |
 | 1, not inserted: deny, stale at CanJoin, or the connection left | `nil` (deny) or stale | none, unless an ender posted one | at J's reply; if an ender's E is out, after its reply (`voided`) |
-| 2, retired: inserted, admitted, the binding ended by its ender | the flipped success if it flipped, else the waiter's failure or stale | the ender's E, already posted | flipped: success at J's reply. Else after E's reply (H1) |
+| 2, retired: inserted, admitted, the binding ended by its ender | the flipped success if it flipped, else the waiter's failure or stale | the ender's E if one is out; otherwise this step posts one (a takeover's kick, a host's removal and an epoch-only teardown post none) | flipped: success at J's reply. Else after E's reply (H1) |
 | 3, terminal admitted: closed or the ledger ended after the admission | the flipped success if flipped; else the waiter's failure; else answered by close (stale) or `nil` | the disconnect's E, or `refusedAtAnswer` if none is out | flipped: success at J's reply. Else after E's reply |
 | 4a, the waiter failed (timeout, overflow, the session's close) | that failure | `refusedAtAnswer`, unless out | the failure, after E's reply |
 | 4b, failed after the admission (only a failing land) | as 2 | none: the land's end removes every entry | `failedAfterAdmission`'s reason, at J's reply |
 | 5, bound | success | none | success at J's reply; the record becomes the member's |
-| 6, 7, 8: inserted, not admitted (detached, terminal, retryable) | stale; or `nil` after the admission's ledger refusal | the ender's E, or `refusedAtAnswer` (S4's owed leave, 5b) | after E's reply |
+| 6, 7, 8: inserted, not admitted (detached, terminal, retryable) | stale; `nil` after the admission's ledger refusal; or `notAttached` when the keeper had no transport to admit through | the ender's E, or `refusedAtAnswer` (S4's owed leave, 5b) | after E's reply |
 
+- **One rule for E** (Review, on rev 0.2): every inserted join that isn't bound (cells 2, 3, 4a, 6, 7, 8) ends with exactly one E. If none is out when J's reply steps, this step posts one (`refusedAtAnswer`); if one is out, it waits for that one's reply.
 - **A flipped join stays a success** (cells 2 and 3, the second model's 1a). Its commit's tick flipped it before J's reply came, so the client already has its JoinResponse, whatever ended the session meanwhile. The state table's 5a′ is the not-flipped case only.
 - **A waiter that failed** (4a, the second model's 1b) gets that failure as its answer, and the attempt gets its end.
 - **Today's H1 rule stays:** a refusal whose entry is left waits for that leave (`cell != .bound`, a leave owed, and the answer a refusal); in mail mode the leave is E, so the answer waits for E's reply.
@@ -110,7 +113,7 @@ Each leaves the default (calls) behaviour unchanged. Each adds rows in mail mode
 | # | Content | Needs |
 |---|---|---|
 | 1c-1 | A1's record and A3's reply inputs as pure adapter-machine steps, driven directly the way 1b drives the keeper: the state table's adapter half. No mode yet: nothing selects these steps outside the rows (Review's should). | 1b-3 (E's reply type, the credit), and J's reply type (O2) |
-| 1c-2 | The mode (O1), with the path it selects: A2's posts, A4's router answer, A5's budget, O3's attempt name and its mark, A7's settle, B2 and B4 in mail mode. The smallest two-mode fixture its own rows need. If #1763's rule is chosen, its mail rows (D1–D4) come with it, so that no mail land exists without them. Mail mode is open to tests and opted-in lands. | 1b-4 (J by mail), 1c-1, #1764, #1765, census P1, P6 |
+| 1c-2 | The mode (O1), with the path it selects: A2's posts, A4's router answer, A5's budget, O3's attempt name and its mark, A7's settle, B2 and B4 in mail mode. The smallest two-mode fixture its own rows need. #1763's mail rows (D1–D4, O5) come with it, so that no mail land exists without them. Mail mode is open to tests and opted-in lands. | 1b-4 (J by mail), 1c-1, #1764, #1765, census P1, P6 |
 | 1c-3 | The test fixtures run both modes (a parameter on the shared fixtures). The c1 rows, G1, G2, B6's held-reply row, Q3's real-path row and lint S1–S4 run in mail mode. | 1c-2 |
 
 1c-flip (the default becomes mail) and 1d (the old path's deletion) are their own pull requests (§5.9). §5.7's W1–W5 gate 1c-flip, not 1c (agreed by Review, since calls stay the default). #1746 §5.7 still says "before 1c merges" (`2026-12-22-authority-map-cut1.md:332`); that line changes to 1c-flip in the next pull request that edits that file (#1765 or a later one), not here, to keep this one free of the conflict on it.
@@ -166,13 +169,13 @@ One mutant per rule; the mutant must turn the row red for its own reason. "Both"
   - only a released input behind a full batch keeps the settle open (every credit taken). Mutant: the settle ignores released inputs;
   - only a credit in transit, or a reply posted but not taken, keeps it open (no input released). Mutant: the settle ignores the credit tables;
   - a reply that crosses between the keeper's read and the adapter's: the second read sees it. Mutant: one read, no re-read.
-- **r8 (mail), a third record:** a member rejoins while an older attempt's end still waits for its reply. The new admission is refused `alreadyJoined`, and a retry after that reply is admitted.
-  - Mutant: no refusal (three records).
+- **r8 (mail), a second attempt while the first one's end is held in OnLeave:** it waits at the keeper and is admitted after the end's reply; the land's log shows the leave, then the join.
+  - Mutant: J posted before E (or E from a Task): the keeper answers `alreadyJoined`.
 - **r9 (mail), a second end:** the budget posts E, then the session disconnects. One E is posted, the disconnect waits for its reply, and the shutdown reads `ran to result` from it.
   - Mutant: assert on deciding twice instead of posting twice (the DEBUG assert fires on a normal order: cloud).
 - The budget rows of #1764 (`JoinBudgetStepTests`, R1-b among `JoinStartEndTests`) in both modes.
 
-**With 1c-2, if O5 is chosen (both, D3 mail only):**
+**With 1c-2, #1763's rule (O5, decided; both modes, D3 mail only):**
 - **D1:** the land fails while an OnLeave resolver is held. The others are closed with 4016, finalize and destroy run, and the land ID can be joined again.
   - Mutant: membership ends after the held leave.
 - **D2:** a join in flight at the failure is answered once, `landClosed`. Its late reply is counted.
@@ -190,12 +193,14 @@ One mutant per rule; the mutant must turn the row red for its own reason. "Both"
 
 ## Probes
 
+- [`Notes/plans/probes/2026-12-22-cut1-1c-adapter-mail/P1-r8-calls-mode.md`](probes/2026-12-22-cut1-1c-adapter-mail/P1-r8-calls-mode.md) and [output](probes/2026-12-22-cut1-1c-adapter-mail/P1-r8-calls-mode.out), r8's calls-mode side, run once at `dee48e603` (macOS, debug): a same-session direct rejoin inside a refused attempt's held owed leave was refused at once with `alreadyJoined` (the keeper's #1188 rule; the entry was still there), with no wait on the lane.
+
 - To run before 1c-2 (not run yet):
   - P1, the census for O4: every `removeSession` caller at 1c-2's base, whether it forwards an end to the adapter, and whether any removes a session that has an attempt but no `bound`; and the lookup that finds no live adapter (`liveAdapter(of:)` nil, `T/LandRouter.swift:92`) while an attempt exists.
   - #1746's P6: the copies of the start key after a record settles.
   - #1746's P7: the rows that need an end not yet taken.
 
-Probes: none — revision 0.2 is source reading at `3a389f48` and `8084693d` (`decideJoinAnswer` and its cells for A4's table; the settle helper's one pass for A7) (the router's segment from `isCurrent` to `admitJoin`, `validateStart`'s connection read); its rule is pinned by C5 and C6 with their mutants, and C6's second half pins the one assumption.
+Probes: none — apart from P1 above, revision 0.2 is source reading at `3a389f48` and `8084693d` (`decideJoinAnswer` and its cells for A4's table; the settle helper's one pass for A7) (the router's segment from `isCurrent` to `admitJoin`, `validateStart`'s connection read); its rule is pinned by C5 and C6 with their mutants, and C6's second half pins the one assumption.
 
 Probes: none — revision 0.1 folds Review's first read, from the source at `d48353483`'s base; its new claims (O3's mark, A4's cases, A6's split, A7's settle) are each pinned by a row with a mutant (C5, C6, C2, r6, r7), and P1 remains before 1c-2.
 
