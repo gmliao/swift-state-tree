@@ -1,0 +1,347 @@
+// #546 cut 1, 1c-2 (`Notes/plans/2026-12-22-cut1-1c-adapter-mail.md` §4): a join attempt over the
+// whole mail path, a real keeper behind a real adapter. Rows j1 and its refusals.
+
+import Foundation
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+import Synchronization
+import Testing
+
+@StateNodeBuilder
+private struct MailPathState: StateNodeProtocol {
+    @Sync(.broadcast) var log: [String] = []
+}
+
+private struct LandsOwn: Error {}
+
+@Payload
+private struct PathEvent: ServerEventPayload { let n: Int }
+
+@Payload
+private struct PathAction: ActionPayload {
+    typealias Response = PathResponse
+}
+
+@Payload
+private struct PathResponse: ResponsePayload { let ok: Bool }
+
+/// Holds the resolvers of the lands whose row asks for it, OnLeave's or OnJoin's (`join <land>`).
+private enum LeaveGates {
+    private static let gates = Mutex<[String: TestGate]>([:])
+    static func set(_ gate: TestGate, _ landID: String) { gates.withLock { $0[landID] = gate } }
+    static func pass(_ landID: String) async { await gates.withLock { $0[landID] }?.arrive() }
+}
+
+@PlainData
+private struct PathLoaded: ResolverOutput { let ok: Bool }
+
+private struct PathJoinResolver: ContextResolver {
+    typealias Output = PathLoaded
+    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("join \(ctx.landID)"); return PathLoaded(ok: true) }
+}
+
+private struct PathLeaveResolver: ContextResolver {
+    typealias Output = PathLoaded
+    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("\(ctx.landID)"); return PathLoaded(ok: true) }
+}
+
+private struct MailPath {
+    let keeper: LandKeeper<MailPathState>
+    let adapter: TransportAdapter
+    let transport = RecordingTransport()
+
+    /// `floods`: the players whose OnJoin sends more events than the join may hold, so that its
+    /// flip waiter fails after the admission. `leaveGate` holds OnLeave's resolver.
+    init(channel: MembershipChannel, refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], leaveGate: TestGate? = nil,
+         joinGate: TestGate? = nil, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
+        let landID = "mail-path:\(UUID().uuidString)"
+        if let leaveGate { LeaveGates.set(leaveGate, landID) }
+        if let joinGate { LeaveGates.set(joinGate, "join \(landID)") }
+        keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, resolvesJoins: joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID, joinsThroughRouter: false, membershipChannel: channel) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
+        _ = await keeper.attachTransport(adapter)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+    }
+
+    static func land(refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], resolvesJoins: Bool = false, onJoin: (@Sendable (LandContext) -> Void)? = nil) -> LandDefinition<MailPathState> {
+        Land("mail-path", using: MailPathState.self) {
+            ServerEvents { Register(PathEvent.self) }
+            Rules {
+                CanJoin { (_: MailPathState, _: PlayerSession, _: LandContext) throws -> JoinDecision in
+                    try refuses?() ?? .allow
+                }
+                if resolvesJoins {
+                    OnJoin(resolvers: PathJoinResolver.self) { (state: inout MailPathState, _: PathLoaded?, ctx: LandContext) in
+                        state.log.append("join \(ctx.playerID.rawValue)")
+                    }
+                } else { OnJoin { (state: inout MailPathState, ctx: LandContext) in
+                    state.log.append("join \(ctx.playerID.rawValue)")
+                    onJoin?(ctx)
+                    if floods.contains(ctx.sessionID.rawValue) {
+                        for n in 0 ..< 3 { ctx.emitEvent(PathEvent(n: n), to: .session(ctx.sessionID)) }
+                    }
+                } }
+                OnLeave(resolvers: PathLeaveResolver.self) { (state: inout MailPathState, _: PathLoaded?, ctx: LandContext) in
+                    state.log.append("leave \(ctx.playerID.rawValue)")
+                }
+                HandleAction(PathAction.self) { (state: inout MailPathState, _: PathAction, ctx: LandContext) in
+                    state.log.append("action \(ctx.playerID.rawValue)")
+                    return PathResponse(ok: true)
+                }
+            }
+        }
+    }
+
+    func join(_ player: String, session: String) async -> String {
+        do {
+            let result = try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player, isVerified: true), clientID: ClientID("c-\(session)"),
+                sessionID: SessionID(session), authInfo: nil, joinResponse: testJoinResponseBuilder(landID: "mail-path"))
+            return result.map { "joined \($0.playerID.rawValue) \($0.sessionID.rawValue) slot \($0.playerSlot)" } ?? "nil"
+        } catch {
+            return "threw \(error)"
+        }
+    }
+
+    func act(session: String) async throws {
+        let envelope = ActionEnvelope(typeIdentifier: "PathAction", payload: AnyCodable([String: Int]()))
+        await adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "a", action: envelope)), from: SessionID(session))
+    }
+
+    /// The join's answer, or "never answered".
+    func joinBounded(_ player: String, session: String) async -> String {
+        guard case .finished(.success(let answer)) = await raceDeadline(.seconds(10), { await join(player, session: session) }) else { return "never answered" }
+        return answer
+    }
+
+    var leftovers: String {
+        get async {
+            await adapter.sessionsRead { "attempts \($0.joinAttempts.count), joining \($0.joining.count), records \($0.attempts.records.values.flatMap { $0 }.map { $0.member ? "member" : $0.answered ? "answered" : "open" })" }
+        }
+    }
+}
+
+@Suite("#546 1c-2: a join over the mail path", .timeLimit(.minutes(2)))
+struct MailedJoinPathTests {
+    /// j1. The whole answer, the player's slot included, is the one calls mode gives. Mutant: the
+    /// reply's step posts no answer; the caller waits forever.
+    @Test("j1: a join is inserted, bound, flipped and answered once, as by calls")
+    func joins() async throws {
+        var answers: [MembershipChannel: [String]] = [:]
+        for channel in [MembershipChannel.calls, .mail] {
+            let f = await MailPath(channel: channel)
+            #expect(f.adapter.membershipChannel == channel)
+            let first = await f.joinBounded("p1", session: "s1"), second = await f.joinBounded("p2", session: "s2")
+            #expect(first.hasPrefix("joined p1 s1 slot ") && second.hasPrefix("joined p2 s2 slot "), "\(channel): \(first), \(second)")
+            answers[channel] = [first, second]
+            #expect(await f.keeper.currentState().log == ["join p1", "join p2"])
+            #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+            #expect(await f.leftovers == "attempts 0, joining 0, records \(channel == .mail ? ["member", "member"] : [])")
+            #expect(await f.adapter.isJoined(sessionID: SessionID("s1")))
+            await f.keeper.forceShutdown()
+        }
+        #expect(answers[.mail] == answers[.calls])
+    }
+
+    @Test("a refused join is answered once and leaves nothing", arguments: [MembershipChannel.calls, .mail])
+    func refused(channel: MembershipChannel) async throws {
+        let refusals: [(@Sendable () throws -> JoinDecision, String)] = [
+            ({ .deny(reason: "full") }, "nil"),
+            ({ throw JoinError.banned }, "threw banned"),
+            ({ throw LandsOwn() }, "threw LandsOwn()"),
+        ]
+        for (refusal, answer) in refusals {
+            let f = await MailPath(channel: channel, refuses: refusal)
+            #expect(await f.joinBounded("p1", session: "s1") == answer)
+            #expect(await f.leftovers == "attempts 0, joining 0, records []")
+            #expect(await f.adapter.joinHostTablesForTesting() == "")
+            #expect(await f.keeper.currentState().log == [])
+            await f.keeper.forceShutdown()
+        }
+    }
+
+    /// Cell 4a: admitted in the keeper's step, then failed by its own OnJoin's events, before its
+    /// answer. The entry leaves by the end this step posts, the answer waits for it, and the
+    /// session, joined to nothing meanwhile and after, can join again. Mutants: the admission isn't
+    /// undone (the session stays bound, and the keeper's notice closes its connection); the answer
+    /// doesn't wait for the leave.
+    @Test("4a: a join that fails after its admission leaves once, is told why after the leave, and may join again", arguments: [MembershipChannel.calls, .mail])
+    func failsAfterTheAdmission(channel: MembershipChannel) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = await MailPath(channel: channel, floods: ["s1"], leaveGate: gate)
+        let answer = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        if channel == .mail {
+            // The window: the session is joined to nothing, its frame reaches no handler, and its
+            // caller has no answer yet.
+            #expect(await !f.adapter.isJoined(sessionID: SessionID("s1")))
+            #expect(await f.leftovers == "attempts 0, joining 0, records [\"open\"]")
+        }
+        try await f.act(session: "s1")
+        #expect(await f.keeper.currentState().log == ["join p1"])
+        gate.open()
+        #expect(await answer.value == "threw eventOverflow")
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        try await f.act(session: "s1")
+        #expect(await f.keeper.currentState().log == ["join p1", "leave p1"])
+        #expect(await f.adapter.sessionsRemovedByHost == 0, "the keeper's notice of the entry closed the connection")
+        if channel == .mail {
+            #expect(await f.leftovers == "attempts 0, joining 0, records []")
+            #expect(await f.adapter.joinHostTablesForTesting() == "")
+            await f.adapter.setHeldEventsLimitForTesting(count: 10, bytes: 1 << 20)
+            #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined p1 s1"))
+        }
+        await f.keeper.forceShutdown()
+    }
+
+    /// Cell 2: the session is superseded between its admission and its answer, here from its own
+    /// OnJoin, in the keeper's step, by the call the keeper makes for a kick. The binding is gone
+    /// before the reply; the answer is the supersede, and nothing of the join is left, in the host's
+    /// tables either. Mutant: the hand-off leaves the failed flip waiter.
+    @Test("cell 2: a join superseded before its answer is told so and leaves nothing", arguments: [MembershipChannel.calls, .mail])
+    func supersededBeforeTheAnswer(channel: MembershipChannel) async throws {
+        let adapterBox = Mutex<TransportAdapter?>(nil)
+        let f = await MailPath(channel: channel, onJoin: { ctx in
+            guard let adapter = adapterBox.withLock({ $0 }) else { return }
+            // The land's first entry; another generation would retire nothing, and the join succeed.
+            _ = adapter.retireSessionInStep(playerID: ctx.playerID, sessionID: ctx.sessionID, entryGeneration: Epoch(rawValue: 1),
+                                            joiningSessionID: SessionID("newer"), recordsSyncStream: false)
+        })
+        adapterBox.withLock { $0 = f.adapter }
+        #expect(await f.joinBounded("p1", session: "s1") == "threw superseded")
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        #expect(await f.adapter.joinHostTablesForTesting() == "")
+        #expect(await f.keeper.currentState().log == ["join p1", "leave p1"])
+        adapterBox.withLock { $0 = nil }
+        await f.keeper.forceShutdown()
+    }
+
+    /// The adapter's land ends, for good or abandoned (its keeper hangs), while the keeper still has
+    /// the join. The caller is answered at once, and the keeper's late reply finds nothing and
+    /// changes only its counter. Mutants: the abandoned form answers nobody; the record stays.
+    @Test("a join in flight when the land ends is answered once, in both forms, and leaves nothing", arguments: [true, false])
+    func landEndsWithAJoinInFlight(permanent: Bool) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = await MailPath(channel: .mail, joinGate: gate)
+        let answer = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown(permanent: permanent)
+        #expect(await answer.value == "threw landShuttingDown")
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        #expect(await f.adapter.joinHostTablesForTesting() == "")
+        gate.open()
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        // An answered entry takes the mailbox, the late reply with it.
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await f.adapter.sessionsRead { $0.attempts.counts.lateReplies } == 1)
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        #expect(await f.adapter.joinHostTablesForTesting() == "")
+        #expect(await !f.adapter.isJoined(sessionID: SessionID("s1")), "a late insert was admitted on an ended land")
+        await f.keeper.forceShutdown()
+    }
+
+    #if DEBUG
+    /// The join is admitted, and its reply waits in the adapter's mailbox when the land ends. The
+    /// teardown's entry takes the mailbox first, so the reply steps before the land's end: a flipped
+    /// join is answered its success. One whose waiter failed is undone and waits for its end's
+    /// reply, so the land's end answers it. Neither leaves its admission behind.
+    @Test("a join whose reply waits in the mailbox when the land ends is answered once and leaves nothing", arguments: [true, false], [true, false])
+    func replyWaitsAtTheLandsEnd(permanent: Bool, flips: Bool) async throws {
+        let wake = TestGate()
+        defer { wake.open() }
+        let f = await MailPath(channel: .mail, floods: flips ? [] : ["s1"])
+        await f.adapter.holdMailboxWakes(wake)
+        let answer = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await wake.waitForArrivals(1))
+        #expect(await f.leftovers == "attempts 1, joining \(flips ? 0 : 1), records [\"open\"]", "control: the reply has stepped")
+        await f.adapter.endSessionTicketsForTeardown(permanent: permanent)
+        wake.open()
+        #expect(await answer.value.hasPrefix(flips ? "joined p1 s1" : "threw landShuttingDown"))
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        // A flipped join's resolved waiter is its router's to forget; this row has none.
+        #expect(await f.adapter.joinHostTablesForTesting() == (flips ? "waiters 1" : ""))
+        await f.keeper.forceShutdown()
+    }
+    #endif
+
+    /// The keeper's notice that the entry went is lost, the end's reply settles the record, and only
+    /// then does the listing find the entry gone. Nothing is bound to it, so nothing is closed: not
+    /// the session, nor the one it joined again as. Mutant: the undo leaves the session bound.
+    @Test("4a: a lost notice, listed after the end's reply, closes no connection", arguments: [false, true])
+    func listingAfterTheReply(joinsAgain: Bool) async throws {
+        let f = await MailPath(channel: .mail, floods: ["s1"])
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        #expect(await f.joinBounded("p1", session: "s1") == "threw eventOverflow")
+        #expect(await f.leftovers == "attempts 0, joining 0, records []", "control: the end's reply hasn't settled the record")
+        #expect(hold.parked.count == 1, "control: the notice wasn't parked: \(hold.parked)")
+        if joinsAgain {
+            await f.adapter.setHeldEventsLimitForTesting(count: 10, bytes: 1 << 20)
+            #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined p1 s1"))
+        }
+        let refused = await f.adapter.fillThenRelease(hold)
+        #expect(refused.after == refused.before + 1, "control: the notice wasn't refused")
+        // An answered entry takes the mailbox: the sink recovers, and the listing comes back.
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(f.adapter.entryNoticeSink.phase == .live, "control: the sink didn't recover")
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+        #expect(await f.adapter.isJoined(sessionID: SessionID("s1")) == joinsAgain)
+        await f.keeper.forceShutdown()
+    }
+
+    /// Through the router, whose phase is still `joining` until the adapter answers. The wire is the
+    /// same in both modes.
+    @Test("4a, routed: a second join sent before the answer is refused, and the first gets its one answer")
+    func routedSecondJoinInTheWindow() async throws {
+        var wires: [MembershipChannel: String] = [:]
+        for channel in [MembershipChannel.calls, .mail] {
+            let gate = TestGate()
+            defer { gate.open() }
+            let harness = try await MembershipChannel.$testDefault.withValue(channel) {
+                try await RoutedLandHarness<MailPathState>(landType: "mail-path", definition: { _ in MailPath.land(floods: ["s1"]) }, initialState: { _ in MailPathState() })
+            }
+            let instance = "routed-\(channel)-\(UUID().uuidString)"
+            LeaveGates.set(gate, "\(LandID(landType: "mail-path", instanceId: instance))")
+            let container = try await harness.land(instance: instance)
+            #expect(container.transportAdapter.membershipChannel == channel)
+            await container.transportAdapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+            let connection = RecordingConnection()
+            await harness.connect("s1", connection: connection)
+            let first = try await harness.begin(join: "p1", session: "s1", instance: instance, requestID: "first", connect: false)
+            try #require(await gate.waitForArrivals(1))
+            let second = try await harness.begin(join: "p1", session: "s1", instance: instance, requestID: "second", connect: false)
+            #expect(await withinHangBound { await second.value })
+            gate.open()
+            #expect(await withinHangBound { await first.value }, "\(channel): the first join was never answered")
+            #expect(await connection.waitUntilClosed(), "\(channel): the session wasn't closed")
+            #expect(await container.keeper.testPort.settle(within: .seconds(10)) == .settled)
+            wires[channel] = "\(await connection.errorCodes) close \(await connection.closeCode.map { "\($0)" } ?? "-") log \(await container.keeper.currentState().log)"
+            #expect(await container.transportAdapter.joinHostTablesForTesting() == "")
+            #expect(await container.transportAdapter.sessionsRead { $0.attempts.records.isEmpty && $0.joinAttempts.isEmpty && $0.joining.isEmpty })
+            await container.keeper.forceShutdown()
+        }
+        #expect(wires[.mail] == wires[.calls])
+        #expect(wires[.mail]?.contains(ErrorCode.joinEventOverflow.rawValue) == true, "\(wires)")
+    }
+}
+
+private extension TransportAdapter {
+    #if DEBUG
+    /// Mail posted from now on waits in the mailbox until an entry takes it, or `gate` opens.
+    func holdMailboxWakes(_ gate: TestGate) { core.hooks.onEdgeWakeHoldForTesting = { { await gate.arrive() } } }
+    #endif
+    /// Fills this adapter's mailbox past its sink, then releases the parked notices into it, in one
+    /// segment: the mailbox refuses them.
+    func fillThenRelease(_ hold: EntryNoticeHold) -> (before: Int, after: Int) {
+        var posted = 0
+        while post(.entryRemoved(PlayerID("junk-\(posted)"), Epoch(rawValue: 1))), posted < 1 << 16 { posted += 1 }
+        let before = entryNoticeSink.refusedDeliveries
+        hold.release()
+        return (before, entryNoticeSink.refusedDeliveries)
+    }
+}

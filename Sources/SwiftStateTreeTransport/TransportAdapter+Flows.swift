@@ -219,7 +219,7 @@ extension AdapterFlowBehavior {
                 let item = gated.value
                 // Mark the record before releasing the lanes. Later work in this entry already
                 // sees a terminal join, even before the host receives the command.
-                _ = model.sessions.apply(.failJoin(item.session, ticket: ticket))
+                _ = model.sessions.apply(.failJoin(item.session, ticket: ticket, reason: .timeout))
                 return FlowOwing(item, owes: [.flipTimedOut(session: item.session, ticket: ticket)])
             }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }

@@ -65,6 +65,8 @@ package struct StartJoin: Sendable {
     let player: PlayerID
     let client: ClientID
     let attempt: UInt64?
+    /// J's token, made by the start's commit (#546 cut 1, 1c-2): nil on a calls-mode land.
+    var joinToken: UInt64? = nil
 }
 
 /// What a join answer's decision owes after its segment (#546 B3-3d 1c-2e): the entry to leave,
