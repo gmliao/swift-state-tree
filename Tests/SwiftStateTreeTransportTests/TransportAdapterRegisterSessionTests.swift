@@ -1578,10 +1578,12 @@ struct DisconnectFlowRowsTests {
     /// #546 B3-1c PR 4 plan D13: a settle waiter registered before the commit. At every settle
     /// evaluation from the commit until the owed work ends, the disconnect is either pending in
     /// the model or outstanding as host work, so no settle can pass over it: held at the owed
-    /// task's first entry, held at the keeper's leave, and at the end. Mutants: drop
-    /// `pendingDisconnectTransfers` from `harnessSettle` (it settles at the held first entry);
-    /// begin no host work for the leave (the waiter answers while the leave is held); drop the
-    /// host work's guard from `harnessSettle` (it settles while the leave is held).
+    /// task's first entry, held at the keeper's leave, and at the end. Since #1743 no settle check
+    /// runs before the owed hand-off has finished, and the leave's host work begins in it, so
+    /// every evaluation that sees the end pending sees its host work outstanding (the trace's
+    /// pin below). `harnessSettle` no longer reads the pending count; the trace still records it.
+    /// Mutants: begin no host work for the leave (the waiter answers at the held first entry);
+    /// drop the host work's guard from `harnessSettle` (it settles while the work is held).
     @Test("D13: every settle evaluation from the commit to the work's end sees the disconnect", arguments: [true, false])
     func settleSeesTheDisconnect(joined: Bool) async throws {
         let f = await RegisterSessionFixture()
@@ -1601,6 +1603,8 @@ struct DisconnectFlowRowsTests {
         try #require(await entry.waitForArrivals(1), "control: the owed task never reached its first entry")
         #expect(!trace.ended, "a settle evaluation missed the committed disconnect: \(trace.views)")
         #expect(trace.views.contains { $0.decided == 1 && $0.pending == 1 }, "control: no evaluation saw the pending end: \(trace.views)")
+        // #1743: the settle evaluations run after the hand-off, so a pending end's work has begun.
+        #expect(trace.views.allSatisfy { $0.pending == 0 || $0.outstanding >= 1 }, "an evaluation saw a pending end before its host work began: \(trace.views)")
         #expect(await port.settleNow == nil, "the harness settled before the owed task's first entry")
         entry.open()
         if joined {

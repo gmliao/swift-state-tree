@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import SwiftStateTurns
 
@@ -118,6 +119,17 @@ actor OwedActor: TurnActor {
     /// R2: the owed list as each hook saw it.
     private(set) var seenInHook: [[String]] = []
 
+    /// #1743: a hold on the owed hand-off.
+    nonisolated let owedHold = OwedHold()
+    /// #1743: per non-empty hand-off, the settle and quiescence waiters registered at it.
+    private(set) var waitersAtHandOff: [String] = []
+    /// #1743: the next non-empty hand-off begins a host work item and keeps it open.
+    var beginsHostWorkInRunOwed = false
+    var handOffHostWork: HostWork?
+    nonisolated let handOffCategory = HostWorkCategory()
+    /// #1743 MF: host work begun by "begin:<name>" commands, by name.
+    nonisolated let namedWork = NamedHostWork()
+
     init(fixture: Fixture = Fixture()) {
         let clock = TestClock(fixture: fixture)
         let core = TurnCore(OwedMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: clock, mailboxCapacity: 8)
@@ -145,6 +157,17 @@ actor OwedActor: TurnActor {
         trace.append("owed \(owed)")
         // An event per command, so a row waits on the command it expects, not on time.
         for command in owed { fixture.open("owed \(command)") }
+        // #1743: the waiters still registered when a non-empty list is handed off.
+        if !owed.isEmpty { waitersAtHandOff.append("settle=\(core.settleWaiters.count) quiescence=\(core.quiescenceWaiters.count)") }
+        // #1743: the first non-empty hand-off blocks this actor's thread until released.
+        if !owed.isEmpty { owedHold.holdIfArmed(fixture) }
+        // #1743: a command that launches host work (as a join answer's owed Task does).
+        if !owed.isEmpty, beginsHostWorkInRunOwed {
+            beginsHostWorkInRunOwed = false
+            handOffHostWork = beginHostWork(category: handOffCategory)
+        }
+        // #1743 MF: "begin:<name>" begins host work of `name`'s category, one command at a time.
+        for command in owed where command.hasPrefix("begin:") { namedWork.begin(String(command.dropFirst(6)), on: self) }
         switch hookAction {
         case .none: break
         case .recordOwedList: seenInHook.append(core.owed)
@@ -184,4 +207,20 @@ actor OwedActor: TurnActor {
     /// Whether the core holds a timer for `key` now (the test machine's own pin: its `.timer` op
     /// must arm under a live key, since `Turn.timer` does nothing for a key that isn't live).
     func timerArmed(_ key: String) -> Bool { core.rt.timers[key] != nil }
+}
+
+extension OwedActor {
+    /// #1743: the settle registration opens "registered".
+    func openOnSettleRegistration() {
+        let fixture = self.fixture
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.open("registered") }
+    }
+    func settle(_ check: @escaping @Sendable (TurnSettleView<OwedMachine>) -> String?) async -> String? { await waitForSettle(check) }
+    func armHostWorkInRunOwed() { beginsHostWorkInRunOwed = true }
+    /// Whether the host work the hand-off began is still open (begun and not ended).
+    var handOffHostWorkOpen: Bool { handOffHostWork != nil }
+    func endHandOffHostWork() { if let work = handOffHostWork { endHostWork(work); handOffHostWork = nil } }
+    func category(_ name: String) -> HostWorkCategory { namedWork.category(name) }
+    func endWork(_ name: String) { namedWork.end(name, on: self) }
+    var settleWaiterCount: Int { core.settleWaiters.count }
 }

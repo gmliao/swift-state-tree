@@ -36,15 +36,15 @@ extension AdapterMachine {
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
     /// no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
-    /// pending or running, and no key is live but the ones live at rest. `.frozen` while a debug freeze holds a span.
+    /// running, and no key is live but the ones live at rest. A committed disconnect's host work
+    /// begins in its owed hand-off, and no settle check runs before the hand-off has finished
+    /// (#1743), so a pending disconnect is always running host work here. `.frozen` while a debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
         guard !view.hasMail else { return nil }
-        // A committed disconnect whose first answered entry hasn't run (plan D9): its task may
-        // not be visible as host work yet.
-        guard view.machine.pendingDisconnectTransfers == 0 else { return nil }
-        // Its leave after that entry (#1740 Q1): the disconnect's flow ended at its commit, so no
-        // live key stands for the keeper's leave any more, only its host work.
+        // A committed disconnect's owed work (plan D9, #1740 Q1): the disconnect's flow ended at
+        // its commit, so no live key stands for it, only its host work, begun in the hand-off.
+        // Parked work counts as at rest (`AdapterTestPort.parked`).
         guard view.hostWork[.leave].busy == 0 else { return nil }
         guard view.untrackedEffects - view.parkedUntracked == 0 else { return nil }
         guard !view.hasLiveKey(where: { !isLiveAtRest($0) }) else { return nil }

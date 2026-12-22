@@ -345,9 +345,26 @@ extension TurnActor {
         let binding = core.binding
         let saved = binding?.delivery.runningOwed ?? core.runningOwed
         if let binding { binding.delivery.runningOwed = true } else { core.runningOwed = true }
+        // #1743: set for a non-empty list only, since an empty hand-off has no re-check below.
+        let wasHandingOff = core.handingOff
+        if !taken.isEmpty { core.handingOff = true }
         if refused { refusedOwed(taken) } else if !refusing || taken.isEmpty { runOwed(taken) }
+        core.handingOff = wasHandingOff
         if let binding { binding.delivery.runningOwed = saved } else { core.runningOwed = saved }
         precondition(core.owed.isEmpty, "TurnActor: a command staged an owed command (#546 B3-1c 0a C5)")
+        // #1743: the settle check returned while these commands were staged or running
+        // (`checkSettleWaiters`), so it runs here, after the last one: a command that begins or
+        // ends host work is in the view the check reads.
+        // The core is clean at every hand-off (#1743), so the check here sees no segment still to
+        // come: an entry's end follows its epilogue's `runSegment`, which clears `dirty`; the
+        // preempting hand-off comes only from a clean step's `leaveStep`; the batch's rerun
+        // follows its `runSegment`.
+        assert(taken.isEmpty || !core.rt.dirty, "TurnActor: owed commands handed off while the core is dirty (#1743)")
+        if !taken.isEmpty, !core.settleWaiters.isEmpty {
+            if let binding, binding.defersDelivery {
+                binding.delivery.append { self.core.checkSettleWaiters() }
+            } else { core.checkSettleWaiters() }
+        }
     }
 
     // MARK: The mailbox
@@ -1324,6 +1341,10 @@ extension TurnActor {
 
     @inlinable func finishWaiters() {
         if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
+        // #1743: while owed commands are staged, the settle check returns at once and waits for
+        // their hand-off (`checkSettleWaiters`; `handOffOwed` re-checks): a command may begin
+        // host work the check must see. The quiescence check keeps its place: a command can change none of the kinds it counts,
+        // since it may not enter a core of its domain (0a C5).
         if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
     }
 
