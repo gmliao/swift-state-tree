@@ -504,3 +504,40 @@ package struct JoinAnswer: Equatable, Sendable {
         self.ended = ended
     }
 }
+
+extension AdapterMachine {
+    /// The budget's expiry, one step (#1746 §5.9, 1c-0 B1; before it, actor code in
+    /// `TransportAdapter.answerJoinBudget`): the records' checks, the attempt's locked decision
+    /// (`JoinAttemptEnd.expire()`), and the end of its queued start, with no await between them.
+    /// The entry takes the mailbox first, so a retire notice or a relist posted before the
+    /// expiry is decided before it. A retire notice taken first could remove a binding that
+    /// would have left the join alone; for a router's join it can't, because the router refuses
+    /// a join on a session that is already bound, so an attempt at `ledgerRead` has no binding
+    /// to lose.
+    mutating func joinBudgetExpired(_ session: SessionID, _ end: JoinAttemptEnd, _ turn: inout Turn<AdapterMachine>) -> JoinExpiryDecision {
+        if end.stage != .ledgerRead {
+            // In the keeper's join: only a live record of this attempt (its start key) still
+            // `.started`. A later attempt under a reused session ID isn't this expiry's to end.
+            guard let record = sessions.joinAttempts[session], record.state == .started, record.isLive,
+                  record.startKey == end.membershipItemKey else { return .leftToHandler(ensureWake: false) }
+            let decision = end.expire()
+            precondition(decision != .timedOut, "AdapterMachine.joinBudgetExpired: timedOut past ledgerRead")
+            return decision
+        }
+        guard sessions.joinAttempts[session] == nil, sessions.joining[session] == nil,
+              sessions.playerID(for: session) == nil else { return .leftToHandler(ensureWake: false) }
+        // `ledgerRead → timedOut`, ended, under the lock: winning it is the timeout's ownership.
+        guard end.expire() == .timedOut else { return .leftToHandler(ensureWake: false) }
+        // #1295: the attempt's start, if it was queued, ends in this step (its places freed)
+        // unless it is past its commit, where the command's advance checks the mark.
+        if let key = end.membershipItemKey {
+            endQueuedJoinStart(itemKey: key, &turn)
+            // A start that owned its session's lane (granted, in its ledger read) frees it here,
+            // and this step hands it off (row R1-b). That's all `handle`'s epilogue would do for
+            // it: no other wait depends on a start (background idle leaves membership items out;
+            // lag epochs and inbound drains are untouched), so `releaseSettledWaits` isn't needed.
+            drainLanes(&turn)
+        }
+        return .timedOut
+    }
+}
