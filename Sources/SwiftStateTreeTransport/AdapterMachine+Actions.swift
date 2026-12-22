@@ -55,7 +55,11 @@ extension AdapterMachine {
                 actions[id]?.phase = .awaiting(sequence)
                 // Even an abandoned submission needs its slot read. Ending in this step
                 // launches the worker cancelled, so the keeper also cancels the job.
-                _ = turn.request(.actionAwait(id, context, sequence), for: .action(id))
+                // The key is live here: a submission steps in this case only while its request is
+                // open (`TurnActor.complete`), and a key's end closes its requests. If that ever
+                // breaks, stop: nothing else reads the slot or answers the client.
+                let reader = turn.request(.actionAwait(id, context, sequence), for: .action(id))
+                precondition(reader != nil, "AdapterMachine: a pending action's reader wasn't filed (#1729)")
                 if actions[id]?.connectionEnded == true { retireAction(id, &turn) }
             case .success(.completed(let response)):
                 answerAction(id, context, .success(response), &turn)
