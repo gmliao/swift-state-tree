@@ -2545,8 +2545,10 @@ extension FlowHost {
         case .ended, .answered:
             flows.waitEndedForAFlow += 1
             // Only where the hook owes the answer: an `.answered` wait's caller has its reply.
-            // A conversation's minted waiter has no continuation: its exit answers the token.
-            if let error = why.error, record.caller != nil { turn.reply(to: ended.caller, .failure(error)) }
+            // Never reached on a correct engine; a conversation's minted waiter has no
+            // continuation, so this reply finds nobody, and its token is answered by the
+            // replier's teardown.
+            if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
         case .withdrawn, .timedOut:
             var parked = record
             parked.waitKey = nil

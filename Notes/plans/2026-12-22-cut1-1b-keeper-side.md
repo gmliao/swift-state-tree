@@ -1,6 +1,6 @@
 # Cut 1, step 1b: the keeper takes an attempt's messages by mail (#546)
 
-Status: open · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
+Status: open · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
 
 `R/` is `Sources/SwiftStateTree/Runtime/`. "Verified" points to a probe below. "Assumption" names the row that settles it.
 
@@ -8,7 +8,7 @@ Status: open · revision 0.1 (Review's first round: a wait whose record is in fl
 
 1b gives the keeper a second entrance for a join attempt's two messages: the join request J and the attempt's end E, as mail with a reply credit. The facade's calls stay as they are, for hosts and for today's adapter. No adapter path posts yet, so main's behaviour doesn't change.
 
-**Waits for the maintainer:** whether J uses the never-refused post (its order in the work is open). E does, by the maintainer's rule. Only pull request 1b-4 depends on the answer; everything else can be written without it.
+**Decided by the maintainer, 2026-12-22:** J uses the never-refused post, as E and the cancel do. Joins count in the gate of 100 at once (#1746 §6.1).
 
 **Needs first:** the guaranteed post (#1754), and "who a flow answers" (Code-2's core pull request), for the type a reply goes to. Its working name is `ReplyTarget`: a caller, a conversation (its token), or nobody.
 
@@ -32,7 +32,7 @@ Status: open · revision 0.1 (Review's first round: a wait whose record is in fl
 - What the engine guarantees inside a flow, the wait table must give outside it: every exit answers. A wait whose input is dropped already gets `landClosed` (`answerDroppedCoreInputWaits`, `:3889`).
 - **At the core's end.** Two kinds of wait can be in the table when `endCore` (`:1705`) runs:
   - *Its record is in flight:* the leave has been applied, and `.recordTaken` (`:819`) still steps after the end and answers it. It stays, and is answered there.
-  - *No record in flight:* nothing will answer it. A caller is answered by the core; a token isn't. `endCore` answers it `landClosed`, and asserts in DEBUG, since the drain should have dropped its input first.
+  - *No record in flight:* nothing will answer it. A caller is answered by the core; a token isn't. An input still pending is dropped at the end, and its wait is answered `landClosed` (rev 0.2). Answering alone isn't enough: when another input's record is in flight, its `.recordTaken` drains on, so the leave answered `landClosed` ran on the ended core. k13's mutant without the drop shows it. Production's end never finds one, because a finished drain has dropped them (`dropPendingInputs`); only a test's early end does. `endCore` asserts in DEBUG that no wait is left after the drop.
 
   This is the rule `endCore` already has for the action slots' readers (`:1746`, "a reader whose record is in flight keeps waiting"). Answering every wait there would answer an applied leave twice. From the source; row k13 pins it, red first.
 - **The settle.** An accepted credit is the keeper's to settle. A token waits for an input turn only on a tickless land, whose input drain is then scheduled, and `harnessSettle` isn't settled while `inputDrainScheduled` is set (`R/KeeperHarnessSettle.swift`). **Assumption**, settled by row k9: that flag covers the wait to its end.
@@ -83,7 +83,7 @@ Each drives the keeper directly, with one mutant. The keeper suites also run thr
 | k10 | J refused in its begin step: the credit is posted and never accepted; J that waits: accepted once | accept without the record check |
 | k11 | the adapter detaches with a credit outstanding: the credit gets its terminal reply, and neither actor stays alive | the detach doesn't tear the table down |
 | k12 | the two entrances keep their side rows apart: a call and a mail for one player, the newer wins, each answered once | the row is keyed by the player |
-| k13 | the core ends while a mailed leave has been applied and its record is held: nothing at the end, then one reply, `leftEntry(g)`, after the record. The same at the drain's end | `endCore` answers every wait left (two answers); the teardown takes every credit (`replierEnded` instead) |
+| k13 | the core ends while a mailed leave has been applied and its record is held: nothing at the end, then one reply, `leftEntry(g)`, after the record. A second leave, still pending: `landClosed` at the end, and it never runs. The same at the drain's end | `endCore` answers every wait left (two answers); `endCore` answers a pending leave without dropping its input (it runs after its `landClosed`); the teardown takes every credit (`replierEnded` instead) |
 | k14 | the adapter detaches, then the leave's own answer comes: one terminal reply, and the late answer is counted and posts nothing | the late answer posts through a credit the detach left |
 
 From #1746, here in 1b-3: j4 (a late end on a reused session ID), j6 (`leftEntry(g)`), q3-5 (an end taken by an ended keeper is answered `landClosed` in that step) and q3-7 (two attempts on one connection, each ended). In 1b-4: q3-6 (a join taken inside a step, then its end), which needs the join by mail. The state table's rows 2 to 7 run here for the keeper's half.
@@ -97,7 +97,7 @@ Each leaves main's behaviour unchanged.
 | 1b-1 | The reply target in `KeeperContinuation` and the input-turn waits; "answers nobody" in `leaveDriveOrFlow`; `endCore`'s rule for the waits left; the side row keyed by the attempt number. Calls only, so today's suites are its rows, plus k13's first half with a caller | who a flow answers |
 | 1b-2 | The join flow's first gate for the initialization, and the marks and the refusal count at the begin. Calls only; the holds stay where they are | 1b-1 |
 | 1b-3 | E by mail: `KeeperMail`'s guaranteed message, the reply type, the credit table and its three teardowns, ending J by identity, the match rule. J still arrives by call here, so `KeeperJoinCall` gains the start key E matches on (it has `routerAttempt` only today), and the rows post E for a called join. Rows k3 to k9, k11, k13, k14; j4, j6, q3-5, q3-7 | #1754, 1b-2 |
-| 1b-4 | J by mail: its begin, its accept, its answers. Rows k0, k1, k2, k10, k12, q3-6, and the suites through both entrances | 1b-3, and **the maintainer's answer on J's post** |
+| 1b-4 | J by mail: its begin, its accept, its answers. Rows k0, k1, k2, k10, k12, q3-6, and the suites through both entrances | 1b-3 |
 
 1b-3 has E by mail beside J by call, which #1746's rule forbids for a land in use (an end can overtake its join there). It is allowed only because nothing posts E in production until 1c. 1b-3's body says so.
 
@@ -110,3 +110,5 @@ Each leaves main's behaviour unchanged.
 - Not probed: the reference cycle through an unspent reply credit (k11), and the settle over an input-turn wait (k9). Both are marked as assumptions above.
 
 Probes: none — revision 0.1 folds Review's first round, whose points are source reading; its new claims are pinned by rows k0, k13 and k14, each red first.
+
+Probes: none — revision 0.2 records a decision and a finding that row k13 pins, with a mutant for each half (`LeaveReplyTargetTests`, 1b-1's pull request).

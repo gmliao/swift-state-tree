@@ -259,10 +259,10 @@ final class KeeperFlowReads: @unchecked Sendable {
         lock.withLock { callerFlags[caller] }?() ?? false
     }
 
-    /// The join flow's rows (#954 5b-2b): the calls' non-plain parts, by caller.
-    private var joinRows: [InputID: KeeperJoinCallRow] = [:]
+    /// The join flow's rows (#954 5b-2b): the calls' non-plain parts, by attempt number.
+    private var joinRows: [UInt64: KeeperJoinCallRow] = [:]
 
-    func withJoinRows<T>(_ body: (inout [InputID: KeeperJoinCallRow]) -> T) -> T {
+    func withJoinRows<T>(_ body: (inout [UInt64: KeeperJoinCallRow]) -> T) -> T {
         lock.withLock { body(&joinRows) }
     }
 }
