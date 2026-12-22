@@ -1745,6 +1745,12 @@ extension KeeperModel {
         // The waiter counts' test waits: an ended core answers them, as `.awaitTest` does.
         done += endedTestWaits(.waitCount, behavior, &turn)
         for caller in done { turn.reply(to: caller, .success(.done)) }
+        // The inputs still pending are dropped first (#546 1b-1): the callers waiting for their
+        // turns, and the readers parked on their slots, get `landClosed`. An in-flight record's
+        // `.recordTaken` would otherwise go on to apply them on the ended core. A finished drain
+        // dropped them already, so only an early end (`.endCoreForTesting`) finds one.
+        store.withSide { side in dropPendingInputs(behavior, &side, reason: "the core ended") }
+        answerDroppedCoreInputWaits(behavior, store, &turn)
         // A slot reader parked before the end, its slot with no record in flight (an early
         // `endCore` with the job held): nothing will fill the slot, so it throws now, as a read
         // arriving after the end does (`.awaitActionResult`, Review r1 on #1074). A reader whose
@@ -1757,14 +1763,9 @@ extension KeeperModel {
         for (sequence, caller) in stranded {
             if let caller { turn.reply(to: caller, .success(.input(.failure(ActionResultUnavailable(sequence: sequence))))) }
         }
-        // The input-turn waits (#546 1b-1), by the same rule: one whose record is in flight stays,
-        // and `.recordTaken` answers it after the end, since its input was applied. An input still
-        // pending is dropped here and its wait answered `landClosed`: that same `.recordTaken`
-        // would otherwise go on to apply it on the ended core. A finished drain dropped them
-        // already, so only an early end (`.endCoreForTesting`) finds one.
-        store.withSide { side in dropPendingInputs(behavior, &side, reason: "the core ended") }
-        answerDroppedCoreInputWaits(behavior, store, &turn)
-        // No wait is left without its input: a conversation's would never be answered.
+        // The input-turn waits, by the same rule: one whose record is in flight stays, and
+        // `.recordTaken` answers it after the end, since its input was applied. The drop above
+        // answered the rest, so no other wait is left: a conversation's would never be answered.
         let unanswered: [KeeperCoreInputWait] = store.withSide { side in
             let sequences = side.coreInputReplies.waits.keys.filter { !inFlightRecords.contains($0) }.sorted()
             return sequences.compactMap { side.coreInputReplies.waits.removeValue(forKey: $0) }

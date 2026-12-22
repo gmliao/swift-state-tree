@@ -71,11 +71,16 @@ struct LeaveReplyTargetTests {
         await core.endCoreForTesting()
         #expect(await answers.waitFor("p2 landClosed"))
         #expect(answers.events == ["p2 landClosed"], "the end answered a leave that ran")
+        #expect(await core.inputTurnWaitsForTesting() == 1, "p1's wait isn't in the table any more")
         record.open()
         await first.value
         await second.value
         #expect(answers.events == ["p2 landClosed", "p1 done"])
-        await keeper.waitForInputDrainIdleForTesting()
         #expect(await keeper.currentState().log == ["left p1"], "a leave answered landClosed ran")
     }
+}
+
+private extension LiveLandTurns {
+    /// The callers waiting for their input's turn.
+    func inputTurnWaitsForTesting() -> Int { store.withSide { side in side.coreInputReplies.waits.count } }
 }
