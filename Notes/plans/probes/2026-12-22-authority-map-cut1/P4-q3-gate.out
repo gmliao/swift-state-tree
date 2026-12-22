@@ -1,0 +1,11 @@
+# commit d5ca3f8aebcc0eabd7a4f685d77019879b3b086a · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+PROBE gate oneSegment posts=100 applied=100 lost=0 inOrder=true landClosed=0 refused=0 highWater=100 mailLeft=false
+PROBE gate oneSegment posts=200 applied=200 lost=0 inOrder=true landClosed=0 refused=0 highWater=200 mailLeft=false
+PROBE gate oneSegment posts=1000 applied=1000 lost=0 inOrder=true landClosed=0 refused=0 highWater=1000 mailLeft=false
+PROBE gate burst posts=100 slowMs=0 applied=100 lost=0 inPostOrder=true landClosed=0 refused=0 highWater=100 mailLeft=false
+PROBE gate burst posts=100 slowMs=200 applied=100 lost=0 inPostOrder=true landClosed=0 refused=0 highWater=100 mailLeft=false
+PROBE gate burst posts=200 slowMs=0 applied=200 lost=0 inPostOrder=true landClosed=0 refused=0 highWater=200 mailLeft=false
+PROBE gate burst posts=1000 slowMs=0 applied=1000 lost=0 inPostOrder=true landClosed=0 refused=0 highWater=759 mailLeft=false
+PROBE gate burst posts=1000 slowMs=200 applied=1000 lost=0 inPostOrder=true landClosed=0 refused=0 highWater=1000 mailLeft=false
+PROBE gate afterShutdown posts=20 landClosed=20 applied=0 unanswered=0 mailLeft=false
+✔ Test run with 3 tests in 1 suite passed after 0.579 seconds.
