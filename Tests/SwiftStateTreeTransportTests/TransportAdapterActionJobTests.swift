@@ -509,6 +509,15 @@ extension TransportAdapter {
         await waitForSettle { view in view.isLive(key) } ?? true
     }
 
+    /// Whether the session's one action is still submitting and its connection has ended.
+    func connectionEndedWhileSubmitting(_ session: SessionID) -> Bool {
+        lagRead("connectionEndedWhileSubmitting") { model in
+            guard let ids = model.actionsBySession[session], ids.count == 1,
+                  let id = ids.first, let action = model.actions[id] else { return false }
+            return action.connectionEnded && !action.awaiting
+        } == true
+    }
+
     func actionTablesEmpty() -> Bool {
         lagRead("actionTablesEmpty") { $0.actions.isEmpty && $0.actionsBySession.isEmpty } == true
     }
@@ -791,6 +800,176 @@ extension TransportAdapterActionJobTests {
         #expect(readers.arrivalCount(at: .actionResponse) == 1)
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
         #expect(await f.answers(for: s1) == (endsDuringSubmit ? [] : ["A"]))
+    }
+
+    /// After a pending action's end, once its delivery is let through: its one reader ran, read
+    /// the keeper's slot, and nobody got an answer.
+    private func expectReadOnceAndUnanswered(_ f: Fixture, _ readers: HoldRegistry<TransportAdapterHoldPoint>) async throws {
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        let settled = await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle()
+        #expect(settled.isSettled, "\(settled)")
+        #expect(readers.arrivalCount(at: .actionResponse) == 1, "the reader's launch was lost, or repeated")
+        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1), "the job's slot was never read")
+        #expect(await f.transport.answers(for: s1) == [], "an answer reached the closed session")
+    }
+
+    /// #1729: the session's disconnect decides while the submit is on its way back, and both
+    /// steps' products wait behind a held batch. The submission's step files the reader and ends
+    /// the action's key, so the reader's request is closed by the time its launch is published.
+    /// The launch must still run: only the reader takes the keeper's slot.
+    /// Mutant: `TurnActor.drainProducts` skips a deferred launch whose request has closed, as it
+    /// does a follow-up's gate. No reader runs, and the slot stays.
+    @Test("A disconnect while a submit returns into a deferred batch: the action's reader still runs once, and nobody is answered")
+    func disconnectDuringSubmitWithDeferredLaunch() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let readers = HoldRegistry<TransportAdapterHoldPoint>()
+        await f.adapter.installHolds(readers.hook)
+        let key = AdapterJobGates.freshKey(), submitted = HeldGate(), delivery = TestGate(), s1 = s1, c1 = c1
+        defer { submitted.open(); delivery.open(); AdapterJobGates.gate(key).open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: key), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        await f.adapter.waitForOutboundIdleForTesting()
+        await f.keeper.domain.holdNextDequeueForTesting { await delivery.arrive() }
+        await f.keeper.domain.enqueueHeldBatch {}
+        try #require(await delivery.waitForArrivals(1))
+
+        let ending = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await reachedBehindHeldDelivery { await f.adapter.connectionEndedWhileSubmitting(s1) },
+                     "the disconnect never marked the submitting action")
+        submitted.open()
+        try #require(await reachedBehindHeldDelivery { await f.adapter.actionTablesEmpty() }, "the submission never stepped")
+        #expect(readers.arrivalCount(at: .actionResponse) == 0, "control: the reader's launch isn't deferred")
+
+        delivery.open()
+        try await bounded("the disconnect") { await ending.value }
+        try await bounded("the send") { try await sending.value }
+        AdapterJobGates.gate(key).open()
+        try await expectReadOnceAndUnanswered(f, readers)
+    }
+
+    /// #1729: the submission stepped first, and its reader's launch waits behind more batches
+    /// than one drain runs. The drain stops at its cap and goes on in a job of its own; there
+    /// the launch's batch is taken from the queue and held, and the disconnect ends the action.
+    /// Mutant: `DomainDelivery.drain` schedules no next drain when it stopped at the cap: what is
+    /// queued past it is never delivered.
+    @Test("An end before the launch, with the launch held past the drain's cap: the action's reader still runs once, and nobody is answered")
+    func endBeforeALaunchPastTheDrainCap() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let readers = HoldRegistry<TransportAdapterHoldPoint>()
+        await f.adapter.installHolds(readers.hook)
+        let key = AdapterJobGates.freshKey(), submitted = HeldGate(), s1 = s1, c1 = c1
+        let delivery = TestGate(), launch = TestGate()
+        defer { submitted.open(); delivery.open(); launch.open(); AdapterJobGates.gate(key).open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: key), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        await f.adapter.waitForOutboundIdleForTesting()
+        await f.keeper.domain.holdNextDequeueForTesting { await delivery.arrive() }
+        await f.keeper.domain.enqueueHeldBatch {}
+        try #require(await delivery.waitForArrivals(1))
+        // One whole drain of batches. The last one holds the dequeue after it: the launch's.
+        let backlog = await f.keeper.domain.enqueueFullDrainForTesting(thenHold: { await launch.arrive() })
+        submitted.open()
+        try #require(await reachedBehindHeldDelivery { await f.adapter.pendingActionCountForTesting(s1) == 1 }, "the submission never stepped")
+        #expect(await f.keeper.domain.deferredWork.count == backlog + 2, "control: the launch isn't the first batch past the cap")
+        delivery.open()
+        try #require(await launch.waitForArrivals(1), "the launch past the drain's cap was never delivered")
+
+        let ending = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await reachedBehindHeldDelivery { await f.adapter.actionTablesEmpty() }, "the disconnect never ended the action")
+        #expect(readers.arrivalCount(at: .actionResponse) == 0, "control: the reader was launched before the end")
+
+        launch.open()
+        try await bounded("the disconnect") { await ending.value }
+        try await bounded("the send") { try await sending.value }
+        AdapterJobGates.gate(key).open()
+        try await expectReadOnceAndUnanswered(f, readers)
+    }
+}
+#endif
+
+extension TransportAdapterActionJobTests {
+    /// #1729: the first connection ends twice (its close and a late duplicate) with its action's
+    /// resolver held, and its session ID comes back as generation 2 with a pending action of its
+    /// own. The old action's outcome is held until then. Two mutants, one for each end:
+    /// - the first: `retireActionsForDisconnect` neither marks nor retires. The old outcome goes to
+    ///   the new connection as "error:old", since the session is open again;
+    /// - the second, when it arrives after the reconnect: `AdapterSessions.isOlderConnection`
+    ///   doesn't compare it with the bound generation. It ends the new connection, and "new" is
+    ///   never answered.
+    @Test("A connection ended twice with its resolver held, then a reconnect on its session ID: only the new action is answered, once",
+          arguments: [false, true])
+    func doubleEndThenReconnectOnTheSameID(secondEndAfterReconnect: Bool) async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1", connectionGeneration: 1)
+        let old = AdapterJobGates.freshKey(), new = AdapterJobGates.freshKey()
+        let outcome = HeldGate()
+        defer { outcome.open(); AdapterJobGates.gate(old).open(); AdapterJobGates.gate(new).open() }
+        // Only the first outcome (the old action's) is held.
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) {
+            await outcome.arrive()
+        }.hook)
+        try await sendReturning(f, "old", AdapterJobHeldAction(key: old), from: s1)
+        try await bounded("the old resolver") { await AdapterJobGates.gate(old).waitUntilArrived() }
+
+        await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1)
+        try await bounded("the old outcome is held") { await outcome.waitUntilArrived() }
+        if !secondEndAfterReconnect { await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1) }
+        try await f.join(s1, c1, as: "p1", connectionGeneration: 2)
+        try await sendReturning(f, "new", AdapterJobHeldAction(key: new), from: s1)
+        try await bounded("the new resolver") { await AdapterJobGates.gate(new).waitUntilArrived() }
+        if secondEndAfterReconnect { await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1) }
+        #expect(await f.adapter.pendingActionCountForTesting(s1) == 1, "the session's pending actions aren't the new one alone")
+
+        outcome.open()
+        try await bounded("the old outcome finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        #expect(await f.answers(for: s1) == [], "the new connection got the old one's answer")
+        AdapterJobGates.gate(old).open()
+        AdapterJobGates.gate(new).open()
+        try await bounded("the new outcome finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(2) }
+        #expect(await f.answers(for: s1) == ["new"])
+        #expect(await f.transport.stampedResponses() == ["new@2"])
+        #expect(await f.adapter.actionTablesEmpty())
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 2))
+    }
+}
+
+#if !DEBUG
+extension TransportAdapterActionJobTests {
+    /// #1729: a pending submission steps with its action's key dead, so its reader can't be filed.
+    /// No order of events does that, so the test drops the key from the core by hand, and only in
+    /// release: a debug build stops at the assertion. The keeper's slot stays unread, as nothing
+    /// is left to read it. Mutant: return without the answer, or without retiring the action.
+    @Test("Release: a pending action whose reader can't be filed answers its client with one failure and leaves no record",
+          arguments: [false, true])
+    func unfiledReaderAnswersWithAFailure(connectionEnded: Bool) async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let readers = HoldRegistry<TransportAdapterHoldPoint>()
+        await f.adapter.installHolds(readers.hook)
+        let key = AdapterJobGates.freshKey(), submitted = HeldGate(), s1 = s1
+        defer { submitted.open(); AdapterJobGates.gate(key).open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: key), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        let ids = await f.adapter.actionIDs(of: s1)
+        try #require(ids.count == 1, "control: A isn't the session's one action")
+        if connectionEnded { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await f.adapter.dropKeyKeepingItsRequestsForTesting(.action(ids[0])), "control: A's key wasn't live")
+
+        submitted.open()
+        try await bounded("the send") { try await sending.value }
+        #expect(await f.answers(for: s1) == (connectionEnded ? [] : ["error:A"]))
+        #expect(await f.adapter.staleActionAnswersDropped == 0, "the step answered an ended connection")
+        #expect(await f.adapter.actionTablesEmpty(), "the action's record was left over")
+        #expect(readers.arrivalCount(at: .actionResponse) == 0, "control: a reader was filed")
+        AdapterJobGates.gate(key).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        #expect(await f.answers(for: s1) == (connectionEnded ? [] : ["error:A"]), "a second answer")
     }
 }
 #endif
