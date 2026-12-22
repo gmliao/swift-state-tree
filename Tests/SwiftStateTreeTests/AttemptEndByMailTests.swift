@@ -390,11 +390,20 @@ struct AttemptEndByMailTests {
         try await f.join("p1", "c1", 1)
         f.end("p1", "c1", 1, token: 7)
         try #require(await gate.waitForArrivals(1))
+        // The drain is held before it starts. It doesn't wait for the leave above: with nothing held
+        // it can finish first, and the end below gets the ended land's answer instead
+        // (`nothingAndLandClosed` pins that one).
+        let drain = TestGate()
+        defer { drain.open() }
+        await f.keeper.installHolds(holdsDrainStart: true) { point in
+            guard point == .drainStart else { return }
+            await drain.arrive()
+        }
         let stop = Task { await f.keeper.forceShutdown() }
-        try #require(await f.reached { $0.drainRequested })
+        try #require(await drain.waitForArrivals(1))
         f.end("p9", "c9", 9, token: 8)
         #expect(await f.replies.waitFor("8 landClosed"), "k5: no entry while the land drains")
-        gate.open()
+        drain.open()
         await stop.value
         await f.keeper.waitUntilDrained()
         #expect(await f.replies.waitFor { $0.count >= 4 })
