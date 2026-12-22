@@ -532,10 +532,11 @@ extension AdapterMachine {
         // unless it is past its commit, where the command's advance checks the mark.
         if let key = end.membershipItemKey {
             endQueuedJoinStart(itemKey: key, &turn)
-            // The ended start's lanes are handed off, and its settled waits released, in this
-            // step, as `handle`'s epilogue does after `.endQueuedJoinStart`.
+            // A start that owned its session's lane (granted, in its ledger read) frees it here,
+            // and this step hands it off (row R1-b). That's all `handle`'s epilogue would do for
+            // it: no other wait depends on a start (background idle leaves membership items out;
+            // lag epochs and inbound drains are untouched), so `releaseSettledWaits` isn't needed.
             drainLanes(&turn)
-            releaseSettledWaits(&turn)
         }
         return .timedOut
     }
