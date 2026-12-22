@@ -19,6 +19,16 @@ actor OwedMember: TurnActor, DomainMember {
     private var onCommand: (@Sendable () -> Void)?
     private var peer: OwedMember?
 
+    /// #1743: per non-empty hand-off, the settle and quiescence waiters registered at it.
+    private(set) var waitersAtHandOff: [String] = []
+    var beginsHostWorkInRunOwed = false
+    var handOffHostWork: HostWork?
+    nonisolated let handOffCategory = HostWorkCategory()
+    /// #1743: host work begun by "begin:<name>" commands, by name.
+    nonisolated let namedWork = NamedHostWork()
+    /// #1743: an "endPeer:<name>" command ends this member's work peer's work of `name`.
+    private var workPeer: OwedMember?
+
     init(_ domain: TurnDomain, fixture: Fixture = Fixture()) {
         self.domain = domain
         self.fixture = fixture
@@ -59,6 +69,17 @@ actor OwedMember: TurnActor, DomainMember {
         handOffs.append(owed)
         trace.append("owed \(owed)")
         for command in owed { fixture.open("owed \(command)") }
+        // #1743: the waiters still registered when a non-empty list is handed off.
+        if !owed.isEmpty { waitersAtHandOff.append("settle=\(core.settleWaiters.count) quiescence=\(core.quiescenceWaiters.count)") }
+        if !owed.isEmpty, beginsHostWorkInRunOwed {
+            beginsHostWorkInRunOwed = false
+            handOffHostWork = beginHostWork(category: handOffCategory)
+        }
+        for command in owed where command.hasPrefix("begin:") { namedWork.begin(String(command.dropFirst(6)), on: self) }
+        for command in owed where command.hasPrefix("endPeer:") {
+            let name = String(command.dropFirst(8))
+            workPeer?.enter { $0.endWork(name) }
+        }
         if let body = onCommand, !owed.isEmpty {
             onCommand = nil
             body()
@@ -84,6 +105,10 @@ actor OwedMember: TurnActor, DomainMember {
     /// Runs `body` inside the next `runOwed` that carries a command (R9 (b), (f), (g)).
     func onNextCommand(_ body: @escaping @Sendable () -> Void) { onCommand = body }
     func setPeer(_ other: OwedMember) { peer = other }
+    func setWorkPeer(_ other: OwedMember) { workPeer = other }
+    func category(_ name: String) -> HostWorkCategory { namedWork.category(name) }
+    func endWork(_ name: String) { namedWork.end(name, on: self) }
+    var settleWaiterCount: Int { core.settleWaiters.count }
 
     /// Runs `body` on this member synchronously, from another member's step.
     nonisolated func enter(_ body: (isolated OwedMember) -> Void) { assumeIsolated(body) }
@@ -146,4 +171,16 @@ actor NeverOwingMember: TurnActor, DomainMember {
     @concurrent nonisolated func perform(_ effect: DemoMachine.Effect) async -> DemoMachine.Input? { nil }
     func flush(_ outputs: consuming [Int]) {}
     nonisolated func enter(_ body: (isolated NeverOwingMember) -> Void) { assumeIsolated(body) }
+}
+
+extension OwedMember {
+    /// #1743: the settle registration opens "registered".
+    func openOnSettleRegistration() {
+        let fixture = self.fixture
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.open("registered") }
+    }
+    func settle(_ check: @escaping @Sendable (TurnSettleView<OwedMachine>) -> String?) async -> String? { await waitForSettle(check) }
+    func armHostWorkInRunOwed() { beginsHostWorkInRunOwed = true }
+    var handOffHostWorkOpen: Bool { handOffHostWork != nil }
+    func endHandOffHostWork() { if let work = handOffHostWork { endHostWork(work); handOffHostWork = nil } }
 }
