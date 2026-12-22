@@ -170,9 +170,9 @@ enum JoinAttemptStage: Sendable, Hashable {
     }
 }
 
-/// The budget's expiry decision (`JoinAttemptEnd.expire()`), which `answerJoinBudget` maps to
-/// its answer to the router.
-enum JoinExpiryDecision: Sendable, Equatable {
+/// The budget's expiry decision (`JoinAttemptEnd.expire()`), which the adapter's
+/// `.joinBudgetExpired` step answers and `answerJoinBudget` maps to its answer to the router.
+package enum JoinExpiryDecision: Sendable, Equatable {
     /// At `ledgerRead`: timed out and ended; the expiry sends the timeout's frame and close.
     case timedOut
     /// At `keeperStarted`: ended; the caller posts the void mail, and the handler answers.

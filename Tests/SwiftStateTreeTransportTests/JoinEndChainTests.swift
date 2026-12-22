@@ -1331,6 +1331,31 @@ struct JoinBudgetStepTests {
         #expect(await f.keeper.playerCount() == 1, "the admitted player was removed")
     }
 
+    /// Review on #1764: the mapping of `ensureWake` is rewritten here, so it gets a row. A join
+    /// held in its keeper join (`keeperStarted`) whose end another ender already set: the expiry
+    /// ends nothing and asks the keeper for one wake. Mutant: the host ignores `ensureWake`.
+    @Test("an expiry after another ender, at keeperStarted: nothing ended by it, one wake ensured")
+    func expiryEnsuresTheWake() async throws {
+        let session = D1bHold.gates.fresh { SessionID("ensured-wake-\($0)") }
+        let gate = D1bHold.gates.gate(session)
+        defer { gate.open() }
+        let f = await JoinEndChainFixture(heldSession: session)
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let end = JoinAttemptEnd()
+        let join = f.admit(attemptEnd: end)
+        try #require(await gate.waitForArrivals(1), "the join never reached its resolver")
+        try #require(end.stage == .keeperStarted, "control: the held join isn't at keeperStarted: \(end.stage)")
+        end.markEnded()  // another ender, as the router's removeSession
+        let wakes = f.keeper.testPort.voidWakeRequests
+        #expect(await !f.adapter.endJoinBeforeAdmission(f.session, finalFrame: nil, attemptEnd: end), "the expiry ended an attempt another ender had ended")
+        #expect(f.keeper.testPort.voidWakeRequests == wakes + 1, "the expiry didn't ensure the void's wake")
+        #expect(end.stage == .keeperStarted, "the expiry moved the stage")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // A voided join throws (its cancellation) or answers nil; never success.
+        #expect((try? await join.value) == nil, "an ended join answered success")
+    }
+
     @Test("a second expiry of the same attempt decides nothing more: one end, one close")
     func expiryTwice() async throws {
         let f = await JoinEndChainFixture()

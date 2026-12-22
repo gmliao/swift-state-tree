@@ -190,7 +190,9 @@ package struct AdapterMachine: FlowHost {
     package enum Query: Sendable {
         /// A router join's budget ran out (#1746 §5.9, 1c-0 B1): the attempt's expiry, decided in
         /// this step against the adapter's records. Carries the attempt's shared end, whose
-        /// lock-protected stage and `ended` the step writes (`JoinAttemptEnd.expire()`).
+        /// lock-protected stage and `ended` the step writes (`JoinAttemptEnd.expire()`). A step
+        /// that writes this shared object is the interim until 1c, which gives the attempt's
+        /// stage its one writer in the adapter's record.
         case joinBudgetExpired(SessionID, JoinAttemptEnd)
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
@@ -313,7 +315,7 @@ package struct AdapterMachine: FlowHost {
         case closeEnds([CloseEndFacts])
         case finalFrame(FinalFrameFacts?)
         /// `.joinBudgetExpired`'s decision, which the host carries out after the step.
-        case joinBudget(JoinBudgetDecision)
+        case joinBudget(JoinExpiryDecision)
     }
 
     @TurnKey

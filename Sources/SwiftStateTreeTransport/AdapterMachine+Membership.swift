@@ -505,36 +505,24 @@ package struct JoinAnswer: Equatable, Sendable {
     }
 }
 
-/// `.joinBudgetExpired`'s decision (#1746 §5.9, 1c-0 B1): what the host does after the step.
-package enum JoinBudgetDecision: Sendable, Equatable {
-    /// At `ledgerRead`: timed out and ended; the queued start, if any, ended in the step. The host
-    /// sends the timeout's final frame, or closes.
-    case timedOut
-    /// At `keeperStarted`: ended; the host wakes the keeper's voided joins.
-    case voided
-    /// Nothing decided here; `ensureWake`: ended by another ender at `keeperStarted`, so the host
-    /// ensures the void's wake.
-    case leftToHandler(ensureWake: Bool)
-}
-
 extension AdapterMachine {
     /// The budget's expiry, one step (#1746 §5.9, 1c-0 B1; before it, actor code in
     /// `TransportAdapter.answerJoinBudget`): the records' checks, the attempt's locked decision
     /// (`JoinAttemptEnd.expire()`), and the end of its queued start, with no await between them.
     /// The entry takes the mailbox first, so a retire notice or a relist posted before the
-    /// expiry is decided before it; either order ends in one decision (the checks read the
-    /// records as that mail left them).
-    mutating func joinBudgetExpired(_ session: SessionID, _ end: JoinAttemptEnd, _ turn: inout Turn<AdapterMachine>) -> JoinBudgetDecision {
+    /// expiry is decided before it. A retire notice taken first could remove a binding that
+    /// would have left the join alone; for a router's join it can't, because the router refuses
+    /// a join on a session that is already bound, so an attempt at `ledgerRead` has no binding
+    /// to lose.
+    mutating func joinBudgetExpired(_ session: SessionID, _ end: JoinAttemptEnd, _ turn: inout Turn<AdapterMachine>) -> JoinExpiryDecision {
         if end.stage != .ledgerRead {
             // In the keeper's join: only a live record of this attempt (its start key) still
             // `.started`. A later attempt under a reused session ID isn't this expiry's to end.
             guard let record = sessions.joinAttempts[session], record.state == .started, record.isLive,
                   record.startKey == end.membershipItemKey else { return .leftToHandler(ensureWake: false) }
-            switch end.expire() {
-            case .voided: return .voided
-            case .leftToHandler(let ensureWake): return .leftToHandler(ensureWake: ensureWake)
-            case .timedOut: preconditionFailure("AdapterMachine.joinBudgetExpired: timedOut past ledgerRead")
-            }
+            let decision = end.expire()
+            precondition(decision != .timedOut, "AdapterMachine.joinBudgetExpired: timedOut past ledgerRead")
+            return decision
         }
         guard sessions.joinAttempts[session] == nil, sessions.joining[session] == nil,
               sessions.playerID(for: session) == nil else { return .leftToHandler(ensureWake: false) }
