@@ -1,0 +1,30 @@
+# commit d5ca3f8aebcc0eabd7a4f685d77019879b3b086a · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+PROBE facts=9 capacity=8 refusedCount=1 refused=["ended s9"] stepped=8 lost=["ended s9"]
+PROBE facts=8 capacity=8 refusedCount=0 refused=[] stepped=8 lost=[]
+✔ Test "loss: mailboxCapacity + 1 facts while the receiver is held in a step" with 2 test cases passed after 0.003 seconds.
+PROBE keeper case1 posts=9 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case1 posts=8 refused=0 highestQueue=8 refusedCount=0
+PROBE keeper case2b posts=9 slowMs=0 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2b posts=200 slowMs=0 refused=184 highestQueue=8 refusedCount=184
+PROBE keeper case2b posts=9 slowMs=200 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2b posts=200 slowMs=200 refused=192 highestQueue=8 refusedCount=192
+PROBE keeper case2 posts=9 slowMs=0 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2 posts=200 slowMs=0 refused=167 highestQueue=8 refusedCount=167
+PROBE keeper case2 posts=9 slowMs=200 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2 posts=200 slowMs=200 refused=192 highestQueue=8 refusedCount=192
+✔ Test run with 3 tests in 1 suite passed after 0.866 seconds.
+
+# rev 0.3, posts=100 added to case 2b's arguments (commit d5ca3f8aebcc0eabd7a4f685d77019879b3b086a plus the test pair, as above) · Apple Swift version 6.4.2
+PROBE keeper case1 posts=9 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case1 posts=8 refused=0 highestQueue=8 refusedCount=0
+PROBE keeper case2b posts=9 slowMs=0 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2b posts=100 slowMs=0 refused=92 highestQueue=8 refusedCount=92
+PROBE keeper case2b posts=200 slowMs=0 refused=184 highestQueue=8 refusedCount=184
+PROBE keeper case2b posts=9 slowMs=200 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2b posts=100 slowMs=200 refused=92 highestQueue=8 refusedCount=92
+PROBE keeper case2b posts=200 slowMs=200 refused=192 highestQueue=8 refusedCount=192
+PROBE keeper case2 posts=9 slowMs=0 refused=0 highestQueue=8 refusedCount=0
+PROBE keeper case2 posts=200 slowMs=0 refused=160 highestQueue=8 refusedCount=160
+PROBE keeper case2 posts=9 slowMs=200 refused=1 highestQueue=8 refusedCount=1
+PROBE keeper case2 posts=200 slowMs=200 refused=192 highestQueue=8 refusedCount=192
+✔ Test run with 3 tests in 1 suite passed after 1.084 seconds.

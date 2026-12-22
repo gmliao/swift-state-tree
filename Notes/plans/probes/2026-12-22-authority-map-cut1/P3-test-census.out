@@ -1,0 +1,13 @@
+# commit 3f0c0e4c718778a50cfd8059531940583fde223a · Python 3.14.5
+ok Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:1585 'D13: every settle evaluation'
+ok Tests/SwiftStateTreeTransportTests/JoinAttemptLifecycleTests.swift:73 'expire at ledgerRead times out'
+ok Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift:1217 "v2: a void set after a mail step's scan"
+ok Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:772 "An attempt ended between the keeper's insert"
+ok Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift:81 "another player's leave is queued behind it"
+M1 JoinAttemptEnd: 10 test files
+M2 caller cancel: 4 test files
+M3 .membership: 12 test files
+M4 port calls: 39 test files
+M5 join in transit: 24 test files
+M6 awaited leave: 10 test files
+anchors: 5, missing: 0
