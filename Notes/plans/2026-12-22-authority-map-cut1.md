@@ -1,6 +1,6 @@
 # Who decides: the authority map, and cut 1's inventory (#546)
 
-Status: open · revision 0 · read at main `d5ca3f8ae`. This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
+Status: open · revision 0 · read at main `d5ca3f8ae`, with the keeper-ordering probes at `e0236df97` (on `d5ca3f8ae`). This plan changes documentation only: it adds the authority map below and folds the conversations guide (`Notes/design/conversations.md`) in with its authority rules. It is guidance: no lint and no registry check (the maintainer, #546 comment 7904675816: "only the enforcing harness waits for" #1734). Cut 1's code follows `2026-12-21-adapter-keeper-conversations.md`; the `path:line` of cut 1's reference implementation stays `TODO(cut 1)` in the guide.
 
 ## 1. Decision and scope
 
@@ -88,12 +88,30 @@ One row per behaviour. Each shows today's split and cut 1's: the fact the adapte
 
 | # | Behaviour | Today (main) | Fact up | The keeper's decision | Reply | The adapter's execution |
 |---|---|---|---|---|---|---|
-| B1 | Disconnect leave | the adapter's disconnect flow takes its session lane and `.membership`, then picks one of four keeper calls (`TA:1859`) and awaits it (`TA:1865`) | session S ended (its connection generation) | which entry to leave, and the land's `OnLeave` | left entry g, or nothing | unbind S, free its lane, clear its caches |
+| B1 | Disconnect leave | the adapter's disconnect flow takes its session lane and `.membership`, then picks one of four keeper calls (`TA:1859`) and awaits it (`TA:1865`) | session S ended, with its attempt or connection identity, bound or not (R-O3), in the session's order (R-O1) | which entry to leave, and the land's `OnLeave` | left entry g, or nothing | unbind S, free its lane, clear its caches |
 | B2 | Void a pending join | split three ways: the adapter cancels the handle (`TA:2770`); the keeper reads the shared caller flag (`R/KeeperJoinTypes.swift:51`) after a wake (`R/LandKeeper.swift:473`); the router marks the attempt ended (`LandRouter.swift:434`) | S ended, or cancelled, while join J is pending | void J if it isn't inserted; otherwise leave its entry | J voided, or J inserted then left g | drop J's record, answer the router |
 | B3 | Newest wins | the keeper takes over at intake (`R/KeeperJoinFlow.swift:417`) and kicks through a port call in its step (`R/KeeperMachine.swift:2269`); the adapter also supersedes on its own (`TA:2528`) | S2 asks to join P | take over from S1 | retire S1 (its generation), admit S2 | close S1 (4017 and the denial), clear its caches |
 | B4 | Flip timeout | the adapter's timer and flow (`TransportAdapter+Flows.swift:24`); the router's budget (`LandRouter.swift:1316`); `JoinAttemptEnd.expire` decides void or timeout | J's flip deadline passed | end J: void it, or leave g if inserted | J failed: timeout | settle the waiter, drop held events, answer the router |
 | B5 | Admission after the land's end | the keeper refuses a draining commit (`R/KeeperJoinFlow.swift:564`); the adapter answers from its own latch (`TA:2090`) | S asks to join | refuse: the land is ending | `landClosed` | send the denial; keep or close the socket |
 | B6 | Last-session clear | the adapter decides from its own copy (`TA:1786`) after an awaited leave | (B1's fact) | P has no session left: its membership is cleared | P cleared: release its slot | drop P's caches and slot |
+
+### 5.1 Ordering requirements (the keeper-ordering probes)
+
+The maintainer's gate before cut 1's code (#546 comment 7904445023) asked for probes that the keeper alone orders a player's joins and leaves. They ran as test rows O1–O3 at `e0236df97` (on `d5ca3f8ae`, dev Mac, debug), with no adapter and no transport attached, so no membership lane exists. All five rows passed:
+
+```
+✔ Test "O2c: a second leave of the same entry during the first adds no OnLeave" with 2 test cases passed after 0.028 seconds.
+✔ Test "O2b: a second session's leave during the first leave voids that session's waiting join" with 2 test cases passed after 0.030 seconds.
+✔ Test "O2a: the leaves of a player's two entries apply in order, each after its own join" with 2 test cases passed after 0.030 seconds.
+✔ Test "O1: a same-player join submitted during that player's leave applies after its OnLeave" with 2 test cases passed after 0.031 seconds.
+✔ Test "O3 (today's limit): a session's leave that arrives before its join doesn't stop the join" with 2 test cases passed after 0.034 seconds.
+```
+
+The probes also ran under three mutants. Removing the join's wait on a leave in flight (at intake, and then at intake and at commit too) turns O1, O2a, O2b and O3 red. Removing `noteSessionLeft` turns O2b red. So with the calls arriving in order, the keeper keeps a same-player join behind that player's leave, and two leaves in order. Cut 1 rests on that, and on three requirements the probes add:
+
+- **R-O1: each session's facts are posted in the order the adapter decided them (FIFO per session).** O3 shows the limit. A leave that arrives before its own join is counted `notFound` and lost. The join is then admitted, and the player stays with no session. (`noteSessionLeft` marks only attempts that are already there, `R/KeeperMembership.swift:83`.) The adapter's per-session lane keeps this order. No land-wide lane is needed.
+- **R-O2: a leave's reply doesn't mean that earlier leaves have applied.** In O2b and O2c, a second leave made while the first is held in its `OnLeave` resolver is answered at once. Effects are ordered; replies are not. Nothing in cut 1 may read a reply as that signal.
+- **R-O3: "session S ended" also covers a session that isn't bound yet.** Today the adapter makes no keeper call for it (`keeperLeave` returns when the plan has no player, `TA:1859`). The fact matches on the session plus the attempt's or the connection's identity (the router attempt, or the connection generation), never on the session ID alone. The player can be left out. Cut 1 gets a row for it: an old connection's fact arrives after a new attempt began on the same session ID, and that attempt goes on.
 
 **What stays in the adapter (connection-level):** the socket, its frames and close codes, the handshake, the flip timer's clock, lag, per-session caches. **What moves (land-level):** every decision in the "today" column that reads keeper facts. B4's timer stays in the adapter, since it measures the client's connection; what it ends is the keeper's call.
 
@@ -108,4 +126,5 @@ Pull requests: this one only (plan, guide and probe; documentation). Cut 1's cod
 
 ## Probes
 
+- The keeper-ordering rows O1–O3 (§5.1) are test rows, not plan probes: their results are quoted in §5.1 as run, and the rows land in their own test-only pull request.
 - [`Notes/plans/probes/2026-12-22-authority-map-cut1/P1-authority-census.py`](probes/2026-12-22-authority-map-cut1/P1-authority-census.py) and [output](probes/2026-12-22-authority-map-cut1/P1-authority-census.out): each `path:line` this plan cites for a writer or a decision, checked to hold the named text at main `d5ca3f8ae` (38 anchors, 0 missing). Source census only; no scheduling is inferred. Verified as a census. The claims marked "unverified" in §3 and §4 rest on source reading beyond the anchor, and are assumptions.
