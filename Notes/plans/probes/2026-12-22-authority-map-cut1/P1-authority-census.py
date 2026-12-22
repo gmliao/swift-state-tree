@@ -61,6 +61,10 @@ ANCHORS = [
     ("F3 noteSessionLeft compares player and session", R + "KeeperMembership.swift", "where record.sessionID == sessionID && record.requested == player"),
     ("F4 B6's re-read in the clearing segment", T + "TransportAdapter.swift", "members.sessionIDs(for: playerID)"),
     ("F5 the mailbox ring is sized at creation", "Sources/SwiftStateTurns/TurnMailbox.swift", "slots = Array(repeating: nil, count: capacity + creditLimit)"),
+    # G. Revision 0.2: the leave's answer on a tick land, the keeper's mailbox capacity.
+    ("G1 a tick land answers the leave at its append", R + "KeeperLeaveFlow.swift", "    case applied"),
+    ("G2 the keeper's core passes no mailbox capacity", R + "LiveLandTurns.swift", "mailCreditLimit: LandTurnCoreLimits.mailCreditLimit)"),
+    ("G3 the default mailbox capacity is 8", "Sources/SwiftStateTurns/TurnCore.swift", "public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8"),
 ]
 
 
