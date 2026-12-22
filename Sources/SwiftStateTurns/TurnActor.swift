@@ -384,9 +384,10 @@ extension TurnActor {
         return true
     }
 
-    /// A credit's wake, shared by `reserveMail()` and `reserveReply()`: the edge wake a post that
-    /// owns it starts, as `post`'s. While the credit is unspent it holds this actor strongly.
-    nonisolated var creditWake: @Sendable () -> Void { { Task { await self.ownJob(.edgeWake) } } }
+    /// The edge wake a post that owns one starts, as `post`'s: a credit's, shared by
+    /// `reserveMail()`, `reserveReply()` and `reserveGuaranteedReply()` (while the credit is unspent
+    /// it holds this actor strongly), and a guaranteed post's.
+    @inlinable nonisolated var creditWake: @Sendable () -> Void { { Task { await self.ownJob(.edgeWake) } } }
 
     /// Reserves one slot in the core's mailbox past its ordinary capacity (#546 D0), so a mail
     /// that must reach the core (an answer someone waits for) can't be refused: the credit's

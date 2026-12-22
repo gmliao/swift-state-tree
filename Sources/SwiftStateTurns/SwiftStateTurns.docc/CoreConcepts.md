@@ -221,7 +221,7 @@ init() {
 _ = keeper.post(.transportFailed)
 ```
 
-Before every step, the driver steps the mail posted before that point, in post order. What a mail's step causes (the inputs its outputs send, the parked inputs it frees) steps before the entry's own input, as if the mail had stepped in a batch of its own. One entry steps at most `mailboxCapacity` mail (`TurnCore.init`, default 8), and the rest step in a later batch, so a mail whose handler posts another can't starve other work. A full mailbox refuses a post: `post` returns false, `refusedMail` counts it, and the first pending mail wins. A step that must see a mail posted while it runs takes the mailbox itself:
+Before every step, the driver steps the mail posted before that point, in post order. What a mail's step causes (the inputs its outputs send, the parked inputs it frees) steps before the entry's own input, as if the mail had stepped in a batch of its own. One entry steps at most `mailboxCapacity` mail (`TurnCore.init`, default 8), and the rest step in a later batch, so a mail whose handler posts another can't starve other work. A full mailbox refuses a post: `post` returns false, `refusedMail` counts it, and the first pending mail wins. Mail whose loss would leave two machines disagreeing for good can be designated as guaranteed: the mail type conforms to ``TakesGuaranteedMail``, and ``TurnActor/post(guaranteed:)`` is never refused. It keeps the same order as all other mail and doesn't use up `mailboxCapacity`; the mailbox grows for it without a limit, so designate only mail whose sender bounds how much is outstanding. A step that must see a mail posted while it runs takes the mailbox itself:
 
 ```swift
 // A failure posted while this step ran stops its output.
@@ -229,9 +229,11 @@ if let failure = turn.takeMail().first { failed = failed ?? failure }
 if failed == nil { turn.emit(.sync, for: .land) }
 ```
 
+The take removes all stored mail, so the step has to handle every one it returns. This machine's only mail is a failure, and the first one wins.
+
 A take is an environment read, like `now`: a replay serves the recorded take. A machine whose `Mail` is `Never` (the default) has no mailbox and pays nothing for it.
 
-API: ``TurnMachine/Mail``, ``TurnMachine/handleMail(_:_:)``, ``TurnMailbox``, ``TurnActor/mailbox`` (from ``TurnCore/mailbox``), ``TurnActor/post(_:)``, ``Turn/takeMail()``, ``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:)``, ``TurnStats``.
+API: ``TurnMachine/Mail``, ``TurnMachine/handleMail(_:_:)``, ``TurnMailbox``, ``TurnActor/mailbox`` (from ``TurnCore/mailbox``), ``TurnActor/post(_:)``, ``TakesGuaranteedMail``, ``TurnActor/post(guaranteed:)``, ``TurnActor/reserveGuaranteedReply()``, ``Turn/takeMail()``, ``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:mailboxCapacity:)``, ``TurnStats``.
 
 ## Batch and `maxReleasesPerBatch`
 
