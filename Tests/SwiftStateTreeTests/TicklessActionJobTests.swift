@@ -538,6 +538,50 @@ struct TicklessActionJobTests {
         #expect(error is ActionResultUnavailable, "\(error)")
     }
 
+    /// Review on #1762: job A's record is held, and job B is resolved, still pending behind it,
+    /// with a reader parked on its slot. The end drops B's input, and the reader gets why. A slot
+    /// is read once, so a second read finds none. Mutant: `endCore` sweeps the slots before it
+    /// drops the pending inputs; the reader gets `ActionResultUnavailable`, and the second read
+    /// gets the `landClosed` the reader waited for.
+    @Test("An early end answers a reader parked on a job still pending landClosed, not a later read")
+    func readerOfAPendingJobGetsWhy() async throws {
+        let keeper = try await makeKeeper(withPort: true)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) // keeper-entry: allow the row ends the core while a record is held, which the harness can't
+        let core = try #require(keeper.liveTurns)
+        let record = TestGate()
+        defer { record.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await record.arrive()
+        }
+        let keyA = TicklessJobGates.freshKey(), keyB = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(keyA).release()
+        defer { TicklessJobGates.gate(keyB).release() }
+        _ = try await submitPending(keeper, key: keyA, tag: "A")
+        try #require(await record.waitForArrivals(1), "A's record never reached its handoff")
+        let b = try await submitPending(keeper, key: keyB, tag: "B")
+        let parked = await keeper.watchActionSlotForTesting(b, waiter: true)
+        let reader = Task { () -> Result<InputOutcome, any Error> in
+            do { return .success(try await keeper.awaitActionResult(sequence: b)) } catch { return .failure(error) }
+        }
+        guard case .finished = await raceDeadline(.seconds(10), { for await _ in parked {} }) else {
+            Issue.record("the reader never parked on its slot"); reader.cancel(); return
+        }
+        TicklessJobGates.gate(keyB).release()
+        let pending = await raceDeadline(.seconds(10), {
+            await core.waitForSettle { view in view.machine.pendingItems.contains { $0.sequence == b } ? true : nil }
+        })
+        guard case .finished(.success(true?)) = pending else { Issue.record("B never became pending"); return }
+
+        await core.endCoreForTesting()
+        guard case let .finished(.success(.failure(first))) = await raceDeadline(.seconds(10), { await reader.value }) else {
+            Issue.record("the parked reader stranded or got a result"); reader.cancel(); return
+        }
+        #expect(first as? LandInputRejection == .landClosed, "\(first)")
+        guard case let .failure(second)? = try await readResult(keeper, b) else { Issue.record("a second read got a result"); return }
+        #expect(second is ActionResultUnavailable, "\(second)")
+    }
+
     /// P-B8: a slot filled before an early end (`endCoreForTesting`) still answers its ACK.
     @Test("P-B8: an ended core answers a slot filled before its end")
     func filledSlotAnswersAfterEndCore() async throws {

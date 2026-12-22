@@ -111,6 +111,8 @@ struct FlowProbeMachine: FlowHost {
         case fire(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int)
         /// #1736: a typed trigger's begin for a conversation's request, owing the reply for `token`.
         case fireReply(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int, token: UInt64)
+        /// #1746: a caller's typed start begun for a conversation (the typed token begin).
+        case converseCall(FlowStart<FlowProbeMachine, FlowCaller, Int>, value: Int, token: UInt64)
         case resume(FlowInstanceID)
         /// The instance's timer armed for the instant.
         case timer(FlowInstanceID, at: TurnInstant)
@@ -232,6 +234,8 @@ struct FlowProbeMachine: FlowHost {
             flowBegin(start, value: value, &turn)
         case .fireReply(let start, let value, let token):
             flowBegin(start, replyToken: token, value: value, &turn)
+        case .converseCall(let start, let value, let token):
+            flowBegin(start, replyToken: token, value: value, &turn)
         case .resume(let id):
             #if DEBUG
             // A raw cancellation sets the flag synchronously; only its actor hop clears it.
@@ -346,6 +350,16 @@ struct FlowProbeMachine: FlowHost {
 
     /// #1736: the terminal reply, "reply <token> <end>".
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
+
+    /// #1746: a conversation's answer, its instance's own outcome: "reply <token> answered <value>",
+    /// or "refused" / "failed" with the reason.
+    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> String {
+        switch answer {
+        case .done(let value): "reply \(token) answered \(value)"
+        case .refused(let error): "reply \(token) refused \(error)"
+        case .failed(let error): "reply \(token) failed \(error)"
+        }
+    }
 
     /// #1266: the begin inputs name their definition, so the core stamps them at admission.
     func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {

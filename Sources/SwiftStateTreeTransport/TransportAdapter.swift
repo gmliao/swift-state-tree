@@ -2427,47 +2427,29 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         attemptEnd: JoinAttemptEnd,
         connectionGeneration: UInt64? = nil
     ) -> JoinBudgetAnswer {
-        // The attempt's stage decides, in one locked operation (`expire()`, #546 B3-3d 1c, plan
-        // "One lifecycle the budget reads"), after this segment validated the record. The
-        // admission, a disconnect and a replacement are adapter operations too, so none runs
-        // between the validation and the decision.
-        if attemptEnd.stage != .ledgerRead {
-            // In the keeper's join: only a live, matching record still `.started` (the join may
-            // be waiting for a tick, which no deadline bounds). Only the attempt this expiry was
-            // given: a later attempt under a reused session ID isn't its to end.
-            guard let record = joinAttempt(of: sessionID), record.state == .started, record.isLive,
-                  record.attemptEnd === attemptEnd else { return .leftToHandler }
-            switch attemptEnd.expire() {
-            case .voided:
-                // Ended under the lock, not through a cancel of the join's task: the keeper reads
-                // the flag at each step before its insert, and the wake makes a parked join read
-                // it. The handler still answers with the outcome; a pre-insert void reads as the
-                // timeout.
-                keeper.wakeVoidedJoins()
-                return .cancelled
-            case .leftToHandler(let ensureWake):
-                // `admitted` or later: the budget didn't end the join, and a join that failed by
-                // a cancellation of its own isn't read as the budget's void. Already ended by
-                // another ender at `keeperStarted`: its wake is ensured (the coalescing setter
-                // posts only when no void is pending).
-                if ensureWake { keeper.wakeVoidedJoins() }
-                return .leftToHandler
-            case .timedOut:
-                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past ledgerRead")
-            }
+        // The decision is the adapter's step (#1746 §5.9, 1c-0 B1): the records' checks, the
+        // attempt's locked `expire()` and the queued start's end, in one step. What it decided is
+        // carried out here, in the same segment, as before.
+        guard case .joinBudget(let decision)? = modelQuery("answerJoinBudget", .joinBudgetExpired(sessionID, attemptEnd)) else {
+            return .leftToHandler
         }
-        guard !hasJoinAttempt(sessionID),
-              !isJoiningRecorded(sessionID),
-              members.playerID(for: sessionID) == nil
-        else { return .leftToHandler }
-        // `ledgerRead → timedOut`, ended, under the lock: winning it is the timeout's ownership.
-        // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
-        // queued while thousands of the land's sessions end.
-        guard attemptEnd.expire() == .timedOut else { return .leftToHandler }
-        // #1295: the attempt's start, if it was queued, ends now (its places freed) unless it is
-        // past its commit, where the command's advance checks the mark. After the mark, in this
-        // segment: every order against the grant ends the same way.
-        if let key = attemptEnd.membershipItemKey { _ = coreSend("answerJoinBudget", .endQueuedJoinStart(itemKey: key)) }
+        switch decision {
+        case .voided:
+            // Ended under the lock in the step, not through a cancel of the join's task: the
+            // keeper reads the flag at each step before its insert, and the wake makes a parked
+            // join read it. After the decision, as before. The handler still answers with the
+            // outcome; a pre-insert void reads as the timeout.
+            keeper.wakeVoidedJoins()
+            return .cancelled
+        case .leftToHandler(let ensureWake):
+            // `admitted` or later, or not this expiry's: left to the handler. Already ended by
+            // another ender at `keeperStarted`: its wake is ensured (the coalescing setter posts
+            // only when no void is pending).
+            if ensureWake { keeper.wakeVoidedJoins() }
+            return .leftToHandler
+        case .timedOut:
+            break
+        }
         if let finalFrame {
             // The router's join error, with the kind of the encoder that wrote it.
             sendFinalFrameAndClose(finalFrame.data, kind: finalFrame.kind, to: sessionID, generation: connectionGeneration)

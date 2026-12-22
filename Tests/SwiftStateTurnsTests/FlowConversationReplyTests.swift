@@ -4,13 +4,17 @@ import Testing
 
 // #1736 §5.4 tier 1 (plan `Notes/plans/2026-12-21-adapter-keeper-conversations.md`, the
 // maintainer's (a)): a callerless instance begun for a conversation's request owes its reply by
-// token. Its commit's owes reply; every other exit the engine makes owes the terminal reply,
-// once. Whether a step replied is read from what the step commits, never from what a round
-// staged (Review's must): `replySpent` is written in the commit. A failed final check or a
-// fail-stop drops the step and owes nothing: the replier host's teardown answers (tier 2).
+// token. Its commit's owes reply. Otherwise the instance's own outcome answers it once (#1746
+// §6.2, the maintainer: a flow answers a caller, a conversation or nobody): a done exit with
+// its value, an exit body's refusal or failure with its reason. Only the engine's own exits (a
+// framework exit, which runs no exit body) owe the terminal reply. Whether a step replied is
+// read from what the step commits, never from what a round staged (Review's must):
+// `replySpent` is written in the commit. A failed final check or a fail-stop drops the step and
+// owes nothing: the replier host's teardown answers (tier 2).
 //
 // The probe's owed "reply <token> …" is a reply (`FlowProbeMachine.flowReplyToken(of:)`); its
-// terminal reply is "reply <token> <end>". The repliers are typed trigger flows whose commit
+// answer is "reply <token> answered <value>" or "refused"/"failed" with the reason, and its
+// terminal reply "reply <token> <end>". The repliers are typed trigger flows whose commit
 // owes (`commits: .replies`, §5.2's enabler); c7 alone hand-builds a definition, to test the
 // engine's own refusal of an owing link outside the commit. Mutants (`FLOW_PROBE_MUTANT`):
 // `exitSkipsTerminalReply` reds c2–c6 and c10's refusal; `replySpentAtStaging` reds c7;
@@ -84,21 +88,21 @@ struct FlowConversationReplyTests {
         #expect(await actor.flows.isEmpty)
     }
 
-    @Test("c2: a commit that doesn't reply: the done exit owes the terminal reply, after the step's own owes")
+    @Test("c2: a commit that doesn't reply: the done exit answers with the flow's value, after the step's own owes")
     func doneWithoutReply() async {
         let actor = FlowProbeActor([replier(owes: ["note"]).definition])
         let got2 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
-        #expect(got2 == ["note", "reply \(token) unanswered"])
+        #expect(got2 == ["note", "reply \(token) answered 1"])
     }
 
-    @Test("c3: a refusal (onFailure) owes the terminal reply once")
+    @Test("c3: a refusal (onFailure) answers once, with its reason")
     func refusalOwesTerminal() async {
         let actor = FlowProbeActor([replier(owes: ["reply \(token) done"], refuses: true).definition])
         let got3 = await owed(actor, after: .converse(definition: 0, value: 1, token: token))
-        #expect(got3 == ["reply \(token) failed"])
+        #expect(got3 == ["reply \(token) failed refused(1)"])
     }
 
-    @Test("c4: a parked replier drained owes the terminal reply once")
+    @Test("c4: a parked replier drained answers once, with its drain exit's refusal")
     func drainOwesTerminal() async {
         let actor = FlowProbeActor([parkedReplier().definition])
         let got4 = await owed(actor, after: .converse(definition: 0, value: 1, token: token), .drain)
@@ -107,27 +111,27 @@ struct FlowConversationReplyTests {
         actor.clock.advance(to: 1)
         guard await actor.fixture.reach("timer #1") else { return }
         let got5 = await actor.owedRun
-        #expect(got5 == ["reply \(token) drained"])
+        #expect(got5 == ["reply \(token) refused landShuttingDown"])
         #expect(await actor.flows.isEmpty)
     }
 
-    @Test("c5: flowEnd(where:) owes the terminal reply once (a parked instance ends through its drain exit)")
+    @Test("c5: flowEnd(where:) answers once (a parked instance ends through its drain exit, with its refusal)")
     func flowEndOwesTerminal() async {
         let actor = FlowProbeActor([parkedReplier().definition])
         await actor.send(.converse(definition: 0, value: 1, token: token))
         #expect(await isParked(actor))
         let after = await owed(actor, after: .hostStep { model, turn in _ = model.flowEnd(where: { _, _ in true }, &turn) })
-        #expect(after == ["reply \(token) drained"])
+        #expect(after == ["reply \(token) refused landShuttingDown"])
         #expect(await actor.flows.isEmpty)
     }
 
-    @Test("c6: the land's end (flowEndAll) owes the terminal reply once (a parked instance ends through its drain exit)")
+    @Test("c6: the land's end (flowEndAll) answers once (a parked instance ends through its drain exit, with its refusal)")
     func landEndOwesTerminal() async {
         let actor = FlowProbeActor([parkedReplier().definition])
         await actor.send(.converse(definition: 0, value: 1, token: token))
         #expect(await isParked(actor))
         let got6 = await owed(actor, after: .end)
-        #expect(got6 == ["reply \(token) drained"])
+        #expect(got6 == ["reply \(token) refused landShuttingDown"])
     }
 
     @Test("c12: the land's end (flowEndAll) on a failed land owes nothing: the replier host's teardown answers (tier 2)")
@@ -184,7 +188,7 @@ struct FlowConversationReplyTests {
         #expect(got8 == [])
     }
 
-    @Test("c10: a typed trigger start begun with a token: its commit replies; another token's begin refused by its validate gets its terminal reply")
+    @Test("c10: a typed trigger start begun with a token: its commit replies; another token's begin refused by its validate is answered with its reason")
     func typedStart() async {
         var set = FlowSet<FlowProbeMachine>()
         let start = set.add(replier(owes: ["reply \(token) done"]))
@@ -195,7 +199,7 @@ struct FlowConversationReplyTests {
         let refused = refusing.add(replier(owes: ["reply 8 done"], refuses: true))
         let other = FlowProbeActor(refusing.definitions)
         let gotRefused = await owed(other, after: .fireReply(refused, value: 1, token: 8))
-        #expect(gotRefused == ["reply 8 failed"])
+        #expect(gotRefused == ["reply 8 failed refused(1)"])
     }
 
     @Test("c9: an instance with no token owes no terminal reply on any exit")

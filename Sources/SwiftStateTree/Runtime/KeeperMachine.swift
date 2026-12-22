@@ -479,8 +479,9 @@ extension KeeperInput {
 /// carries, which no step calls through; a request's `ResolverContext` or `LandContext` never
 /// goes in.
 enum KeeperContinuation: Sendable {
-    /// The flow's own caller gets the answer (nil: nobody waits).
-    case reply(InputID?)
+    /// The leave's own target gets the answer: its caller, a conversation, or nobody
+    /// (`continueAfterLeave`, the one place that answers a leave).
+    case reply(ReplyTarget)
 }
 
 /// What a core step does when an input turn its flow waits for is recorded (#700 K2-1, the
@@ -918,7 +919,7 @@ extension KeeperModel {
             clientEventStep(behavior, store, &turn, event, who, caller: caller)
         case let .join(call):
             let caller = turn.input
-            // Every join is a call (Review's c2 on 5b-2b-1): its caller keys the flow's row.
+            // Every join is a call (Review's c2 on 5b-2b-1): its caller keys its cancel flag.
             // No early return: the step ends in `stepEpilogue` as every input's does, so its
             // `endOfStep` (the failure's teardown, the row prune) runs after the begin.
             guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
@@ -953,7 +954,7 @@ extension KeeperModel {
                 }
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
-            leaveDriveOrFlow(behavior, store, &turn, request, caller: caller)
+            leaveDriveOrFlow(behavior, store, &turn, request, answers: caller.map { .caller($0) } ?? .nobody)
         case let .syncDue(now, tickDeadline):
             syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, &turn)
         case let .actionResolved(sequence, resolved):
@@ -1744,6 +1745,12 @@ extension KeeperModel {
         // The waiter counts' test waits: an ended core answers them, as `.awaitTest` does.
         done += endedTestWaits(.waitCount, behavior, &turn)
         for caller in done { turn.reply(to: caller, .success(.done)) }
+        // The inputs still pending are dropped first (#546 1b-1): the callers waiting for their
+        // turns, and the readers parked on their slots, get `landClosed`. An in-flight record's
+        // `.recordTaken` would otherwise go on to apply them on the ended core. A finished drain
+        // dropped them already, so only an early end (`.endCoreForTesting`) finds one.
+        store.withSide { side in dropPendingInputs(behavior, &side, reason: "the core ended") }
+        answerDroppedCoreInputWaits(behavior, store, &turn)
         // A slot reader parked before the end, its slot with no record in flight (an early
         // `endCore` with the job held): nothing will fill the slot, so it throws now, as a read
         // arriving after the end does (`.awaitActionResult`, Review r1 on #1074). A reader whose
@@ -1756,6 +1763,15 @@ extension KeeperModel {
         for (sequence, caller) in stranded {
             if let caller { turn.reply(to: caller, .success(.input(.failure(ActionResultUnavailable(sequence: sequence))))) }
         }
+        // The input-turn waits, by the same rule: one whose record is in flight stays, and
+        // `.recordTaken` answers it after the end, since its input was applied. The drop above
+        // answered the rest, so no other wait is left: a conversation's would never be answered.
+        let unanswered: [KeeperCoreInputWait] = store.withSide { side in
+            let sequences = side.coreInputReplies.waits.keys.filter { !inFlightRecords.contains($0) }.sorted()
+            return sequences.compactMap { side.coreInputReplies.waits.removeValue(forKey: $0) }
+        }
+        assert(unanswered.isEmpty, "#546 1b-1: the core's end found \(unanswered.count) input-turn wait(s) whose input is neither pending nor in flight")
+        for wait in unanswered { answerCoreInputWait(behavior, store, &turn, wait, .failure(LandInputRejection.landClosed)) }
         // The armed empty-room timer ends with every key (`endAll`, below): its fire is dropped
         // (#1446). The deadline and the mirror are cleared here, as the key's other ends do.
         destroyTimerDeadline = nil
@@ -3736,28 +3752,35 @@ extension KeeperModel {
     }
 
     /// A begun leave (`leaveBegin`'s request): only a leave whose OnLeave resolvers run begins a
-    /// leave flow (F4a; the only leave path since F4c), `leave` for a caller and `takeoverLeave`
-    /// for none. Every other request is answered here, in this step, by the leave's driver.
+    /// leave flow (F4a; the only leave path since F4c): `leave` when somebody gets its answer,
+    /// `takeoverLeave` when nobody does. Every other request is answered here, in this step, by
+    /// the leave's driver.
     mutating func leaveDriveOrFlow(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
         _ turn: inout Turn<KeeperModel>,
         _ request: KeeperLeaveRequest,
-        caller: InputID?
+        answers: ReplyTarget
     ) {
         guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
-            leaveDrive(behavior, store, &turn, request, .reply(caller))
+            leaveDrive(behavior, store, &turn, request, .reply(answers))
             return
         }
         // A core is a live keeper's, and a live keeper declares the leave flows (F4c).
-        guard let index = caller == nil ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
+        guard let index = answers == .nobody ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
             preconditionFailure("F4c: a live keeper's core declares the leave flows")
+        }
+        let caller: InputID?
+        switch answers {
+        case let .caller(id): caller = id
+        case .nobody: caller = nil
+        case .conversation: preconditionFailure(Self.noConversationYet)
         }
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in
             let attempt = m.membership.takeLeaveFlowNumber()
             frame.side.leaveFlowResolverInputs[attempt] = KeeperLeaveResolverInputs(
                 resolverContext: resolverContext, landContext: landContext, counter: frame.side.sharedAbandonmentCounter)
-            let start = KeeperLeaveFlowStart(attempt: attempt, capture: capture, callerless: caller == nil)
+            let start = KeeperLeaveFlowStart(attempt: attempt, capture: capture, callerless: answers == .nobody)
             let result = m.flowBegin(index, caller: caller, value: start, &frame, &turn)
             // The resolve link's prepare took its inputs in this entry, or the begin ended
             // before it: either way the slot is empty at the step's end.
@@ -3777,13 +3800,13 @@ extension KeeperModel {
             guard case let .done(value) = handoff.reply, let answer = value as? KeeperLeaveFlowAnswer else {
                 preconditionFailure("F4a: a keeper handoff outside a batch is a leave flow's answer")
             }
-            leaveDrive(behavior, store, &turn, answer.request, .reply(handoff.caller))
+            leaveDrive(behavior, store, &turn, answer.request, .reply(handoff.target))
         }
         let callerless = store.withSide { side in
             defer { side.leaveFlowCallerlessAnswers.removeAll() }
             return side.leaveFlowCallerlessAnswers
         }
-        for answer in callerless { leaveDrive(behavior, store, &turn, answer.request, .reply(nil)) }
+        for answer in callerless { leaveDrive(behavior, store, &turn, answer.request, .reply(.nobody)) }
     }
 
     /// The keeper's `driveLeave` from `request` on, in this step, until the leave's next await
@@ -3808,7 +3831,10 @@ extension KeeperModel {
         }
     }
 
-    /// A leave ended (`result`): its caller gets the answer. (A join flow's takeover doesn't
+    /// No mail asks the keeper for a leave yet (#546 cut 1, 1b-3 adds it).
+    static let noConversationYet = "#546 1b-1: the keeper answers no conversation yet"
+
+    /// A leave ended (`result`): its target gets the answer. (A join flow's takeover doesn't
     /// continue here: it waits on the leave's end, `.leaveEnd`, and resumes in its own step.)
     mutating func continueAfterLeave(
         _ behavior: KeeperBehavior,
@@ -3818,8 +3844,12 @@ extension KeeperModel {
         _ continuation: KeeperContinuation
     ) {
         switch continuation {
-        case let .reply(caller):
-            if let caller { turn.reply(to: caller, result.map { _ in KeeperReply.done }) }
+        case let .reply(.caller(caller)):
+            turn.reply(to: caller, result.map { _ in KeeperReply.done })
+        case .reply(.nobody):
+            break
+        case .reply(.conversation):
+            preconditionFailure(Self.noConversationYet)
         }
     }
 
@@ -3923,7 +3953,7 @@ extension KeeperModel {
         guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
-        let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
+        let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), call)
         let work = call.intake?.answerWork
         let mark = call.harnessMarks?.replied
         let publish: (@Sendable () -> Void)?
@@ -3935,7 +3965,7 @@ extension KeeperModel {
         } else {
             publish = mark
         }
-        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: Self.joinInsertedCallback(call), replied: publish, resolverInputs: nil),
+        reads.registerJoin(flowCall.attempt, KeeperJoinCallRow(caller: caller, services: call.services, inserted: Self.joinInsertedCallback(call), replied: publish, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
         // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
@@ -3984,7 +4014,7 @@ extension KeeperModel {
                 KeeperModel.noteTakeoverLeavesDropped(takeovers[index...])
                 return
             }
-            leaveDriveOrFlow(behavior, store, &turn, takeover.request, caller: nil)
+            leaveDriveOrFlow(behavior, store, &turn, takeover.request, answers: .nobody)
         }
     }
 
