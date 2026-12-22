@@ -703,8 +703,9 @@ struct JoinPendingInboundTests {
         // abandon discards the deferred frames, `discardDeferredInbound`).
         // `endSupersededSession`'s ticket ends in `.endSuperseded`'s step (AdapterMachine), which
         // ends the session's inbound queue in the same step.
+        // The disconnect's end is in its flow's `detach` apply since #546 B3-1c PR 4
+        // (`AdapterMachine.detachApply`), checked below.
         #expect(sites == [
-            "disconnectDetach end",
             "admitJoining issue",
             "endServerClosedSession end", "abandonJoining end", "joinEndUndoClosed end",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
@@ -728,6 +729,11 @@ struct JoinPendingInboundTests {
         #expect(bodies["endSupersededSession"]?.contains("AdapterMachine.Query.endSuperseded(old,") == true,
                 "supersession doesn't request inbound queue cleanup")
         #expect(bodies["endServerClosedSession"]?.contains(".endSession(old,") == true, "host retirement doesn't end the session in one step")
+        let disconnect = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/AdapterMachine+Disconnect.swift"), encoding: .utf8)
+        let detach = disconnect.components(separatedBy: "mutating func detachApply(").dropFirst().first?
+            .components(separatedBy: "\n    }\n").first ?? ""
+        #expect(detach.contains("sessions.endSession(item.session, generation: item.generation") && detach.contains("facts.inboundDropped = endInboundQueue(item.session)"),
+                "the disconnect's apply doesn't end the ticket and the inbound queue together")
         #expect(bodies["abandonJoining"]?.contains("inboundDroppedForJoiningSessions += deferredDropped") == true, "the abandon doesn't discard the deferred frames")
     }
 

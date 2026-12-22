@@ -1,5 +1,55 @@
 # B3-1c PR 4 · Disconnect ownership through leave completion (#546)
 
+## Rev 0.4.2 · What the code changed (#1679 endingKeys, D6, D1)
+
+The code PR found four places where rev 0.4.1 can't hold as written. Each is pinned by a row, and the row names its mutant.
+
+- **#1679 `endingKeys`.** The maintainer chose to build the engine first. The detach apply now returns the flip arm and the awaiting actions' keys, and the commit ends them in its own step. Consequences for the rows:
+  - D10's post-commit gap no longer exists. Its assertion moves to a D6 row: at the keeper's leave, the old awaiting action keys are already ended.
+  - D11 stays. A submission pending at the decision retires its action when it arrives; the `connectionEnded` mark is kept for submitting actions only.
+  - D19's arm ends through `endingKeys`.
+  - `.disconnectEnds` only acknowledges the transfer.
+- **D6, a disconnect after the latch.** It is refused before any lane and answered `.ended`, but it still ends its session's own state, in the model and through the owed `.endSessionKeys`, with no keeper call. "Reject later admissions" alone leaves a destroyed land's session joined, which breaks the existing contract `destroyBeforeTheForward` / `routerJoinHeldPastDestroy`.
+- **D6, the player clears of leaves in flight.** `.landEnded`'s step emits them for players with no other session left, because a late `.leaveCompleted` is a no-op under the latch. The step's "no start" is narrowed: no lane is released and no membership flow starts, but the `.joinAnswers` key may start to carry the clears.
+- **D3.4, the prepared waiter failure.** It is notified once by `disconnectEnds`, whatever happened to the transfer: the permanent end can take the transfer between the commit and the task's first entry. The hold point `.disconnectEndsEntry` pins that window.
+- **D7, the queued hold is removed, and change 4 is conditional (maintainer's option 甲 on #546).** A disconnect queued behind a join start on the same session voids the join (no OnJoin, no OnLeave) when it decides before the join's keeper call lands, that is, whenever the land lane is free at the start's exit (R2-h: one OnJoin where main has two). If another session's leave holds the land lane, the join completes first and the disconnect leaves normally, OnJoin then OnLeave as on main (`contendedStartThenDisconnectJoinsThenLeaves`). The land always sees a consistent pair. No new mechanism: making it unconditional belongs to cut 1 (a disconnect without `.membership`, `.leaving` gone).
+- **D6, join starts after the latch (#1740 F1).** A join start admitted after the permanent end is refused before any lane, answered `JoinError.landShuttingDown` (the keeper's answer on a destroyed land, so a router still tells the client to retry; `.ended` turned `LandRouterJoinAttemptTests` red with "Join denied"). Without it a second start queued behind the first on one session was stranded under the latched drain. Starts admitted before the permanent end stay the epoch sweep's.
+- **D6, the latched drain drops emptied lanes (#1740 F3).** A start the epoch sweep ends writes its emptied lane back; the latched branch removes every free session-lane entry. The D18 rows assert `sessions.isEmpty`, not only `allFree`.
+- **D6, one step.** The permanent end is the first part of the teardown's own step, `.teardownEnds(failing:permanent: true)`, not a separate `.landEnded` input: same order, and `onLandDestroyed` adds no core entry (SiteShapeLint's pin of 2, #1727). Below, "`.landEnded`'s step" means that part.
+- **D6, a joined disconnect after the latch clears its player (#1740 s1)** when no other session is left: it owes no keeper leave, so no completion would emit the clear.
+- **Shutdown progress.** A leave the permanent end cut now returns to its caller (answered `.ended`), so the router's shutdown counts it cut, not finished (`disconnectRanToResult`; `GracefulShutdownTests` leavesCut).
+- **D1, the same session ID can't be used.** A reused session ID is refused while its tombstone lives (`EndedSessionSet`, minimum capacity 1). The only way to evict it is another session's end, which needs `.membership` and so waits behind the held leave. D1 is therefore the same player on a new session, while the old session's leave is held. It ends bound to the new session alone, with its entry there (D1/D3). D19's ID reuse evicts the tombstone explicitly before it reconnects.
+- **Row D7 is dropped.** `.leaveCompleted` is a query on the adapter's core, not mail, and the adapter reserves no mail credit, so no credit limit can stall it.
+- **Row D13 has no `onSettleEvaluationForTesting` hook.** It observes every settle evaluation through a settle waiter, `AdapterTestPort.observeLeaveSettle`, and reads the harness's own check with `settleNow`. `harnessSettle` counts the leave's host work too: the flow ends at the commit, so no live key stands for the keeper's leave.
+- **D18e's mutant is equivalent by construction.** A late `leaveCompleted` is refused three ways: the transfer is gone (the ticket check), the owners were cleared, and `drainLanes` is latched with nothing queued. The code PR names this redundancy rather than retargeting the mutant.
+
+Probes: none — this section records the code PR's rows and mutants, run at the PR head.
+Probes: none — the #1740 r1 additions record the fix round's rows (each red first at the old code) and the kit 1 R0 results, run at the PR head.
+
+Probes: none — the #1740 r3 additions record that D7 is dropped, D13's seam and the settle's guard, each pinned by the code PR's rows.
+
+## Rev 0.4.1 · Reconcile at the PR 3 merge (5cb39bdcc) and the teardown step
+
+P9 reran the pins, queued uses, task and launcher lists and every cited anchor at 5cb39bdcc. The pins, the queued uses and option B are unchanged. The code PR body records the anchor and wording updates. This section settles the one design point the rerun found.
+
+**What changed.** At b94159e4d the teardown sent `.membershipTeardown` and then made separate lag and inbound queries. At 5cb39bdcc `endSessionTicketsForTeardown` (TA:2083–2100) makes one query, `.teardownEnds` (AM:708–719). Its step ends every ticket, ends the membership epoch, removes lag and inbound queues, and marks failed joins. It then runs the epilogue `drainLanes` + `releaseSettledWaits` (AM:716–717). It has two callers: the permanent end (TransportAdapter+LandKeeperTransport.swift:132, inside `onLandDestroyed`) and the epoch-only abandonment (NIOLandServer.swift:425). `Input.membershipTeardown` (AM:69,515) has no sender left. Code-2's cleanup removes it; PR 4 doesn't touch it.
+
+**(a) Which step clears `.leaving` owners.** Only `.landEnded`'s step. `.teardownEnds` never clears or frees a `.leaving` owner, on either caller. Its epoch end fences join starts only (TransportAdapter+Flows.swift:318). D6's "clear … orphan .item and .leaving owners" and "Epoch-only behaviour stays unchanged" describe two different steps, `.landEnded` and `.teardownEnds`. In this plan, "teardown" never means the clearing step.
+
+**(b) What `.teardownEnds`' drainLanes grants after the latch.** Nothing. On the permanent path `.landEnded` runs first (D6: before the ticket sweep). In that one step it decides `.ended` for every outstanding disconnect key, ends the parked flows, and empties every lane queue, both owners and both outboxes. When `.teardownEnds` follows, its `drainLanes` finds empty outboxes and queues. Under the latch it returns before any `flowRelease`, and asserts in DEBUG that nothing was left to grant. Without the latch (the epoch-only caller) it grants exactly as today. A disconnect parked behind a `.leaving` owner keeps its place. That owner's own completion frees it, and the parked item then runs (D18's epoch-only control).
+
+**(c) No parked caller.** Every disconnect that exists when the latch is set gets exactly one answer in `.landEnded`'s step, delivered through its D5 slot before the step ends. That covers parked on either lane, owning, transferred to `.leaving`, and key-only. A disconnect admitted after the latch is refused before lane acquisition (D6 first bullet) and answered `.ended` in its own entry. So no caller waits on `.membership` after a permanent end, and the router's forward (LandRouter.swift:404–412) reaches `disconnectForwardEnded`. On the epoch-only path nothing is answered early, but nothing is stranded either: the `.leaving` owner's completion (D2: every outcome reaches `leaveCompleted` once) frees the lane. If destruction then reaches the permanent end first, `.landEnded` answers the rest.
+
+**(d) Row D18e and its mutant.** Session A's joined disconnect is held at keeper leave (KeeperOwner.swift:282), so `.leaving(t)` owns A's lane and `.membership`. Session B's disconnect is queued behind it on `.membership`. Force the permanent end (`onLandDestroyed`). At the completed `.landEnded` handoff, still holding A:
+- B's slot has `.ended` and B's caller returns once;
+- A's caller returns once;
+- both lanes have no owner and no queue;
+- `.teardownEnds` grants zero (`flowRelease` count unchanged).
+
+Then release A. t's `leaveCompleted` releases nothing: no owner change, no outbox entry, no grant, no staged clear and no second answer. A's work closes once. Epoch-only control: the same setup through `endSessions(ofAbandoned:)`. B stays parked until A is released, then runs, and its caller gets its ordinary answer. Mutant: drop `leaveCompleted`'s ended-latch check, keeping the ticket check. The late completion then stages a clear (or frees a lane into the outbox) after the latch, and D18e goes red before any caller is awaited. D18's parked-delivery mutant also turns D18e red (B's slot stays empty at the handoff).
+
+Probes: P9 — rev 0.4.1: `Notes/plans/probes/2026-12-18-b3-1c-pr4-disconnect/P9-rerun.sh` (output `P9-rerun.out`, anchors `P9-anchors.txt`, mapper `P9-anchor-map.py`) at 5cb39bdcc. P6 and P8 rerun there; every W, B and b94159e4d anchor the plan, P5 and P7 cite is mapped to 5cb39bdcc, with `changed` counting cited lines whose text differs. Its rows `D6b TA teardown` (10/18 changed) and the P8 line `AdapterMachine.swift:710 endMembershipEpoch` show the single `.teardownEnds` step. No build.
+
 ## Rev 0.4 · R4 · Make the implicit terminal contract explicit
 
 The maintainer chose option A (#546, comment 7834789228). D6 and D18 distinguish permanent destruction from the ordinary epoch sweep. No implementation before PR 3 merges. At that merge SHA rerun and record the pins, queued uses, task and launcher lists and mapping probes below. Reconcile differences before editing code, including #1711 r1.
@@ -148,6 +198,7 @@ The source mutants below are self-contained. Spell out the behavior and mutant i
 | D18b | Queue a second disconnect behind that owner and a start behind the session gate. At the completed terminal handoff inspect both keyed results and delivery counts before opening the hold. Both callers return once, all owners and queues are empty, no start runs and late completion changes nothing. |
 | D18c | Drive teardown then destroy with two deliveries of .landEnded (explicit duplicate of the production input). Assert one latch transition, one set of terminal effects and one delivery per caller. The epoch-only sweep by itself produces zero terminal effects. |
 | D18d | Hold an actual forwarded disconnect at keeper leave and router shutdown at .waitingForDisconnectForwards (:509). Independently force keeper shutdown. Observe terminal handoff, forwarded caller return and .disconnectForwarded (:411) before releasing either hold. Then release the router and verify its group finishes while the old task remains held. Finally release the old task. No timeout drives progress. |
+| D18e | Rev 0.4.1 (d): permanent end while `.leaving(t)` owns `.membership` and another session's disconnect is queued. That caller returns once with `.ended`, `.teardownEnds` grants nothing, and t's late completion releases nothing. Epoch-only control: the queued item runs after t. Mutant: drop `leaveCompleted`'s ended-latch check. |
 | D19 | Joined and playerless, fired arm and ID reuse. Inspect exact old flip key absence before deadline and replacement survival independently of settle. Use constructed pure end facts if supersession blocks setup, plus live key checks on reachable paths. Reading current arm fails. |
 | X1 | Lints enforce D8 and C8. At the code PR rerun all PR 2 T-rows and PR 3 J-rows, including D7 seam rows for both, disconnect rows and bound-only mapping tests. SyncStreamLeaveReplayTests:334–349 must stay green. |
 
@@ -172,7 +223,7 @@ The source mutants below are self-contained. Spell out the behavior and mutant i
 
 ## Pull requests
 
-One PR after PR 3 merges. D7 also removes queued from PR 2's flip-timeout flow and PR 3's join-start flow. Commit D9 with accounting rows first, then D6, D2/D3/D1, D4/D5, D7, D8 and sweep coverage. Include D1–D19, D13b and X1. Record Mac and CI results and cloud source mutants in the code PR. Include D18a–d on the production paths below.
+One PR after PR 3 merges. D7 also removes queued from PR 2's flip-timeout flow and PR 3's join-start flow. Commit D9 with accounting rows first, then D6, D2/D3/D1, D4/D5, D7, D8 and sweep coverage. Include D1–D19, D13b and X1. Record Mac and CI results and cloud source mutants in the code PR. Include D18a–e on the production paths below.
 
 ## Probes
 

@@ -95,9 +95,9 @@ package struct JoinAttemptProjection: Sendable {
     var left: Bool = false
     /// The attempt's connection was closed by the server.
     var closed: Bool = false
-    /// The inner nil denotes a ledgerless direct join. Only a bind queues the mapping.
-    var mappingRequested: UInt64?? = nil
-    var mappedGeneration: UInt64? { mappingRequested ?? nil }
+    /// The inner nil denotes a ledgerless direct join.
+    var startGeneration: UInt64?? = nil
+    var startConnectionGeneration: UInt64? { startGeneration ?? nil }
     /// The keeper's in-step admission bound the session (`bindAdmissionInStep`).
     var boundInStep: Bool = false
     var clearedEndedMark: Bool = false
@@ -355,7 +355,7 @@ extension AdapterSessions {
         var attempt = JoinAttemptProjection(
             attempt: start.joinAttempt, connectionGeneration: item.generation, requestedPlayer: player, startKey: key
         )
-        attempt.mappingRequested = .some(reads.mappingGeneration)
+        attempt.startGeneration = .some(reads.startGeneration)
         joinAttempts[session] = attempt
         if let number = start.joinAttempt { memberJoinAttempts[session] = number }
         return StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)
@@ -635,6 +635,18 @@ package struct SessionEndFacts: Sendable {
 }
 
 extension AdapterSessions {
+    /// Whether a disconnect of `generation` is an older connection's (plan D2's predicate, shared
+    /// by `endSession` and the disconnect's `validate`): a later connection under the ID took over
+    /// (#911); or, with none registered, a later connection's join is in flight (its record holds
+    /// that generation). A nil generation is unfenced.
+    package func isOlderConnection(_ s: SessionID, generation: UInt64?) -> Bool {
+        guard let generation else { return false }
+        if let current = connectionGenerations[s], current != generation { return true }
+        if connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
+           record.isLive ? generation != own : generation < own { return true }
+        return false
+    }
+
     /// A session's end, one step: the disconnect's checks (an older connection's disconnect
     /// changes nothing: nil), the attempt's left mark, the unbind, and the session's own state.
     /// `marksAttemptLeft` false: a join end's undo, which neither checks nor marks.
@@ -652,13 +664,7 @@ extension AdapterSessions {
             guard players[s] == entry.player, admittedTickets[s] == .entry(entry.generation),
                   joining[s]?.inTurn.ownLeaveReturned != true else { return nil }
         }
-        if marksAttemptLeft, let generation {
-            // A later connection under the ID took over (#911); or, with none registered, a
-            // later connection's join is in flight (its record holds that generation).
-            if let current = connectionGenerations[s], current != generation { return nil }
-            if connectionGenerations[s] == nil, let record = joinAttempts[s], let own = record.connectionGeneration,
-               record.isLive ? generation != own : generation < own { return nil }
-        }
+        if marksAttemptLeft, isOlderConnection(s, generation: generation) { return nil }
         let attempt = joinAttempts[s]
         var startedKey: UInt64?
         if marksAttemptLeft, var record = attempt, !record.left, record.matches(generation) {

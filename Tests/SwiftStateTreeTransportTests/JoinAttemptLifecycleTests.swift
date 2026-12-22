@@ -1,7 +1,7 @@
 // The join attempt's lifecycle on `JoinAttemptEnd` (#546 B3-3d PR 1c; plan
 // `Notes/plans/2026-12-13-b3-3d-one-join-chain.md`, "One lifecycle the budget reads"): one
-// synchronized stage, `mapping → keeperStarted → admitted → outcomeReceived → answerConsumed`,
-// with a terminal `timedOut` reachable only from `mapping`, beside the `ended` flag; and the
+// synchronized stage, `ledgerRead → keeperStarted → admitted → outcomeReceived → answerConsumed`,
+// with a terminal `timedOut` reachable only from `ledgerRead`, beside the `ended` flag; and the
 // budget's expiry as one locked decision that reads the stage and sets `ended` itself.
 
 import Foundation
@@ -16,9 +16,9 @@ private func attempt(at path: [JoinAttemptStage]) -> JoinAttemptEnd {
     return end
 }
 
-/// The path from `mapping` to each stage, through legal transitions.
+/// The path from `ledgerRead` to each stage, through legal transitions.
 private let pathTo: [JoinAttemptStage: [JoinAttemptStage]] = [
-    .mapping: [],
+    .ledgerRead: [],
     .keeperStarted: [.keeperStarted],
     .admitted: [.keeperStarted, .admitted],
     .outcomeReceived: [.keeperStarted, .admitted, .outcomeReceived],
@@ -28,21 +28,21 @@ private let pathTo: [JoinAttemptStage: [JoinAttemptStage]] = [
 
 /// The plan's legal transitions, and nothing else.
 private let legal: Set<[JoinAttemptStage]> = [
-    [.mapping, .keeperStarted], [.mapping, .timedOut], [.mapping, .answerConsumed],
+    [.ledgerRead, .keeperStarted], [.ledgerRead, .timedOut], [.ledgerRead, .answerConsumed],
     [.keeperStarted, .admitted], [.keeperStarted, .outcomeReceived],
     [.admitted, .outcomeReceived],
     [.outcomeReceived, .answerConsumed],
     [.timedOut, .answerConsumed],
 ]
 
-private let allStages: [JoinAttemptStage] = [.mapping, .keeperStarted, .admitted, .outcomeReceived, .answerConsumed, .timedOut]
+private let allStages: [JoinAttemptStage] = [.ledgerRead, .keeperStarted, .admitted, .outcomeReceived, .answerConsumed, .timedOut]
 
 @Suite("The join attempt's lifecycle (#546 B3-3d 1c)")
 struct JoinAttemptLifecycleTests {
-    @Test("a new attempt is at mapping, not ended")
+    @Test("a new attempt is at ledgerRead, not ended")
     func newAttemptIsMapping() {
         let end = JoinAttemptEnd()
-        #expect(end.stage == .mapping)
+        #expect(end.stage == .ledgerRead)
         #expect(!end.isEnded)
     }
 
@@ -70,7 +70,7 @@ struct JoinAttemptLifecycleTests {
 
     /// The expiry's decision table (rev 14): one locked read of the stage that sets `ended`
     /// itself.
-    @Test("expire at mapping times out: the stage is timedOut and the attempt ended")
+    @Test("expire at ledgerRead times out: the stage is timedOut and the attempt ended")
     func expireAtMapping() {
         let end = JoinAttemptEnd()
         #expect(end.expire() == .timedOut)
@@ -96,7 +96,7 @@ struct JoinAttemptLifecycleTests {
 
     /// Another ender set `ended` first (rev 14, Codex should 2): the expiry decides nothing,
     /// but at `keeperStarted` it ensures the wake (the void's coalescing setter).
-    @Test("expire after another ender: left to that ender, the wake ensured only at keeperStarted", arguments: [JoinAttemptStage.mapping, .keeperStarted, .admitted, .outcomeReceived])
+    @Test("expire after another ender: left to that ender, the wake ensured only at keeperStarted", arguments: [JoinAttemptStage.ledgerRead, .keeperStarted, .admitted, .outcomeReceived])
     func expireAfterAnotherEnder(stage: JoinAttemptStage) throws {
         let end = attempt(at: try #require(pathTo[stage]))
         end.markEnded()

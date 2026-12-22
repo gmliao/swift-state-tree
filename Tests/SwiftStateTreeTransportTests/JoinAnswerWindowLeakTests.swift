@@ -1,7 +1,7 @@
 // Tests/SwiftStateTreeTransportTests/JoinAnswerWindowLeakTests.swift
 //
 // #546 B3-3d 1c-2c, Review-2's window row: a joiner that disconnects after its answer and before
-// the owed commit of its mapping, on a tick land with another player joined, leaves the keeper.
+// its bound follow-up, on a tick land with another player joined, leaves the keeper.
 
 import Foundation
 import Testing
@@ -31,7 +31,7 @@ private struct AnswerWindowConnection: WebSocketConnection {
 @Suite("#546 B3-3d 1c-2c: a disconnect in the answer's window", .serialized, .timeLimit(.minutes(2)))
 struct JoinAnswerWindowLeakTests {
     /// Review-2 on 2c: p2 joins fully, then p1's owed commit is held, p1's connection goes, and
-    /// the owed calls run. p1 leaves the keeper once, and its late commit leaves no mapping.
+    /// the owed calls run. p1 leaves the keeper once, even when the follow-up runs later.
     @Test("Review-2: a joiner disconnected before its owed commit leaves the keeper once")
     func joinerDisconnectsInTheWindow() async throws {
         let definition = Land("answer-window-leak", using: AnswerWindowLeakState.self) {
@@ -74,11 +74,11 @@ struct JoinAnswerWindowLeakTests {
         _ = await withinHangBound { _ = await j2.result }
         let bound = TestGate()
         defer { bound.open() }
-        // The writer is deliberately blocked from here until the disconnect has run.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
-        func stepWithHeldWriter() async throws {
+        // Park the bound follow-up so the cores can settle through the disconnect.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinFollowUpStarted, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }.hook)
+        func stepWithHeldFollowUp() async throws {
             try await requireSettledCores()
-            await keeper.stepTickOnce() // keeper-entry: allow a manual tick with the mapping marker held
+            await keeper.stepTickOnce() // keeper-entry: allow a manual tick with the bound follow-up held
             try await requireSettledCores()
         }
         func requireSettledCores() async throws {
@@ -86,10 +86,10 @@ struct JoinAnswerWindowLeakTests {
             try #require(result.isSettled, "\(result)")
         }
         let j1 = try await join("p1", s1, "c2")
-        for _ in 0 ..< 8 where bound.arrivalCount == 0 { try await stepWithHeldWriter() }
+        for _ in 0 ..< 8 where bound.arrivalCount == 0 { try await stepWithHeldFollowUp() }
         try #require(await bound.waitForArrivals(1, within: testHangBound), "p1's owed commit was never reached")
         await transport.handleDisconnection(sessionID: s1)
-        for _ in 0 ..< 4 { try await stepWithHeldWriter() }
+        for _ in 0 ..< 4 { try await stepWithHeldFollowUp() }
         bound.open()
         _ = await withinHangBound { _ = await j1.result }
         for _ in 0 ..< 6 { await settleAndStep() }
@@ -97,7 +97,6 @@ struct JoinAnswerWindowLeakTests {
         for _ in 0 ..< 3 { await settleAndStep() }
         let state = await keeper.currentState()
         let players = await keeper.playerCount()
-        #expect(await transport.playerSessionsForTesting(p1).contains(s1) == false)
         #expect(players == 1, "p1 stayed in the keeper after its disconnect")
         #expect(state.joins == 2 && state.leaves == 1)
         #expect(await !adapter.isJoined(sessionID: s1))

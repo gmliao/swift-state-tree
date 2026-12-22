@@ -59,11 +59,6 @@ struct InitializeResolversLandFailureHostedTests {
 
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
-        // Every membership operation from here counts its arrival in the queue (the gate is
-        // open, so none waits): the join first, then the disconnect.
-        let queued = TestGate()
-        queued.open()
-        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
         let join = Task { () -> String in
             do {
                 let result = try await adapter.admitJoin(
@@ -77,13 +72,14 @@ struct InitializeResolversLandFailureHostedTests {
                 return "threw \(error)"
             }
         }
-        // The join holds the membership queue, waiting for the initialization; the session's
-        // disconnect queues behind it before the land fails.
+        // The join waits for the initialization in the keeper, past its start's commit, so it
+        // holds no lane (#546 B3-3d); the session's disconnect decides before the land fails
+        // (#546 B3-1c PR 4 plan D7: the decision is the event, no `queued` hold).
         #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join never waited for the initialization")
-        #expect(queued.arrivalCount == 1, "the join isn't the queue's only operation: \(queued.arrivalCount)")
         let disconnect = Task { await adapter.onDisconnect(sessionID: session, clientID: client) }
-        guard await queued.waitForArrivals(2) else {
-            Issue.record("the disconnect never queued behind the join")
+        let port = AdapterTestPort(adapter: adapter)
+        guard await withinHangBound({ await port.waitForDisconnectsDecided(1) }) else {
+            Issue.record("the disconnect never decided")
             return
         }
 
@@ -101,7 +97,7 @@ struct InitializeResolversLandFailureHostedTests {
         let joined = await join.value
         #expect(joined == "landShuttingDown", "a join on a failed land: \(joined)")
         guard await ended.waitFor("disconnect") else {
-            Issue.record("the disconnect queued behind the join didn't end while OnInitialize's resolver was held")
+            Issue.record("the disconnect didn't end while OnInitialize's resolver was held")
             return
         }
         #expect(HostedInitStuckResolver.gate.arrivalCount == 1, "the resolver ran again")

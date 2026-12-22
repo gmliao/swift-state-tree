@@ -1497,6 +1497,12 @@ struct RouterExitSettlesTheObligationTests {
         #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't end")
         #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
         if exit == .disconnect { await h.router.waitForDisconnectForwardsForTesting() }
+        if exit == .landFailure {
+            // #546 B3-1c PR 4: the forwarded disconnect comes after the land's permanent end,
+            // which took no transfer for it; its prepared waiter failure is still notified, once.
+            await h.router.waitForDisconnectForwardsForTesting()
+            #expect(await adapter.inTurnJoinFailures == [.disconnected: 1], "the routed join's flip didn't end once with .disconnected")
+        }
         #expect(await adapter.owedRouterAnswer(of: session) == nil, "\(exit): the router's answer is still owed")
         let events = await connection.events
         #expect(events.filter { $0.hasPrefix("error:") }.count <= 1, "\(exit): \(events)")
@@ -1862,7 +1868,6 @@ extension RoutedJoinSupersededAtFlipTests {
         let fixture = FixtureSettle(FixtureCores(keeper: h.container.keeper, adapter: adapter, webSocket: h.transport))
         let settled = await fixture.settle()
         try #require(settled.isSettled, "the fixture never settled: \(settled)")
-        #expect(await h.transport.mappingAttempts == 0)
     }
 }
 

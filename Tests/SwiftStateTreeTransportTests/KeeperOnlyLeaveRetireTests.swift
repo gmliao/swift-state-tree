@@ -603,18 +603,26 @@ struct KeeperOnlyLeaveRetireInStepTests {
     func removalPendingInTheDetachGap() async throws {
         let f = try await HostRemovalFixture()
         let connection = try await f.join("p1", session: "s1", client: "c1")
+        _ = try await f.join("p0", session: "s0", client: "c0")
         let generation = try #require(await f.generation("p1"), "control: no keeper entry")
-        let detach = TestGate(), appended = TestGate()
-        defer { detach.open(); appended.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectBeforeDetach, arrival: 1) { await detach.arrive() }.hook)
+        // #546 B3-1c PR 4 plan D7: no hold in the disconnect's flow. Another session's prior
+        // leave, held at the keeper's leave, owns `.membership` (`.leaving`), so s1's disconnect
+        // parks at its gate behind it; the removal is appended then; the leave's completion is
+        // the entry that takes the mail before it hands the lane on.
+        let leave = TestGate(), appended = TestGate()
+        defer { leave.open(); appended.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
+        let prior = Task { await f.adapter.onDisconnect(sessionID: SessionID("s0"), clientID: ClientID("c0")) }
+        try #require(await leave.waitForArrivals(1), "control: the prior leave never reached the keeper's hold")
         let disconnect = Task { await f.adapter.onDisconnect(sessionID: SessionID("s1"), clientID: ClientID("c1")) }
-        try #require(await detach.waitForArrivals(1), "control: the detach worker never reached its hold")
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.land.queue.count == 1 }, "control: s1's disconnect never parked behind the prior leave")
         let parked = f.adapter.holdEntryNoticesForTesting()
         try await f.keeperLeave("p1", client: "c1", session: "s1")
         _ = parked.park.takeAll()
         let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p1"), generation), afterAppend: { await appended.arrive() }) }
         try #require(await appended.waitForArrivals(1), "control: the removal wasn't appended")
-        detach.open()
+        leave.open()
+        _ = await prior.value
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         appended.open()
         #expect(await posting.value, "control: the removal wasn't accepted")
@@ -625,7 +633,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
         #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "no close reached the connection")
         #expect(await connection.closes == [SessionClose.Code.removedByHost], "not exactly one close, the removal's")
         let counts = await f.counts()
-        #expect(counts.players == 0 && counts.leaves == 1, "OnLeave ran other than once: \(counts)")
+        // p0's own leave and p1's keeper-only leave: p1's OnLeave once.
+        #expect(counts.players == 0 && counts.leaves == 2, "OnLeave ran other than once for p1: \(counts)")
     }
 
     @Test("A removal pending across the session's own disconnect: one end, at most one close")

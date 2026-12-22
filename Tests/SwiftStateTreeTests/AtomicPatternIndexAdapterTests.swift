@@ -67,7 +67,6 @@ private actor PatternIndexAdapterFrames: Transport {
         frames.compactMap { frame in
             switch frame.target {
             case .session(let s) where s == sessionID: return frame.data
-            case .broadcast: return frame.data
             default: return nil
             }
         }

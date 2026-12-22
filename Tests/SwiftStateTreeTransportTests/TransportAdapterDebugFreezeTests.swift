@@ -137,9 +137,6 @@ private actor DebugFreezeRecordingTransport: Transport {
         sent.compactMap { entry in
             switch entry.target {
             case .session(let id) where id == sessionID: return entry.data
-            case .player(let id) where id == playerID: return entry.data
-            case .broadcast: return entry.data
-            case .broadcastExcept(let excluded) where excluded != sessionID: return entry.data
             default: return nil
             }
         }

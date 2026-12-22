@@ -55,6 +55,7 @@ extension TransportAdapter: TurnActor {
             case .recoverEntryNotices: entryNoticeSink.recoverAfterMailboxTake()
             case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
             case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
+            case let .clearPlayerAfterDisconnect(session, player): clearPlayerAfterDisconnect(session, player)
             case let .reconcileEntries(entries, mark): reconcileEntries(entries, mark: mark)
             case let .retireSessionsOfEntry(player, generation): retireSessions(of: player, entry: generation)
             #if DEBUG

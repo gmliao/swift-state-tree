@@ -245,7 +245,7 @@ struct DifferentialHarnessHooksTests {
                 .on(.stopLeave(b), arrival: 1) { await gateB.arrive() }
                 .hook
         )
-        let queued = TestGate()
+        let places = LanePlaces(adapter: h.adapter)
         let stop = Task {
             await h.router.closeSessions(boundTo: h.container.epoch) { SessionClose(code: 1001, reason: "stop") }
         }
@@ -254,12 +254,10 @@ struct DifferentialHarnessHooksTests {
         #expect(await h.keeper.currentState().leaves.isEmpty, "no leave ran yet")
 
         // B first, then A: the forced order, against whatever order the task group started them.
-        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) {
-            await queued.arrive()
-        }.hook)
+        // B's disconnect owns `.membership` (until its leave completes, #546 B3-1c PR 4) before A's
+        // is let go, so A's queues behind it (plan D7: the lane snapshot is the event).
         gateB.open()
-        #expect(await queued.waitForArrivals(1), "B's leave is in the membership queue")
-        queued.open()
+        #expect(await places.waitFor { $0.land.owner != nil }, "B's leave never took the membership lane")
         gateA.open()
         #expect(await bounded { await stop.value })
         #expect(await h.keeper.currentState().leaves == ["pb", "pa"])
@@ -380,13 +378,11 @@ struct DifferentialHarnessHooksTests {
         let join = Task { try await h.join(session, player: "p1") }
         #expect(await gate.waitForArrivals(1), "the join reached keeperJoinReturned")
         // Admission has not bound the session yet. Only a bound decision queues its mapping.
-        #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")).isEmpty)
         gate.open()
         try await join.value
         await h.router.waitForNoPendingFlipForTesting()
         // The writer publishes the mapping after the answer.
         await h.adapter.waitForOutboundIdleForTesting()
-        #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")) == [session])
         #expect(await !h.adapter.admittedNotRegisteredForTesting(session))
         #if DEBUG
         typealias Key = TransportAdapter.JoinAttemptKey
