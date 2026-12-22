@@ -3,6 +3,7 @@
 // its own limit, its transfer states for the settle, and a terminal reply when dropped unspent.
 
 import Foundation
+import Synchronization
 import SwiftStateTurns
 import Testing
 
@@ -215,6 +216,22 @@ struct ReplyCreditWithdrawTests {
         #expect(mailbox.removeAll() == [.reply(.done(2))])
     }
 
+    @Test("r2: an accept after a cancel changes no count and notifies no one")
+    func acceptAfterCancelIsANoOp() throws {
+        let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 1)
+        let calls = Mutex(0)
+        let credit = try #require(mailbox.reserveReply(wake: noWake))
+        credit.cancel()
+        mailbox.observeReplySettleChanges { calls.withLock { $0 += 1 } }
+        credit.accept()
+        #expect(mailbox.outstandingReplies == 0, "an accept after a cancel lowered the transit count again")
+        #expect(mailbox.replyCancelCount == 1)
+        #expect(calls.withLock { $0 } == 0, "an accept after a cancel notified the settle observer")
+        let again = mailbox.reserveReply(wake: noWake)
+        #expect(again != nil, "the cancelled credit's slot wasn't free")
+        again?.cancel()
+    }
+
     @Test("MF3: the table's withdraw cancels and removes the token's credit; an accepted one too")
     func tableWithdraw() throws {
         let mailbox = TurnMailbox<IssuerMail>(capacity: 1, replyCreditLimit: 2)
@@ -226,6 +243,10 @@ struct ReplyCreditWithdrawTests {
         #expect(table.withdraw(2))
         #expect(!table.withdraw(1), "a withdrawn token is gone")
         #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts())
+        // Token 2 was accepted, so its withdraw was the issuer's misuse: the replier's late
+        // reply finds no credit and counts as the bug it is.
+        #expect(!table.reply(2, .done(2)), "a withdrawn credit's late reply posted")
+        #expect(table.counts == ReplyCreditTable<LeaveReply>.Counts(withoutCredit: 1))
         #expect(mailbox.outstandingReplies == 0)
         #expect(mailbox.replyCancelCount == 2)
         table.teardown()

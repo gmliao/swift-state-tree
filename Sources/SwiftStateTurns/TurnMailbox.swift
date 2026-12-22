@@ -46,7 +46,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// The issuer's settle re-check, set while settle waiters are registered (#1741 MF1): an
     /// accept moves a credit out of the issuer's count from the replier's thread, with no input
     /// that would step the issuer, so it notifies. Guarded by `lock`.
-    private var replyAcceptObserver: (@Sendable () -> Void)?
+    private var replySettleObserver: (@Sendable () -> Void)?
     private var lastSequence: UInt64 = 0
     /// A span on the actor removed mail and will run its closing check (`closeCheck`) before it
     /// ends, so a post meanwhile needs no wake of its own (#1093). Guarded by `lock` and changed
@@ -161,12 +161,17 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         if !credit.spentLocked { reservedUnspent -= 1 }
     }
 
-    /// Sets or clears the issuer's settle re-check on a reply credit's accept (#1741 MF1), with the
-    /// core's host-work transfer observer (`TurnCore.observeSettleTransfers`).
-    package func observeReplyAccepts(_ notify: (@Sendable () -> Void)?) {
+    /// Sets or clears the issuer's settle re-check, with the core's host-work transfer observer
+    /// (`TurnCore.observeSettleTransfers`). Every path that lowers `outstandingReplies` off the
+    /// issuer's steps calls it after the lock: a reply credit's accept (#1741 MF1) and its
+    /// withdraw while in transit (#1741 r2). A reply's take lowers it in the issuer's own step.
+    package func observeReplySettleChanges(_ notify: (@Sendable () -> Void)?) {
         lock.lock()
-        defer { lock.unlock() }
-        replyAcceptObserver = notify
+        let replaced = replySettleObserver
+        replySettleObserver = notify
+        lock.unlock()
+        // The replaced closure's captures are released here, after the lock.
+        withExtendedLifetime(replaced) {}
     }
 
     /// Tests: the three counts.
@@ -201,8 +206,6 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return replyTransit + replyQueued
     }
 
-    /// How many reply credits were released unspent and posted their backstop (§5.4 tier 3): a
-    /// diagnostic, as `refusedCount` is; above 0, a replier's tiers 1 and 2 missed a path.
     /// How many reply credits the issuer withdrew with no reply (#1741 MF3).
     package var replyCancelCount: Int {
         lock.lock()
@@ -210,6 +213,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return replyCancels
     }
 
+    /// How many reply credits were released unspent and posted their backstop (§5.4 tier 3): a
+    /// diagnostic, as `refusedCount` is; above 0, a replier's tiers 1 and 2 missed a path.
     package var replyBackstopCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -453,7 +458,7 @@ extension TurnMailbox where Mail: RepliesTo {
         credit.acceptedLocked = true
         replyTransit -= 1
         replyAccepted += 1
-        let observer = replyAcceptObserver
+        let observer = replySettleObserver
         lock.unlock()
         // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
         observer?()
@@ -471,17 +476,27 @@ extension TurnMailbox where Mail: RepliesTo {
     }
 
     /// The issuer's withdraw (#1741 MF3): an unspent credit gives its slot back with no post,
-    /// counted in `replyCancels`; after a post, nothing. Returns the wake for the caller to drop
-    /// after the lock (it holds the issuer's actor).
+    /// counted in `replyCancels`; after a post, nothing. A credit in transit leaves the issuer's
+    /// settle count, so the settle observer re-checks its waiters after the lock, as an accept's
+    /// does (#1741 r2): a withdraw outside a step has no mail or step after it. Returns the wake
+    /// for the caller to drop after the lock (it holds the issuer's actor).
     func cancelReply(_ credit: MailboxReplyCredit<Mail>) -> (@Sendable () -> Void)? {
         lock.lock()
-        defer { lock.unlock() }
-        guard !credit.spentLocked else { return nil }
+        guard !credit.spentLocked else {
+            lock.unlock()
+            return nil
+        }
         credit.spentLocked = true
         credit.cancelledLocked = true
+        let leftTheCount = !credit.acceptedLocked
         if credit.acceptedLocked { replyAccepted -= 1 } else { replyTransit -= 1 }
         replyCancels += 1
-        return credit.wakeLocked.take()
+        let wake = credit.wakeLocked.take()
+        let observer = leftTheCount ? replySettleObserver : nil
+        lock.unlock()
+        // After the lock: the observer hops to the issuer's actor to re-check its settle waiters.
+        observer?()
+        return wake
     }
 
     /// A reply credit's release, from its `deinit`: unspent, it posts the terminal reply

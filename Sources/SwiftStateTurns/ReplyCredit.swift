@@ -121,7 +121,9 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
     /// What a reply that found no credit was (`counts`).
     public struct Counts: Sendable, Equatable {
         public var held = 0
-        /// A live table's reply with no credit before its teardown: a bug.
+        /// A live table's reply with no credit before its teardown: a bug. Either the replier
+        /// replied twice, or its issuer withdrew the credit after the replier had taken the
+        /// request, which is the issuer's misuse (`withdraw`).
         public var withoutCredit = 0
         /// An issuerless table's replies: expected.
         public var issuerless = 0
@@ -165,7 +167,14 @@ public final class ReplyCreditTable<Reply: ConversationReply>: @unchecked Sendab
 
     /// The issuer withdraws `token`'s credit (#1741 MF3): its decision didn't commit, or its
     /// request's post was refused after `register`. The credit is cancelled (no reply) and
-    /// removed. False when the table doesn't hold it.
+    /// removed. Only for a request that was never delivered. Withdrawing after the replier took
+    /// the request is the issuer's misuse: the replier's reply then finds no credit and counts as
+    /// `withoutCredit`, a bug. A cancel after delivery is its own mail to the replier (the plan's
+    /// `.joinCancelled`), not a withdraw.
+    ///
+    /// False when the table doesn't hold the token. The issuer can't tell why. If the replier's
+    /// teardown ran first, it has already posted `.replierEnded(.teardown)` through the credit,
+    /// so the issuer gets a reply for a request it withdrew, and drops it by its ticket.
     @discardableResult public func withdraw(_ token: UInt64) -> Bool {
         let credit = lock.withLock { credits.removeValue(forKey: token) }
         guard let credit else { return false }

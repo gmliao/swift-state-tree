@@ -78,6 +78,34 @@ struct ReplyCreditSettleTests {
         credit.post(.done(1))
     }
 
+    @Test("r2 MF: the issuer's withdraw re-checks its registered settle waiter")
+    func cancelWakesSettleWaiter() async throws {
+        let f = Fixture()
+        let a = ReplySettleActor(fixture: f)
+        let credit = try #require(a.reserveReply())
+        let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        // The issuer's host withdraws outside a step (a refused post): no mail, no step follows.
+        credit.cancel()
+        let outcome = await raceHangBound(settled)
+        #expect(outcome == .success("settled"), "the issuer's settle waiter wasn't re-checked after the cancel")
+    }
+
+    @Test("r2 MF: a withdraw through the replier's table re-checks the issuer's settle waiter")
+    func tableWithdrawWakesSettleWaiter() async throws {
+        let f = Fixture()
+        let a = ReplySettleActor(fixture: f)
+        let table = ReplyCreditTable<CountReply>()
+        table.register(1, try #require(a.reserveReply()))
+        let settled = Task { await a.settle { $0.outstandingReplies == 0 ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(table.withdraw(1))
+        let outcome = await raceHangBound(settled)
+        #expect(outcome == .success("settled"), "the issuer's settle waiter wasn't re-checked after the table's withdraw")
+    }
+
     @Test("MF2: an ended issuer counts no outstanding reply, in transit or posted late")
     func endedIssuerCountsNone() async throws {
         let f = Fixture()

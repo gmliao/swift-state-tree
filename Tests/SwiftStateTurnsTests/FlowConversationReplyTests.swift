@@ -130,6 +130,18 @@ struct FlowConversationReplyTests {
         #expect(got6 == ["reply \(token) drained"])
     }
 
+    @Test("c12: the land's end (flowEndAll) on a failed land owes nothing: the replier host's teardown answers (tier 2)")
+    func failedLandEndOwesNothing() async {
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([parkedReplier().definition], board: board)
+        await actor.send(.converse(definition: 0, value: 1, token: token))
+        #expect(await isParked(actor))
+        board.fail("the land failed while the replier was parked")
+        let got12 = await owed(actor, after: .end)
+        #expect(got12 == [], "a failed land's flowEndAll owed a terminal reply past its failed final check")
+        #expect(await actor.flows.isEmpty, "the land's end didn't end the parked instance")
+    }
+
     @Test("c6b: a parked replier whose timer commits the reply owes that reply alone")
     func parkedCommitReplies() async {
         let actor = FlowProbeActor([parkedReplier().definition])

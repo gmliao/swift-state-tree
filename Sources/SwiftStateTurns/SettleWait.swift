@@ -82,10 +82,11 @@ extension TurnCore {
     }
 
     /// Sets or clears what re-checks the settle waiters on a change made off the actor: a host
-    /// work's transfer, and a reply credit's accept by its replier (#1741 MF1).
+    /// work's transfer, a reply credit's accept by its replier (#1741 MF1), and its withdraw
+    /// while in transit (#1741 r2).
     func observeSettleTransfers(_ notify: (@Sendable () -> Void)?) {
         hostWorkRegistry.observeTransfers(notify)
-        mailbox?.observeReplyAccepts(notify)
+        mailbox?.observeReplySettleChanges(notify)
     }
 }
 
