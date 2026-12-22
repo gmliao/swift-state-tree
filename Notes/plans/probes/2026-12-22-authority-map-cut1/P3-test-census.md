@@ -1,6 +1,6 @@
 # P3-test-census
 
-Revision 0.3, §5.7: which existing tests touch the mechanisms that cut 1 (wide scope) removes. Read at #1740's head `8e3d2d459` (`git grep` and `git show` on that commit). This is a source census, not a run: a read-only search pass, with five of its anchors checked by hand (`TransportAdapterRegisterSessionTests.swift:1585`, `JoinAttemptLifecycleTests.swift:73`, `KeeperJoinFlowTests.swift:1217`, `TakeoverRetiresOldSessionTests.swift:772`, `HeldLeaveResolverLaneTests.swift:81`; all five hold the named test). Rerun at 1b's base: line numbers move. The hand-checked anchors and a file count per mechanism are re-checked by `P3-test-census.py` (output `P3-test-census.out`).
+Revision 0.3, §5.7: which existing tests touch the mechanisms that cut 1 (wide scope) removes. Read at #1740's head `8e3d2d459`; the checker reran at #1740's merge commit `3f0c0e4c7` with the same results (revision 0.4) (`git grep` and `git show` on that commit). This is a source census, not a run: a read-only search pass, with five of its anchors checked by hand (`TransportAdapterRegisterSessionTests.swift:1585`, `JoinAttemptLifecycleTests.swift:73`, `KeeperJoinFlowTests.swift:1217`, `TakeoverRetiresOldSessionTests.swift:772`, `HeldLeaveResolverLaneTests.swift:81`; all five hold the named test). Rerun at 1b's base: line numbers move. The hand-checked anchors and a file count per mechanism are re-checked by `P3-test-census.py` (output `P3-test-census.out`).
 
 **Classes:**
 - **R** pins the mechanism itself. It is rewritten when the mechanism goes.

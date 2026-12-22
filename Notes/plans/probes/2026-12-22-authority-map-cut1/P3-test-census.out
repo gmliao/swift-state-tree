@@ -1,4 +1,4 @@
-# commit 8e3d2d4597448c5c2456e07e8cfd5ffd00f5fc67 · Python 3.14.5
+# commit 3f0c0e4c718778a50cfd8059531940583fde223a · Python 3.14.5
 ok Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift:1585 'D13: every settle evaluation'
 ok Tests/SwiftStateTreeTransportTests/JoinAttemptLifecycleTests.swift:73 'expire at ledgerRead times out'
 ok Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift:1217 "v2: a void set after a mail step's scan"

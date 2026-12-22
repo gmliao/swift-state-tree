@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P3's hand-checked anchors and per-mechanism file counts, at #1740's head (see P3-test-census.md)."""
 import subprocess, sys
-C = "8e3d2d4597448c5c2456e07e8cfd5ffd00f5fc67"
+C = "3f0c0e4c718778a50cfd8059531940583fde223a"
 def show(path): return subprocess.run(["git", "show", f"{C}:{path}"], capture_output=True, text=True, check=True).stdout.splitlines()
 ANCHORS = [
     ("Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift", 1585, "D13: every settle evaluation"),
