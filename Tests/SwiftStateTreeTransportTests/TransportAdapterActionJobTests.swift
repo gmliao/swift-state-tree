@@ -937,3 +937,39 @@ extension TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 2))
     }
 }
+
+#if !DEBUG
+extension TransportAdapterActionJobTests {
+    /// #1729: a pending submission steps with its action's key dead, so its reader can't be filed.
+    /// No order of events does that, so the test drops the key from the core by hand, and only in
+    /// release: a debug build stops at the assertion. The keeper's slot stays unread, as nothing
+    /// is left to read it. Mutant: return without the answer, or without retiring the action.
+    @Test("Release: a pending action whose reader can't be filed answers its client with one failure and leaves no record",
+          arguments: [false, true])
+    func unfiledReaderAnswersWithAFailure(connectionEnded: Bool) async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let readers = HoldRegistry<TransportAdapterHoldPoint>()
+        await f.adapter.installHolds(readers.hook)
+        let key = AdapterJobGates.freshKey(), submitted = HeldGate(), s1 = s1
+        defer { submitted.open(); AdapterJobGates.gate(key).open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobHeldAction(key: key), from: s1) }
+        try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        let ids = await f.adapter.actionIDs(of: s1)
+        try #require(ids.count == 1, "control: A isn't the session's one action")
+        if connectionEnded { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        try #require(await f.adapter.dropKeyKeepingItsRequestsForTesting(.action(ids[0])), "control: A's key wasn't live")
+
+        submitted.open()
+        try await bounded("the send") { try await sending.value }
+        #expect(await f.answers(for: s1) == (connectionEnded ? [] : ["error:A"]))
+        #expect(await f.adapter.staleActionAnswersDropped == 0, "the step answered an ended connection")
+        #expect(await f.adapter.actionTablesEmpty(), "the action's record was left over")
+        #expect(readers.arrivalCount(at: .actionResponse) == 0, "control: a reader was filed")
+        AdapterJobGates.gate(key).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+        #expect(await f.answers(for: s1) == (connectionEnded ? [] : ["error:A"]), "a second answer")
+    }
+}
+#endif

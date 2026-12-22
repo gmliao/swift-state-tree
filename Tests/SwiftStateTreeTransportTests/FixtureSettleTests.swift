@@ -358,3 +358,13 @@ extension TurnDomain {
     }
 }
 #endif
+
+#if !DEBUG
+extension TransportAdapter {
+    /// Breaks the core's rule that a dead key has no open request: drops `key` and leaves its
+    /// requests open. False: the key wasn't live.
+    func dropKeyKeepingItsRequestsForTesting(_ key: AdapterMachine.Key) -> Bool {
+        core.rt.live.removeValue(forKey: key) != nil
+    }
+}
+#endif

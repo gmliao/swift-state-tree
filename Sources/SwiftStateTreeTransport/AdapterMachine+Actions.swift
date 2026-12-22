@@ -14,6 +14,9 @@ extension AdapterMachine {
         let start: ContinuousClock.Instant
     }
 
+    /// Answers a pending action whose reader wasn't filed (`.actionSubmitted`).
+    private struct ActionReaderNotFiled: Error {}
+
     @PlainData
     package struct ActionInstance {
         @PlainData
@@ -55,11 +58,16 @@ extension AdapterMachine {
                 actions[id]?.phase = .awaiting(sequence)
                 // Even an abandoned submission needs its slot read. Ending in this step
                 // launches the worker cancelled, so the keeper also cancels the job.
-                // The key is live here: a submission steps in this case only while its request is
-                // open (`TurnActor.complete`), and a key's end closes its requests. If that ever
-                // breaks, stop: nothing else reads the slot or answers the client.
-                let reader = turn.request(.actionAwait(id, context, sequence), for: .action(id))
-                precondition(reader != nil, "AdapterMachine: a pending action's reader wasn't filed (#1729)")
+                guard turn.request(.actionAwait(id, context, sequence), for: .action(id)) != nil else {
+                    // No order of events comes here: a submission steps only while its request is
+                    // open (`TurnActor.complete`), and a key's end closes its requests. If a later
+                    // change breaks that, debug builds stop. A release build loses this one action,
+                    // not every land on the server: its client gets a failure, under a key that is
+                    // live, and its record goes.
+                    assertionFailure("AdapterMachine: a pending action's reader wasn't filed (#1729)")
+                    answerAction(id, context, .failure(ActionReaderNotFiled()), for: .actionCompletions, &turn)
+                    return
+                }
                 if actions[id]?.connectionEnded == true { retireAction(id, &turn) }
             case .success(.completed(let response)):
                 answerAction(id, context, .success(response), &turn)
@@ -79,11 +87,12 @@ extension AdapterMachine {
 
     private mutating func answerAction(
         _ id: UInt64, _ context: ActionContext, _ outcome: Result<InputOutcome, any Error>,
-        _ turn: inout Turn<AdapterMachine>
+        for key: Key? = nil, _ turn: inout Turn<AdapterMachine>
     ) {
+        let key = key ?? .action(id)
         // Encoding itself can close the land's output gate. Fence it as well as the send.
-        if let instance = actions[id], !instance.connectionEnded, turn.isLive(.action(id)) {
-            turn.emit(.actionAnswer(context, outcome), for: .action(id))
+        if let instance = actions[id], !instance.connectionEnded, turn.isLive(key) {
+            turn.emit(.actionAnswer(context, outcome), for: key)
         }
         retireAction(id, &turn)
     }
