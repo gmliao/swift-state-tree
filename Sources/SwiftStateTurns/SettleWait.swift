@@ -46,6 +46,13 @@
     /// waits until the caller's timeout: `waitForSettle` has no bound of its own, and the caller
     /// (`KeeperTestPort.settle(within:)`) ends the wait by cancelling it.
     package var hasMail: Bool { core.mailbox.map { !$0.isEmpty } ?? false }
+    /// Whether an input whose key was released still waits to step (#546 1b-2): a batch steps at
+    /// most `maxReleasesPerBatch` of them, and a later batch the rest. True between two batches,
+    /// and inside one, where a step that changes nothing re-checks the settle waiters too. Each
+    /// batch's end re-checks them, so a check that waits on it is answered.
+    package var hasReleasedInput: Bool {
+        core.rt.releasable.contains { core.rt.held[$0] == nil && core.rt.parked[$0]?.isEmpty == false }
+    }
     /// Conversations' reply credits this core issued that its settle counts (#1736 §5.3): in
     /// transit, and replies posted and not yet taken. A credit the replier's step accepted is
     /// the replier's to settle (its live key, or its exemption for a request held for a tick).

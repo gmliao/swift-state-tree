@@ -9,13 +9,16 @@ import SwiftStateTurns
 extension KeeperModel {
     /// The keeper's settle check (D1), in one read of the core's view, in order: `ended` when the
     /// land's key isn't live; `frozen` in a debug freeze, even with work in flight; `settled` when
-    /// no mail waits in the core's mailbox, no input drain is scheduled, no sync work is
+    /// no mail waits in the core's mailbox, no released input waits for a later batch, no input drain is scheduled, no sync work is
     /// requested, no untracked effect is in flight unparked, no flow request is in flight
     /// unparked, and no teardown is pending; nil otherwise (keep waiting).
     ///
     /// Stored mail: any mail in the mailbox (a land failure's `landFailureSubmitted` or
     /// `landFailure`, a credited mail, any other) changes nothing the other counts read until a
     /// step takes it, and the settle's own check takes no mail (#1105).
+    ///
+    /// Released input: more joins released at once than one batch steps (the initialization's gate,
+    /// #546 1b-2) leave the rest in the core's queue, where no other count sees them.
     ///
     /// `teardownPending`: a drain was requested and hasn't started. The step that fails the land
     /// hands the teardown to an owner task, which sends `.drainStart` later; nothing else is
@@ -30,7 +33,7 @@ extension KeeperModel {
         guard view.isLive(.land) else { return .ended }
         let model = view.machine
         if model.debugFrozen { return .frozen }
-        guard !view.hasMail else { return nil }
+        guard !view.hasMail, !view.hasReleasedInput else { return nil }
         guard !model.inputDrainScheduled, model.requestedSyncWork == 0 else { return nil }
         guard !(model.drainRequested && model.drainPhase == .notStarted) else { return nil }
         // An untracked effect is at rest only when it is parked on a test gate.
