@@ -120,7 +120,14 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// runs each session's leave (no OnLeave, the land has failed) and closes it with 4016, and
     /// the hook returns once that is done. The stop's destroy joins this land's teardown. Built
     /// directly, without a hook, the adapter closes every session it holds.
+    ///
+    /// First of all, the membership ends (#1763). The keeper answers a leave whose OnLeave
+    /// resolver was running only at the land's end, and the land's end waits for this call. So
+    /// nothing this call waits for (a session's disconnect, a stop that was already waiting for
+    /// one) may wait for such a leave: every outstanding disconnect is answered `.ended` here.
+    /// The resolver's result is dropped, and the destroy may run before the resolver returns.
     public func landDidFail(_ failure: LandFailure) async {
+        _ = modelQuery("landFailedEndsMembership", .landFailedEndsMembership)
         if let landFailureHook, await landFailureHook() { return }
         await closeSessionsForLandFailure(failure)
     }

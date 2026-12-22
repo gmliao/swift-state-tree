@@ -264,6 +264,10 @@ package struct AdapterMachine: FlowHost {
         /// good (`endMembershipForLand`: every outstanding disconnect decided `.ended` once, its
         /// parked flow ended, no lane granted from here on); a second one does nothing more.
         case teardownEnds(failing: [SessionID], permanent: Bool)
+        /// The land failed (#1763), one step at the notice, before anything waits for a
+        /// disconnect: the membership ends for good (`endMembershipForLand`), so the teardown's
+        /// own permanent end does nothing more. `.done`.
+        case landFailedEndsMembership
         /// A terminal lag close (4010, 4011) and the session's close end, one step (#1711 r1):
         /// the lag record's close, then `AdapterSessions.closeEnd` and the inbound queue's end.
         /// `.closeEnds`, empty when the lag close didn't apply (untracked, or closing already).
@@ -737,6 +741,11 @@ package struct AdapterMachine: FlowHost {
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
+        case .landFailedEndsMembership:
+            endMembershipForLand(&turn)
+            drainLanes(&turn)
+            releaseSettledWaits(&turn)
+            return .done
         case let .teardownEnds(failing, permanent):
             if permanent { endMembershipForLand(&turn) }
             _ = sessions.apply(.endAllTickets)
