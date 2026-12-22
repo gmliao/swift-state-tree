@@ -98,6 +98,83 @@ struct JoinEndFailureTests {
         #expect(await h.land.keeper.playerCount() == 0)
     }
 
+    /// #1730 A4: a join the keeper refuses before its intake is never the keeper's, so its answer
+    /// is busy from the launch, through the refusal and the land's whole teardown, until it is
+    /// posted, and is released there once. The start commits before the failure: a start after the
+    /// land's permanent end is refused before any lane and has no answer work (#1740).
+    @Test("A join refused before intake: its answer is busy through the refusal and the land's end, and released at the post",
+          .resolverDeadlinesOff, .joinBudgetOff, arguments: RefusalBeforeIntake.allCases)
+    fileprivate func refusalBeforeIntakeTransfersTheAnswer(_ refusal: RefusalBeforeIntake) async throws {
+        let definition = Land("refused-before-intake", using: JoinEndFailureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+            if refusal == .failedInitialization {
+                Lifetime { OnInitialize().prepare { _, _ in JoinEndFailingInitResolver() } apply: { _, _, _ in } }
+            }
+        }
+        let initialization = JoinEndFailingInitResolver.gate
+        let intake = TestGate(), refused = TestGate(), posting = TestGate()
+        defer { initialization.open(); intake.open(); refused.open(); posting.open() }
+        // Built raw: the harness's init awaits the initialization, which this row holds and fails.
+        let transport = RecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: JoinEndFailureState()) // keeper-entry: allow the row holds and fails the initialization the harness awaits
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "refused-before-intake") // keeper-entry: allow the row holds and fails the initialization the harness awaits
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        await keeper.installHolds(HoldRegistry.at(.join) { await intake.arrive() })
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcomeBeforeReturn) { await refused.arrive() }
+            .on(.joinAnswerStep) { await posting.arrive() }.hook)
+        let session = SessionID("s"), client = ClientID("c")
+        await adapter.onConnect(sessionID: session, clientID: client)
+        let join = Task {
+            try await adapter.admitJoin( // keeper-entry: allow a raw join refused before the keeper's intake
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "refused-before-intake"))
+        }
+        // The start committed and the join is in the keeper, before its intake.
+        switch refusal {
+        case .failedInitialization:
+            try #require(await initialization.waitForArrivals(1), "OnInitialize's resolver never ran")
+            try #require(await keeper.waitForInitializationWaitersForTesting(1), "the join never waited for the initialization")
+        case .closedIntake:
+            try #require(await intake.waitForArrivals(1), "the join never reached the keeper's facade")
+        }
+        let launched = await adapter.hostWork
+        #expect(launched.outstanding == 1)
+        #expect(launched[.joinAnswer].busy == 1, "exempt before the keeper took the join")
+
+        switch refusal {
+        case .failedInitialization:
+            initialization.open()
+        case .closedIntake:
+            await keeper.failLandForTesting(LandFailure(kind: .responseEncode, detail: "probe", position: LandFailurePosition(stage: .actionResponse)))
+            intake.open()
+        }
+        try #require(await refused.waitForArrivals(1), "the refusal never reached the adapter")
+        // The land's end runs to its end while the answer is held: it doesn't release the work.
+        try #require(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the teardown never ended")
+        #expect(await AdapterTestPort(adapter: adapter).membershipEnded)
+        let transit = await adapter.hostWork
+        #expect(transit.outstanding == 1)
+        #expect(transit[.joinAnswer].busy == 1)
+        #expect(transit.progress == launched.progress + 1, "the refusal is the answer's one transfer")
+
+        refused.open()
+        try #require(await posting.waitForArrivals(1))
+        let beforePost = await adapter.hostWork
+        #expect(beforePost[.joinAnswer].outstanding == 1, "released before the answer was posted")
+        #expect(beforePost.progress == transit.progress)
+        posting.open()
+        let answer = CallerAnswer(await join.result)
+        #expect(await adapter.hostWork[.joinAnswer].outstanding == 0)
+        #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
+        #expect(await adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        if refusal == .failedInitialization {
+            #expect(intake.arrivalCount == 0, "the join passed the failed initialization")
+        }
+    }
+
     /// Review M-1 on #1588: a user's error of a standard-library type (`DecodingError`) from
     /// CanJoin reaches the caller unchanged, as on main; the census of framework errors doesn't
     /// count it as the framework's (it counted every `Swift.` type before the fix).
@@ -218,6 +295,25 @@ private struct JoinEndResolverBoom: Error {}
 struct JoinEndThrowingResolver: ContextResolver {
     typealias Output = JoinEndThrowingOutput
     static func resolve(ctx: ResolverContext) async throws -> JoinEndThrowingOutput { throw JoinEndResolverBoom() }
+}
+
+/// Where the keeper refuses a join before its `.join` input is taken (#1730 A4).
+private enum RefusalBeforeIntake: CaseIterable, Sendable { case failedInitialization, closedIntake }
+
+@PlainData
+struct JoinEndInitOutput: ResolverOutput {}
+
+/// An OnInitialize resolver that waits at the gate, then throws: the initialization fails.
+/// The gate is one case's: `.failedInitialization` runs once.
+@PlainData
+struct JoinEndFailingInitResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = JoinEndInitOutput
+    static let gate = TestGate()
+    func resolve(_ deps: NoServices) async throws -> JoinEndInitOutput {
+        await Self.gate.arrive()
+        throw JoinEndResolverBoom()
+    }
 }
 
 private final class CensusMisses: @unchecked Sendable {
