@@ -244,10 +244,10 @@ extension DifferentialHarness {
             let result = try await DiffRun.make(scenario, cell: DiffCell(sync: .inTurn, encoding: .json, land: .tickless)).execute()
             // Outputs planned since A2's join began, at each drain after a pass: "1" after the
             // kicked leave's pass (its phase planned B's output, A2's OnJoin phase hadn't run),
-            // then "2" after the OnJoin pass. A drain only after the OnJoin pass reads "2" alone.
+            // then "2" after the OnJoin pass. Later passes add more drains, so only the first two
+            // are read: a drain only after the OnJoin pass would read "2" first.
             let drains = between.all
-            let leave = drains.firstIndex(of: "1"), onJoin = drains.firstIndex(of: "2")
-            #expect(leave != nil && onJoin != nil && leave! < onJoin!, "no writer drain between the takeover's leave and OnJoin passes: \(drains)")
+            #expect(Array(drains.prefix(2)) == ["1", "2"], "no writer drain between the takeover's leave and OnJoin passes: \(drains)")
             #expect(result.diagnostics.syncPhasesDeferredByBackPressure == 0, "\(result.diagnostics.summary)")
         }
 
