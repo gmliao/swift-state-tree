@@ -142,6 +142,8 @@ enum DiffDrainSite: Hashable, Sendable {
     case keeperLeave
     /// A join's sync request, before the keeper's join sync turn.
     case joinSyncRequest
+    /// Between two passes of a tickless land's input drain, at the keeper's `.turnRecord` (#1785).
+    case inputPass
 }
 
 /// A run's counters that depend on timing, reported beside a cell's differences (#908).
@@ -308,6 +310,23 @@ final class DiffRun: @unchecked Sendable {
             }
         }
         run.holds.keeper.on(.leave) { await settle(.keeperLeave) }
+        // A takeover's kicked leave and the new join's OnJoin are two passes of one input drain
+        // inside the keeper, each with its own in-turn sync phase, and none of the waits above
+        // sits between them: with the leave's frames still in the writer, the OnJoin pass's phase
+        // was deferred (#1785). A live keeper's drain takes `.turnRecord` between its passes (the
+        // pass's record enqueued, not yet taken), so the writer drains there too. Only the writer:
+        // the keeper's input drain can't be idle inside one of its own passes. Tickless only: a
+        // tick land's phases run in the ticks the harness steps, after `.tick`'s drain.
+        if landIsTickless {
+            run.holds.keeper.on(.turnRecord) { [weak run] in
+                do {
+                    if let run, let observer = run.drainObserverForTesting { await observer(run, .inputPass) }
+                    try await bounded("the writer's sync-cycle drain between input passes") { await writer.waitForSyncCycleDrain() }
+                } catch {
+                    run?.recordHoldBodyFailure("\(error)")
+                }
+            }
+        }
         run.holds.adapter.on(.joinSyncRequested) { await settle(.joinSyncRequest) }
         await container.keeper.installHolds(run.holds.keeper.hook)
         server.stopFlightsForTesting.onAfterSessionsClosedForTesting { [holds = run.holds] _ in
