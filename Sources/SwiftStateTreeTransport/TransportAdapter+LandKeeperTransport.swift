@@ -140,6 +140,10 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         // answered `.ended` before the ticket sweep, the timer's stop and the first await.
         endSessionTicketsForTeardown(permanent: true)
         stopSyncLagTimer()
+        #if DEBUG
+        // A row's reply-wake hook goes with the land (#546 cut 1, 1c-3): nothing of it outlives the row.
+        removeJoinReplyWakeHoldsAtLandEnd()
+        #endif
         await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
         await onLandDestroyedCallback?()
         // A transport of this land only (not a shared one, whose delegate is the router) holds

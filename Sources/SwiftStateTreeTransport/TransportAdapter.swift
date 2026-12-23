@@ -227,20 +227,21 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         precondition(joinReplyWakeHoldsInstalled || core.hooks.onEdgeWakeHoldForTesting == nil,
                      "installHolds on a mail-mode adapter replaces a wake hold the test set earlier: set it after installHolds")
         joinReplyWakeHoldsInstalled = true
-        let holds = holds
-        let waiting: @Sendable () -> Int = {
-            mailbox.queuedCountForTesting { mail in
-                if case .attemptReplied(_, .join) = mail { return true }
-                return false
-            }
-        }
+        // Nothing here outlives the row (#546 cut 1, 1c-3): the hook sits in the core's hooks
+        // until it is taken out, so it holds the adapter and its mailbox only weakly, and a wake
+        // reads the adapter's holds when it runs, never a copy kept with the hook. A strong
+        // capture kept a finished row's keeper and recorder alive (its spool file stayed,
+        // `recipientlessPlanSeedsEveryField`, `aFinishedRunReleasesItsRecorder`). The land's end
+        // takes the hook out (`removeJoinReplyWakeHoldsAtLandEnd`).
         // The hook can't decline a wake (its type returns a closure, not an optional), so a wake
         // with no join reply waiting awaits an empty closure: one hop off the actor more than a
         // run without holds.
-        core.hooks.onEdgeWakeHoldForTesting = {
-            guard waiting() > 0 else { return {} }
-            return { [weak self] in
-                guard let self else { return }
+        core.hooks.onEdgeWakeHoldForTesting = { [weak self, weak mailbox] in
+            guard let mailbox, Self.joinRepliesWaiting(in: mailbox) > 0 else { return {} }
+            return { [weak self, weak mailbox] in
+                guard let self, let mailbox else { return }
+                let holds = await self.holds
+                let waiting = { Self.joinRepliesWaiting(in: mailbox) }
                 // The answer's work for a settle (`HostWorkCategory.joinReplyWake`): busy while
                 // held, at rest while a row's `parked` hold parks it, ended with the wake.
                 let work = await self.beginHostWork(category: .joinReplyWake)
@@ -262,6 +263,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 await holds.at(.joinReplyWakeEnded)
             }
         }
+    }
+
+    /// The join replies waiting in `mailbox` (tests).
+    private static func joinRepliesWaiting(in mailbox: TurnMailbox<AdapterMachine.Mail>) -> Int {
+        mailbox.queuedCountForTesting { mail in
+            if case .attemptReplied(_, .join) = mail { return true }
+            return false
+        }
+    }
+
+    /// The land has ended: the reply-wake hook goes with it, if this adapter set it.
+    func removeJoinReplyWakeHoldsAtLandEnd() {
+        installJoinReplyWakeHolds(false)
     }
     #endif
 
