@@ -76,8 +76,15 @@ private actor TimeoutConnection: WebSocketConnection {
         joinResponseWaiters.removeValue(forKey: id)?.resume(returning: false)
     }
 
-    func close() async throws {
+    /// Close codes, in order: 1000 for a plain `close()`.
+    private(set) var closeCodes: [UInt16] = []
+
+    func close() async throws { await noteClose(1000) }
+    func close(with close: SessionClose) async throws { await noteClose(close.code) }
+
+    private func noteClose(_ code: UInt16) async {
         closed = true
+        closeCodes.append(code)
         await closeSignal.arrive()
     }
 
@@ -225,6 +232,29 @@ private struct TimeoutHarness {
 
 @Suite("LandRouter: the end-to-end join budget (#104)", .timeLimit(.minutes(2)))
 struct LandRouterJoinTimeoutTests {
+    /// By mail the budget's end is the join's answer, at once: on a land that waits for its tick, on a
+    /// frozen one, and with a resolver held (the maintainer, 2026-12-23, #1329). One JOIN_DENIED and the
+    /// close; what the land does `later` brings nothing more, and nothing of the join is left.
+    private func expectToldAtOnce(
+        _ h: TimeoutHarness, _ connection: TimeoutConnection, _ join: Task<Void, Never>, later: () async throws -> Void
+    ) async throws {
+        #expect(await withinHangBound { await join.value }, "the client wasn't told when its budget ran out")
+        await h.expectTimedOut(connection, .admission)
+        let told = await connection.frames
+        try await later()
+        let settled = await h.fixture.settle()
+        #expect(settled.isSettled, "\(settled)")
+        let after = await connection.frames
+        #expect(after == told, "told again later: \(after.map { String(decoding: $0, as: UTF8.self) })")
+        let codes = await connection.closeCodes
+        #expect(codes == [1000])
+        #expect(await h.players.isEmpty, "the voided join inserted its player")
+        let adapter = h.container.transportAdapter
+        let left = await adapter.sessionsRead { "attempts \($0.joinAttempts.count), joining \($0.joining.count), records \($0.attempts.records.count)" }
+        let tables = await adapter.joinHostTablesForTesting()
+        #expect(left == "attempts 0, joining 0, records 0" && tables == "", "left behind: \(left); \(tables)")
+    }
+
     /// Holds the budget's timer before its check, and the join at `point`; returns both gates.
     private func holdTimer(_ h: TimeoutHarness, andRouterAt point: LandRouterHoldPoint) async -> (timer: TestGate, join: TestGate) {
         let timer = TestGate(), join = TestGate()
@@ -747,7 +777,7 @@ struct LandRouterJoinTimeoutTests {
     /// #954 5c: on the join flow a tick land's join commits at the land's next tick, and the
     /// budget is the one bound on that wait. Its expiry voids the keeper's join, which sees the
     /// void at its input turn: the client gets JOIN_DENIED at that tick, not before, and no
-    /// player is inserted.
+    /// player is inserted. By mail the client is told at once (`expectToldAtOnce`).
     /// r29c-2 (#546 B3-3d 1c, rev 12.1): the expiry at `keeperStarted` ends the attempt under
     /// its lock and wakes the keeper; it never cancels the join's task (zero cancel handlers).
     @Test(
@@ -775,6 +805,10 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
         #expect(await left.waitForArrivals(1))
+        if h.container.transportAdapter.membershipChannel == .mail {
+            try await expectToldAtOnce(h, connection, join) { await keeper.stepTickOnce() } // keeper-entry: allow the router's land manager built this keeper; the row steps its tick
+            return
+        }
         let afterExpiry = await h.fixture.settle()
         #expect(afterExpiry.isSettled, "\(afterExpiry)")
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the cancel was answered before the tick")
@@ -789,10 +823,11 @@ struct LandRouterJoinTimeoutTests {
         #expect(keeper.testPort.joinTaskCancels == 0, "the budget requested a cancel of the join")
     }
 
-    /// #1329, item 1 (#179, decision a): a debug freeze stops the ticks, and the budget's expiry
+    /// #1329, item 1 (its comment of 2026-12-12): a debug freeze stops the ticks, and the budget's expiry
     /// is seen by the keeper only when the land next steps. So while the land stays frozen the
     /// client gets nothing and its session stays open; after the resume, the next tick answers
-    /// JOIN_DENIED and closes it. No player is inserted.
+    /// JOIN_DENIED and closes it. No player is inserted. By mail the client is told at once, while the
+    /// land is frozen.
     @Test("Tick land, frozen: the budget voids the join, but the client is answered only after the resume and a tick")
     func frozenLandAnswersAfterTheResume() async throws {
         let h = try await TimeoutHarness.make(budget: short, tick: true)
@@ -821,6 +856,13 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
         #expect(await left.waitForArrivals(1))
+        if h.container.transportAdapter.membershipChannel == .mail {
+            try await expectToldAtOnce(h, connection, join) {
+                await keeper.debugResume(generation: 1)
+                await keeper.stepTickOnce() // keeper-entry: allow the router's land manager built this keeper; the row steps its tick
+            }
+            return
+        }
         // A frozen keeper ends a full settle at once (`.frozen`), so the executors and the
         // adapter's core are settled on their own: a frame sent while frozen is on the connection
         // when the row reads it empty.
@@ -839,9 +881,10 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.players.isEmpty, "the voided join committed after the resume")
     }
 
-    /// #1329, item 1 (#179, decision a): the budget runs out while the join's OnJoin resolver is
+    /// #1329, item 1 (its comment of 2026-12-12): the budget runs out while the join's OnJoin resolver is
     /// held. The keeper sees the void only when the join's turn runs after the resolver: while it
-    /// is held the client gets nothing; after it returns, JOIN_DENIED and the close.
+    /// is held the client gets nothing; after it returns, JOIN_DENIED and the close. By mail the client is
+    /// told at once, while the resolver is held.
     @Test("A held OnJoin resolver: the budget voids the join, but the client is answered only after the resolver returns")
     func heldResolverAnswersAfterItReturns() async throws {
         let h = try await TimeoutHarness.make(budget: short, heldResolver: true)
@@ -861,6 +904,10 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
         #expect(await left.waitForArrivals(1))
+        if h.container.transportAdapter.membershipChannel == .mail {
+            try await expectToldAtOnce(h, connection, join) { resolver.open() }
+            return
+        }
         #expect(await connection.frames.isEmpty, "the client was answered while the resolver was held")
         #expect(!(await connection.closed), "the session was closed while the resolver was held")
 
