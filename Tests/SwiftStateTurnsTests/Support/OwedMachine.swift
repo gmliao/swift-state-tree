@@ -120,7 +120,6 @@ actor OwedActor: TurnActor {
     private(set) var seenInHook: [[String]] = []
 
     /// #1743: a hold on the owed hand-off.
-    nonisolated let owedHold = OwedHold()
     /// #1743: per non-empty hand-off, the settle and quiescence waiters registered at it.
     private(set) var waitersAtHandOff: [String] = []
     /// #1743: the next non-empty hand-off begins a host work item and keeps it open.
@@ -162,8 +161,6 @@ actor OwedActor: TurnActor {
         for command in owed { fixture.open("owed \(command)") }
         // #1743: the waiters still registered when a non-empty list is handed off.
         if !owed.isEmpty { waitersAtHandOff.append("settle=\(core.settleWaiters.count) quiescence=\(core.quiescenceWaiters.count)") }
-        // #1743: the first non-empty hand-off blocks this actor's thread until released.
-        if !owed.isEmpty { owedHold.holdIfArmed(fixture) }
         // #1743: a command that launches host work (as a join answer's owed Task does).
         if !owed.isEmpty, beginsHostWorkInRunOwed {
             beginsHostWorkInRunOwed = false

@@ -1,0 +1,5 @@
+# scripts/check-blocking-waits.py: <count> <file>  # <reason>, one line per file (#1721). It can only shrink.
+2 Tests/SwiftStateTreeTests/ActionJobTests.swift  # `beforeRaceWaitForTesting` blocks the job's pool thread (synchronous hook) until the canceller settles the race; needs >= 2 pool threads (#1077). Needs an async hook in Sources (#1780)
+1 Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift  # the join report blocks the keeper's pool thread up to 500 ms for a teardown that must not start in the step; with one pool thread it can't detect one. Needs a synchronous read of the keeper's launched flow requests in Sources (#1780)
+2 Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift  # a probe blocks the keeper's pool thread until a Task it spawned starts (fails the row at 10 s); needs >= 2 pool threads. Needs a synchronous input post in Sources (#1780)
+1 Tests/SwiftStateTurnsTests/MailCreditTests.swift  # StartBarrier: concurrentPerform from the test's thread; whether its other party always gets a non-pool worker is unproven (#1721)
