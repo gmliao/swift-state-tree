@@ -24,6 +24,8 @@ package actor RecordingConnection: WebSocketConnection {
     /// The close's reason: empty for `close()`, the given one for `close(with:)`.
     package private(set) var closeReason: String?
     package private(set) var closed = false
+    /// Every close it was asked for, by code, in order: a connection gets one (#1788).
+    package private(set) var closes: [UInt16] = []
     private var frameWaiters: [Int: FrameWaiter] = [:]
     private var closeWaiters: [Int: CheckedContinuation<Bool, Never>] = [:]
     private var nextWaiterID = 0
@@ -46,6 +48,7 @@ package actor RecordingConnection: WebSocketConnection {
         closed = true
         closeCode = 1000
         closeReason = ""
+        closes.append(1000)
         resumeCloseWaiters()
     }
 
@@ -53,6 +56,7 @@ package actor RecordingConnection: WebSocketConnection {
         closed = true
         closeCode = close.code
         closeReason = close.reason
+        closes.append(close.code)
         resumeCloseWaiters()
     }
 
