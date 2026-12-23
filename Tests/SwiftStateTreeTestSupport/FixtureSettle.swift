@@ -92,6 +92,8 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
 
     package var afterDeliveryWait: (@Sendable () async -> Void)?
     package var afterMarkers: (@Sendable () async -> Void)?
+    /// In the first pass's final read, after the keeper's core and before the adapter's.
+    package var betweenFinalReads: (@Sendable () async -> Void)?
 
     package init(_ cores: FixtureCores<State>) { self.cores = cores }
 
@@ -113,6 +115,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
         for pass in 1...maxPasses {
             let generation = await cores.keeper.domain.deferredWork.generation
             let progress = await cores.adapterPort?.joinWork.progress
+            let requests = await cores.adapterPort?.attemptRequestsMade
             guard await within(bound, { await cores.keeper.domain.waitForDelivery() }) else {
                 return .hung(notIdle: ["deferred batches"])
             }
@@ -127,6 +130,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             if let stop = await settleAdapter(bound) { return stop }
             guard await cores.keeper.domain.deferredWork.generation == generation else { continue }
             guard await cores.adapterPort?.joinWork.progress == progress else { continue }
+            guard await cores.adapterPort?.attemptRequestsMade == requests else { continue }
             return .settled(passes: pass)
         }
         return .hung(notIdle: ["cores"])
@@ -139,6 +143,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             // delivery advance the generation, even if the queue is idle again.
             let generation = await domain.deferredWork.generation
             let joinProgress = await cores.adapterPort?.joinWork.progress
+            let requests = await cores.adapterPort?.attemptRequestsMade
             guard await within(bound, { await domain.waitForDelivery() }) else {
                 return .hung(notIdle: ["deferred batches"])
             }
@@ -160,8 +165,11 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             // The final read: nothing reached an executor since, and both cores settle at once.
             guard await cores.inFlight.isIdle else { continue }
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }
+            if pass == 1 { await betweenFinalReads?() }
             if let stop = await settleAdapter(bound) { return stop }
             guard await cores.inFlight.isIdle else { continue }
+            // The adapter sent the keeper a request since: the keeper may work on it now.
+            guard await cores.adapterPort?.attemptRequestsMade == requests else { continue }
             // A drained batch may have launched work on an executor we already checked.
             guard await domain.deferredWork.generation == generation else { continue }
             guard await cores.adapterPort?.joinWork.progress == joinProgress else { continue }

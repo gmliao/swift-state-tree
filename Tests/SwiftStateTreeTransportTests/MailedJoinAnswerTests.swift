@@ -5,10 +5,13 @@
 import SwiftStateTurns
 import Testing
 
+private let success = AttemptSuccess(entry: Epoch(rawValue: 4), player: PlayerID("p1"), slot: 3, requestSync: true)
+
 @Suite("#546 1c-2: a mail-mode attempt's answer to its caller")
 struct MailedJoinAnswerTests {
     @Test("each answer kind maps to one caller answer", arguments: [
-        (AttemptAnswer.success(Epoch(rawValue: 4)), MailedJoinAnswer.bind(Epoch(rawValue: 4))),
+        (AttemptAnswer.success(success), MailedJoinAnswer.bind(success)),
+        (.timedOut, .failure(.timedOut)),
         (.denied(reason: "full"), .none),
         (.stale, .none),
         (.refused(.join(.roomIsFull)), .failure(.join(.roomIsFull))),

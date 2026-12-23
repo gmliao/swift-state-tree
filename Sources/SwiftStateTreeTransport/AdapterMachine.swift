@@ -40,6 +40,11 @@ package struct AdapterMachine: FlowHost {
         /// What a step of the attempt records decided, in order (#546 cut 1, 1c-2): J's and E's
         /// posts, the router's answers. Only a mail-mode land owes it.
         case attempts(AttemptCommands, undone: UndoneAdmission?)
+        /// A mail-mode disconnect's commit (#546 cut 1, A2): the host's cleanup of the session's end
+        /// and the ends' posts, then one task for the lines and the failed waiter.
+        case mailedDetach(MailedDetach)
+        /// Mail-mode disconnects whose ends' replies all came: each caller's answer, after its line.
+        case disconnectsDone([DisconnectDone])
     }
 
     package enum Input: Sendable {
@@ -200,6 +205,10 @@ package struct AdapterMachine: FlowHost {
         /// that writes this shared object is the interim until 1c, which gives the attempt's
         /// stage its one writer in the adapter's record.
         case joinBudgetExpired(SessionID, JoinAttemptEnd)
+        /// The same on a mail-mode land (#546 cut 1, A5): decided from the adapter's own records.
+        /// `startKey`: the attempt's, nil before its admission arrived. `admissionInFlight`: the
+        /// router's attempt number, when it has called `admitJoin`.
+        case mailedJoinBudgetExpired(SessionID, startKey: UInt64?, admissionInFlight: UInt64?)
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
         /// A session's firstSync committed: its tracking starts.
@@ -441,7 +450,8 @@ package struct AdapterMachine: FlowHost {
     package var freedSessionLanes: [SessionID] = []
     /// Whether an exit freed the `.membership` lane; drained with the session lanes.
     package var landLaneFreed: Bool = false
-    /// The land's permanent end (plan D6): set once by `.teardownEnds(permanent: true)`, never cleared. No lane is
+    /// The land's end for the adapter (plan D6), never cleared: its permanent end
+    /// (`.teardownEnds(permanent: true)`), its failure, or, in mail mode, its abandonment. No lane is
     /// granted and no membership item but a join's start is admitted after it.
     package var membershipEnded: Bool = false
     /// Steps that latched `membershipEnded` (plan D18c's witness: one, however many deliveries).
@@ -692,8 +702,9 @@ package struct AdapterMachine: FlowHost {
     }
 
     /// A session's close end and its inbound queue's, whose dropped frames the facts carry.
-    private mutating func endForClose(_ session: SessionID) -> CloseEndFacts {
+    private mutating func endForClose(_ session: SessionID, _ turn: inout Turn<AdapterMachine>) -> CloseEndFacts {
         var facts = sessions.closeEnd(session)
+        endClosedAttempt(session, facts.cancelKey, &turn)
         facts.inboundDropped = endInboundQueue(session)
         return facts
     }
@@ -703,6 +714,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case let .joinBudgetExpired(session, end):
             return .joinBudget(joinBudgetExpired(session, end, &turn))
+        case let .mailedJoinBudgetExpired(session, startKey, admission):
+            return .joinBudget(mailedJoinBudgetExpired(session, startKey: startKey, admissionInFlight: admission, &turn))
         case let .endSuperseded(session, prebuiltDenial, owedKey, arm):
             // The supersede's whole end, one step (#546 B3-1c PR 1 commit 4c): the unbind, the
             // session's own state and its owed answer (`AdapterSessions.endSession`), its flip
@@ -719,6 +732,7 @@ package struct AdapterMachine: FlowHost {
             facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
             facts.actionsEnded = endActions(session, &turn)
+            endRemovedEntry(session, facts, .superseded, &turn)
             turn.owe(.supersedeClose(session, generation: facts.closeGeneration, denial: denial))
             return .sessionEnded(facts)
         case .waiterCountForTesting(let key):
@@ -745,10 +759,10 @@ package struct AdapterMachine: FlowHost {
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
         case .closeEnds(let named):
-            return .closeEnds(named.map { endForClose($0) })
+            return .closeEnds(named.map { endForClose($0, &turn) })
         case .landFailed:
             let targets = Set(sessions.clients.keys).union(sessions.players.keys).sorted { $0.rawValue < $1.rawValue }
-            let ends = targets.map { endForClose($0) }
+            let ends = targets.map { endForClose($0, &turn) }
             guard !ends.isEmpty else { return .landFailed([], ticket: nil) }
             landFailureCloses += 1
             turn.owe(.landFailureClose(LandFailureClosePlan(
@@ -763,30 +777,35 @@ package struct AdapterMachine: FlowHost {
             }
             guard var facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
             facts.inboundDropped = dropped
+            endClosedAttempt(s, facts.cancelKey, &turn)
             turn.owe(.finalClose(s, generation: facts.generation, frame: facts.wasEnded ? nil : frame, spec))
             return .finalFrame(facts)
         case .writersDropped(let dropped):
             return .closeEnds(dropped.map { s in
                 let facts = sessions.writerDropEnd(s)
+                endClosedAttempt(s, facts.cancelKey, &turn)
                 turn.owe(.droppedWriterClose(s))
                 return facts
             })
         case let .lagCloseEnd(s, code, at):
             guard case .applied(true) = answerLag(.lagClose(s, code: code, at: at), &turn) else { return .closeEnds([]) }
-            return .closeEnds([endForClose(s)])
+            return .closeEnds([endForClose(s, &turn)])
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
         case .landFailedEndsMembership:
             endMembershipForLand(&turn)
+            // From here nothing waits for that keeper, a join in flight included (O5).
+            endAttemptsForLand(&turn)
             drainLanes(&turn)
             releaseSettledWaits(&turn)
             return .done
         case let .teardownEnds(failing, permanent):
-            if permanent { endMembershipForLand(&turn) }
+            // In mail mode the abandoned form too: its keeper hangs, so no reply will come for a
+            // disconnect that waits for one.
+            if permanent || sessions.mailMembership { endMembershipForLand(&turn) }
             // Both forms, before the tickets go: every attempt in flight is answered here.
-            let ended = sessions.endAttemptsForLand()
-            if !ended.effects.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
+            endAttemptsForLand(&turn)
             _ = sessions.apply(.endAllTickets)
             endMembershipEpoch(&turn)
             lag.removeAll()
@@ -807,6 +826,8 @@ package struct AdapterMachine: FlowHost {
             // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
             // no second entry after the step.
             facts.actionsEnded = endActions(s, &turn)
+            // Guarded by an entry: the host removed the player.
+            if entry != nil { endRemovedEntry(s, facts, .removedByHost, &turn) }
             return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
@@ -913,6 +934,16 @@ package struct AdapterMachine: FlowHost {
 }
 
 extension AdapterMachine {
+    /// The land's end for the attempts in flight (`AdapterSessions.endAttemptsForLand`), with the
+    /// flip timers of the waiters it failed.
+    mutating func endAttemptsForLand(_ turn: inout Turn<AdapterMachine>) {
+        let ended = sessions.endAttemptsForLand()
+        for flip in ended.failedFlips {
+            if let arm = flipArms.removeValue(forKey: flip.session), turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+        }
+        if !ended.effects.isEmpty || !ended.failedFlips.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
+    }
+
     /// The step of the keeper's reply to an attempt's message (#546 cut 1, 1c-2): the ledger's
     /// answer, the undo of an admission that isn't bound, and, at an end's reply, the clear of a
     /// player with no session left. Everything it reads is in the model.
@@ -925,10 +956,11 @@ extension AdapterMachine {
             switch undo {
             case .none: break
             case .unbind:
+                let before = sessions.membershipFacts(session)
                 sessions.unbindAdmission(session, plain)
                 let dropped = endInboundQueue(session)
                 lag.removeValue(forKey: session)
-                undone = UndoneAdmission(session: session, startKey: plain.startKey, undo: undo, facts: nil, inboundDropped: dropped)
+                undone = UndoneAdmission(session: session, startKey: plain.startKey, undo: undo, facts: before, inboundDropped: dropped)
             case .wholeSession:
                 var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false, clearsInboundClosed: true)
                 facts?.inboundDropped = endInboundQueue(session)
@@ -942,6 +974,7 @@ extension AdapterMachine {
             _ = sessions.apply(.releaseSlotIfUnused(plain.requestedPlayer, endingAttemptOf: nil))
         }
         if !commands.effects.isEmpty || undone != nil { turn.owe(.attempts(commands, undone: undone)) }
+        settleDisconnects(token, reply, &turn)
         // The entry is gone: when no session of the player is left now, the player's state goes too,
         // as after a disconnect's leave. After a takeover the newer session is there, and keeps it.
         if let (session, player) = leaver, sessions.sessionIDs(for: player).isEmpty {

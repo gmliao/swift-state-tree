@@ -300,9 +300,24 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     disconnectsEndedDelivered += 1
                     slot.resume(with: .failure(MembershipItemRefused.ended))
                 }
+            case .mailedDetach(let detach):
+                let run = startDisconnect(detach.end)
+                for effect in detach.posts.effects { runAttemptEffect(effect) }
+                Task {
+                    defer { self.endHostWork(run.work) }
+                    self.finishMailedDetach(run, waits: detach.waits)
+                }
+            case .disconnectsDone(let done):
+                let answered = done.map { ($0, $0.key.flatMap { disconnectSlots[$0] }) }
+                let work = beginHostWork(category: .leave)
+                Task {
+                    defer { self.endHostWork(work) }
+                    for (end, slot) in answered { self.answerMailedDisconnect(end, slot) }
+                }
             case let .attempts(commands, undone):
                 if let undone { finishUndoneAdmission(undone) }
-                for effect in commands.effects { runAttemptEffect(effect, binds: commands.binds) }
+                if !commands.failedFlips.isEmpty { failFlips(commands.failedFlips) }
+                for effect in commands.effects { runAttemptEffect(effect) }
             case .landFailureClose(let plan):
                 // On this actor, so it starts after the caller's segment: the canceled joins and
                 // the log line come before the first close. The caller awaits it by the ticket.
@@ -1811,14 +1826,22 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// A disconnect: its leave chain on the adapter's core (B3-1b, `AdapterFlows.disconnect`),
     /// begun in this segment, so its place on the session's lane and `.membership` is taken
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
-    /// was cleared, or the chain ended first (the core's end).
-    /// Returns false when the land's permanent end answered the caller `.ended` (plan D6): its
+    /// was cleared, or the chain ended first (the core's end). In mail mode (#546 cut 1, A6) it
+    /// takes the session's lane only, and returns when the ends it waits for are answered.
+    /// Returns false when the land's end answered the caller `.ended` (plan D6; in mail mode an
+    /// abandoned land's too, and a leave the keeper answered with its own end): its
     /// leave was cut, not run to its result. A shutdown's progress counts only the others.
     @discardableResult
-    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async -> Bool {
+    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil, endedAdmission: EndedAdmission? = nil) async -> Bool {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
+        item.byMail = membershipChannel == .mail
+        // In the begin's segment (O3): an admission that arrives from here on finds the mark, and one
+        // that arrived has its start ahead of this item on the lane.
+        if item.byMail, let endedAdmission, endedAdmission.end.membershipItemKey == nil {
+            sessionsQuery("onDisconnect", .endBeforeAdmission(sessionID, attempt: endedAdmission.attempt))
+        }
         item.clientID = clientID
         item.generation = generation
         // The caller's key, before the item gets its lane ID (plan D5): the owed work answers
@@ -2461,12 +2484,18 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ sessionID: SessionID,
         finalFrame: EncodedFrame?,
         attemptEnd: JoinAttemptEnd,
-        connectionGeneration: UInt64? = nil
+        connectionGeneration: UInt64? = nil,
+        admissionInFlight: UInt64? = nil
     ) -> JoinBudgetAnswer {
         // The decision is the adapter's step (#1746 §5.9, 1c-0 B1): the records' checks, the
         // attempt's locked `expire()` and the queued start's end, in one step. What it decided is
         // carried out here, in the same segment, as before.
-        guard case .joinBudget(let decision)? = modelQuery("answerJoinBudget", .joinBudgetExpired(sessionID, attemptEnd)) else {
+        // In mail mode the step reads the adapter's records; of the shared end only its start key.
+        let byMail = membershipChannel == .mail
+        let expiry: AdapterMachine.Query = byMail
+            ? .mailedJoinBudgetExpired(sessionID, startKey: attemptEnd.membershipItemKey, admissionInFlight: admissionInFlight)
+            : .joinBudgetExpired(sessionID, attemptEnd)
+        guard case .joinBudget(let decision)? = modelQuery("answerJoinBudget", expiry) else {
             return .leftToHandler
         }
         switch decision {
@@ -2474,8 +2503,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // Ended under the lock in the step, not through a cancel of the join's task: the
             // keeper reads the flag at each step before its insert, and the wake makes a parked
             // join read it. After the decision, as before. The handler still answers with the
-            // outcome; a pre-insert void reads as the timeout.
-            keeper.wakeVoidedJoins()
+            // outcome; a pre-insert void reads as the timeout. By mail the step posted the end.
+            if !byMail { keeper.wakeVoidedJoins() }
             return .cancelled
         case .leftToHandler(let ensureWake):
             // `admitted` or later, or not this expiry's: left to the handler. Already ended by
@@ -3421,6 +3450,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
     ) async throws -> JoinResult? {
+        var arrivedKey: UInt64?
+        if membershipChannel == .mail {
+            // Before every check that can refuse (O3). The key first: an end that comes later finds
+            // it, also one that comes after this admission took its mark and was refused, or that
+            // end would write a mark nobody reads. Then an end that came first.
+            await holds.at(.admitJoinEntry)
+            nextJoinStartKey += 1
+            arrivedKey = nextJoinStartKey
+            attemptEnd?.recordMembershipItemKey(nextJoinStartKey)
+            if let joinAttempt, case .took(false)? = sessionsQuery("admitJoin", .admissionArrived(sessionID, attempt: joinAttempt)) {
+                staleJoinAttemptsRefused += 1
+                return nil
+            }
+        }
         // No member under the framework's own IDs (#1062), whatever built the session: the wire
         // paths checked the request already; a host's guest factory or a prebuilt session is
         // checked here, before the keeper's join.
@@ -3438,11 +3481,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // `Int64`'s range); the begin stamps `now + budget`, saturating. A router join's start
         // gets none: its budget's expiry ends it (`answerJoinBudget`), one decider.
         let waitBudget: Int64? = attemptEnd == nil ? joinDeadline.map { Self.nanoseconds(max(.zero, $0 - .now)) } : nil
-        await holds.at(.admitJoinEntry)
+        if membershipChannel == .calls { await holds.at(.admitJoinEntry) }
         // Acquire the session lane for the ledger read and commit only. A join waiting
         // for a tick must let a disconnect through. The host retains the non-plain inputs.
-        nextJoinStartKey += 1
-        let key = nextJoinStartKey
+        if arrivedKey == nil { nextJoinStartKey += 1 }
+        let key = arrivedKey ?? nextJoinStartKey
         let host = JoinStartHost(
             playerSession: playerSession, authInfo: authInfo, joinResponse: joinResponse,
             joinDeadline: joinDeadline, attemptEnd: attemptEnd
@@ -7960,12 +8003,18 @@ extension TransportAdapter {
         inboundDroppedForJoiningSessions += undone.inboundDropped
         var dropped = 0
         var failed: (() -> Void)?
-        if let facts = undone.facts {
+        if case .wholeSession = undone.undo {
+            guard let facts = undone.facts else { return }
             let host = finishSessionEndHost(session, facts, failingJoinWith: .disconnected, deferringDropLog: true)
             dropped = host.droppedEvents
             failed = host.failed?.notify
         } else if let host = joiningHosts.removeValue(forKey: session) {
             dropped = host.heldEvents.count
+            // The events still pending for it go with its membership, as `abandonJoining` counts them.
+            if useStateUpdateWithEvents, let facts = undone.facts, let player = facts.player {
+                dropped += pendingTargetedEventBodies(events: pendingEventManager, for: session, playerID: player,
+                                                      endingBefore: pendingEventManager.targetedEventCount, before: facts).count
+            }
             eventsDroppedForJoiningSessions += dropped
             inboundDroppedForJoiningSessions += host.deferredInbound.count
         }
@@ -7980,8 +8029,61 @@ extension TransportAdapter {
         }
     }
 
+    /// A mail-mode disconnect's lines and its join waiter's failure, after its hand-off (C5). With
+    /// no reply to wait for, its caller is answered here, last; else by `answerMailedDisconnect`.
+    fileprivate func finishMailedDetach(_ run: DisconnectRun, waits: Bool) {
+        let session = run.end.session
+        if run.droppedEvents.count > 0 { logJoiningEventDrop(run.droppedEvents.count, total: run.droppedEvents.total) }
+        if let failed = run.failed {
+            failed()
+            logFailedJoin(session, reason: .disconnected)
+        }
+        #if DEBUG
+        traceActionsEnded(session, cause: "ownState", .count(run.end.facts.actionsEnded))
+        #endif
+        if run.plan.droppedPlayerEvents > 0 {
+            logger.info("Player events queued for a disconnected session were dropped", metadata: [
+                "sessionID": .string(session.rawValue), "droppedPlayerEvents": .stringConvertible(run.plan.droppedPlayerEvents),
+            ])
+        }
+        guard !waits else { return }
+        logger.info("Client disconnected (was not joined): session=\(session.rawValue)")
+        if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
+    }
+
+    /// Every end of a mail-mode disconnect is answered: the line, then the caller. No adapter state
+    /// is written: the reply's step did that.
+    fileprivate func answerMailedDisconnect(_ done: DisconnectDone, _ slot: AnswerSlot<Void>?) {
+        logger.info(done.cut ? "Client disconnected; the land ended before its leave had a result" : "Client disconnected", metadata: [
+            "sessionID": .string(done.session.rawValue),
+            "playerID": .string(done.player?.rawValue ?? "(was not joined)"),
+        ])
+        guard let slot, slot.result == nil else { return }
+        slot.resume(with: done.cut ? .failure(MembershipItemRefused.ended) : .success(()))
+    }
+
+    /// The flip waiters of joins the land's end answered. Nobody awaits one: the caller gets the
+    /// answer. The notify and the log have a task, as `finishUndoneAdmission`'s.
+    fileprivate func failFlips(_ flips: [FailedFlip]) {
+        var failed: [(session: SessionID, notify: () -> Void)] = []
+        for flip in flips {
+            guard let waiter = joinWaiters[flip.session], waiter.ticket == flip.ticket,
+                  let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
+            joinWaiters.removeValue(forKey: flip.session)
+            inTurnJoinFailures[.landClosed, default: 0] += 1
+            failed.append((flip.session, delivery.notify))
+        }
+        guard !failed.isEmpty else { return }
+        Task {
+            for join in failed {
+                join.notify()
+                self.logFailedJoin(join.session, reason: .landClosed)
+            }
+        }
+    }
+
     /// One effect of the attempts' step, carried out. It decides nothing: the step did.
-    fileprivate func runAttemptEffect(_ effect: AttemptEffect, binds: [AttemptBind]) {
+    fileprivate func runAttemptEffect(_ effect: AttemptEffect) {
         switch effect {
         case .postJoin:
             assertionFailure("#546 1c-2: a join is posted by its start's command")
@@ -7992,20 +8094,24 @@ extension TransportAdapter {
             break
         case let .answer(session, startKey, answer):
             let host = joinAttemptHosts.removeValue(forKey: startKey)
-            let bind = binds.first { $0.startKey == startKey }
+            var success: AttemptSuccess?
             let result: Result<JoinResult?, any Error>
             switch MailedJoinAnswer.of(answer) {
-            case .bind:
-                guard let bind else { preconditionFailure("#546 1c-2: an answered success has its player and slot") }
-                result = .success(JoinResult(playerID: bind.player, sessionID: session, playerSlot: bind.slot))
-            case .none: result = .success(nil)
+            case let .bind(told):
+                success = told
+                result = .success(JoinResult(playerID: told.player, sessionID: session, playerSlot: told.slot))
+            case .none:
+                // As calls mode counts them: a stale attempt, not a denial.
+                if answer == .stale { staleJoinAttemptsRefused += 1 }
+                result = .success(nil)
             case .failure(.join(let error)): result = .failure(error)
             case .failure(.flip(let error)): result = .failure(error)
             case .failure(.refused(let error)): result = .failure(error)
+            case .failure(.timedOut): result = .failure(JoinEndedByBudget())
             }
             // A refused attempt's failed flip waiter goes with its answer, whoever failed it: the
             // caller has the answer, and nobody else awaits it. A flipped one stays for the router.
-            if bind == nil, let waiter = joinWaiters[session], waiter.result != nil, waiter.attemptEnd === host?.attemptEnd {
+            if success == nil, let waiter = joinWaiters[session], waiter.result != nil, waiter.attemptEnd === host?.attemptEnd {
                 joinWaiters.removeValue(forKey: session)
             }
             guard let slot = answerSlots[startKey] else {
@@ -8013,7 +8119,7 @@ extension TransportAdapter {
                 return
             }
             slot.resume(with: result)
-            if bind?.requestSync == true { requestSyncForMailedJoin() }
+            if success?.requestSync == true { requestSyncForMailedJoin() }
         }
     }
 

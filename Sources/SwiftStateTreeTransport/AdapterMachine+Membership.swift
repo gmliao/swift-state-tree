@@ -34,6 +34,9 @@ package struct MembershipItem: FlowValue, Equatable {
     package var key: UInt64? = nil
     /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
     package var disconnect: Bool = false
+    /// A disconnect of a mail-mode land (#546 cut 1, A6): it takes its session's lane only, and its
+    /// `detach` posts the attempts' ends in place of a keeper leave.
+    package var byMail: Bool = false
     /// A flip timeout still routes to its flow if its ticket is missing. Validation refuses it.
     package var flipTimeout: Bool = false
     package var flipTicket: SessionTicket? = nil
@@ -152,6 +155,25 @@ package struct DisconnectTransfer: Sendable, Equatable {
     /// The leaving player, for the land's permanent end to clear (`endMembershipForLand`).
     package var player: PlayerID? = nil
     package var acked: Bool = false
+    /// Mail mode (#546 cut 1, A2): the ends whose replies it waits for, by token. It has no owed
+    /// entry to acknowledge and holds no lane.
+    package var ends: [UInt64] = []
+    /// One of them came back as the keeper's end, not as the leave's result.
+    package var cut: Bool = false
+    /// The bound entry's own end among them, and whether it was the one cut.
+    package var memberEnd: UInt64? = nil
+    package var memberCut: Bool = false
+}
+
+/// A mail-mode disconnect whose ends' replies all came: its caller's answer (#546 cut 1, A2).
+@PlainData
+package struct DisconnectDone: Sendable, Equatable {
+    package let key: UInt64?
+    package let session: SessionID
+    /// The player the session was bound to; nil when it wasn't joined.
+    package let player: PlayerID?
+    /// The keeper ended first: the leave has no result, and the caller is answered `.ended`.
+    package let cut: Bool
 }
 
 /// A lane's owner and its waiters, oldest first, by item ID.
@@ -299,11 +321,11 @@ extension AdapterMachine {
         landLane.queue.append(item.id)
     }
 
-    /// Whether `item` owns its lanes: its body may run. A disconnect has both lanes; a join's
-    /// start (#546 B3-3d D1) and a flip timeout have only their session's.
+    /// Whether `item` owns its lanes: its body may run. A calls-mode disconnect has both lanes; a
+    /// mail-mode one, a join's start (#546 B3-3d D1) and a flip timeout have only their session's.
     func ownsLanes(_ item: MembershipItem) -> Bool {
         guard sessionLanes[item.session]?.owner == .item(item.id) else { return false }
-        return !item.disconnect || landLane.owner == .item(item.id)
+        return !item.disconnect || item.byMail || landLane.owner == .item(item.id)
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
@@ -508,6 +530,32 @@ package struct JoinAnswer: Equatable, Sendable {
 }
 
 extension AdapterMachine {
+    /// The budget's expiry on a mail-mode land (#546 cut 1, A5, O3), by where the attempt is:
+    /// - its admission hasn't arrived (`startKey` nil): the timeout; one on its way is marked, and
+    ///   refused when it comes;
+    /// - its start is still queued: that start ends, the timeout;
+    /// - the keeper has the join, not admitted: its end is posted, and the join's own answer is the
+    ///   timeout;
+    /// - admitted, answered, refused at once, or ended already: left to its handler.
+    mutating func mailedJoinBudgetExpired(_ session: SessionID, startKey: UInt64?, admissionInFlight: UInt64?, _ turn: inout Turn<AdapterMachine>) -> JoinExpiryDecision {
+        guard let key = startKey else {
+            guard let attempt = admissionInFlight else { return .timedOut }
+            sessions.endBeforeAdmission(session, attempt)
+            return .timedOut
+        }
+        if let record = sessions.joinAttempts[session], record.startKey == key {
+            guard record.state == .started, record.isLive else { return .leftToHandler(ensureWake: false) }
+            let posts = sessions.attempts.endAttempt(session, startKey: key, .timedOut)
+            guard !posts.isEmpty else { return .leftToHandler(ensureWake: false) }
+            turn.owe(.attempts(AttemptCommands(effects: posts), undone: nil))
+            return .voided
+        }
+        guard let start = sessions.joinStarts[key], !start.started else { return .leftToHandler(ensureWake: false) }
+        endQueuedJoinStart(itemKey: key, &turn)
+        drainLanes(&turn)
+        return .timedOut
+    }
+
     /// The budget's expiry, one step (#1746 §5.9, 1c-0 B1; before it, actor code in
     /// `TransportAdapter.answerJoinBudget`): the records' checks, the attempt's locked decision
     /// (`JoinAttemptEnd.expire()`), and the end of its queued start, with no await between them.

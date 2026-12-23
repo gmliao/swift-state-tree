@@ -35,14 +35,18 @@ extension AdapterMachine {
     package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions", "flipTimer"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
-    /// no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
+    /// no released input is left for a later batch (no step of this machine parks one today), no
+    /// attempt's request or reply is on its way, no untracked effect is in flight unless parked on a test gate, no disconnect's owed work is
     /// running, and no key is live but the ones live at rest. A committed disconnect's host work
     /// begins in its owed hand-off, and no settle check runs before the hand-off has finished
     /// (#1743), so a pending disconnect is always running host work here. `.frozen` while a
     /// debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
-        guard !view.hasMail else { return nil }
+        guard !view.hasMail, !view.hasReleasedInput else { return nil }
+        // Mail mode (#546 cut 1, A7): a request the keeper hasn't taken yet, or its reply on the way
+        // back. One the keeper took is the keeper's to settle.
+        guard view.outstandingReplies == 0 else { return nil }
         // A committed disconnect's owed work (plan D9, #1740 Q1): the disconnect's flow ended at
         // its commit, so no live key stands for it, only its host work, begun in the hand-off.
         // Parked work counts as at rest (`AdapterTestPort.parked`).
@@ -228,6 +232,12 @@ package struct AdapterTestPort: Sendable {
             return observe(LeaveSettleView(decided: machine.disconnectsDecided, pending: machine.pendingDisconnectTransfers,
                                            outstanding: view.hostWork[.leave].outstanding)) ? true : nil
         }
+    }
+
+    /// The attempts' requests made so far (mail mode, #546 cut 1, A7): a settle over both cores
+    /// compares it, since one made after the keeper was read is the keeper's work again.
+    package var attemptRequestsMade: UInt64 {
+        get async { await Self.read(adapter) { $0.sessions.attempts.lastToken } }
     }
 
     /// `harnessSettle`'s answer now, without waiting: nil when the core isn't settled.

@@ -6,9 +6,9 @@
 /// public selects mail in 1c.
 package enum MembershipChannel: Sendable, Equatable {
     case calls
-    /// INCOMPLETE, for tests only, until 1c-2's second part: a join and its answer go by mail, but a
-    /// disconnect, a takeover, a host's removal, a join's timeout and a land's failure before its
-    /// teardown don't end an attempt by mail yet.
+    /// By guaranteed mail: a join, its answer and every end of an attempt or a member go as messages.
+    /// For tests only: the shared fixtures and the suites haven't run by mail yet (1c-3), and the
+    /// default changes after that (1c-flip).
     case mail
 
     /// The mode a land created in this task gets when its creator names none: `.calls`, unless a
