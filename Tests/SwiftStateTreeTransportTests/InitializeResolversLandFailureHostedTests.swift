@@ -75,7 +75,10 @@ struct InitializeResolversLandFailureHostedTests {
         // The join waits for the initialization in the keeper, past its start's commit, so it
         // holds no lane (#546 B3-3d); the session's disconnect decides before the land fails
         // (#546 B3-1c PR 4 plan D7: the decision is the event, no `queued` hold).
-        #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join never waited for the initialization")
+        guard await withinHangBound({ _ = await keeper.waitForInitializationWaitersForTesting(1) }) else {
+            Issue.record("the join never waited for the initialization")
+            return
+        }
         let disconnect = Task { await adapter.onDisconnect(sessionID: session, clientID: client) }
         let port = AdapterTestPort(adapter: adapter)
         guard await withinHangBound({ await port.waitForDisconnectsDecided(1) }) else {

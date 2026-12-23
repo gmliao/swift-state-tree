@@ -951,6 +951,10 @@ extension KeeperModel {
         case let .attemptRequested(join, token):
             // Behind a detach, the reply table has answered it: it begins nothing.
             if !membership.attemptRepliesEnded {
+                // Counted as an initialization waiter when it begins before the initialization
+                // ended, as a call's join is when it parks on `.initialized` (C7 of the 1c-3
+                // grouping): a test that waits for N waiters sees a mailed join too.
+                if !didInitialize && initializationPhase != .notStarted { store.testHooks.initializationArrivals += 1 }
                 joinFlowBegin(behavior, store, &turn, join.call, answers: .conversation(token: token))
             }
         case let .flowStep(step):
