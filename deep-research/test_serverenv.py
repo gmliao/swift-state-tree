@@ -113,6 +113,9 @@ class ServerEnvTests(unittest.TestCase):
         # the land loop's phase and the process (threads, listen backlog, logging)
         "LAND_LOOP_PHASE_OFFSET", "LISTEN_BACKLOG", "EVENT_LOOP_THREADS", "LOG_USE_COLORS", "NO_COLOR",
         "GENERIC_REPLAY_DEBUG",
+        # a debug test process's membership mode (#546 1c-3, `MembershipTestEnvironment`): release
+        # builds ignore it, so a measured server is never in mail mode by it
+        "SST_MEMBERSHIP_CHANNEL",
         # transport bounds: the topics record the send backlog themselves (sendBacklogEnv)
         "WS_PONG_TIMEOUT_MS", "WS_SEND_BACKLOG_MAX_BYTES", "WS_SEND_BACKLOG_MAX_UNWRITABLE_MS",
         "WS_INBOUND_BACKLOG_MAX_MESSAGES", "WS_INBOUND_BACKLOG_MAX_BYTES", "FINAL_FRAME_CLOSE_TIMEOUT_MS",
