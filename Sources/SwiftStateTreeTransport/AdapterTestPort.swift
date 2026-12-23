@@ -125,6 +125,25 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle { view in view.machine.disconnectsDecided >= count ? true : nil }
     }
 
+    /// Waits until every decided disconnect's end has its keeper answer, by either path (#546
+    /// 1c-3): no disconnect's owed work outstanding, no committed end the model still holds, no E
+    /// out on a session's records, no reply in transit or posted and not taken, no mail, and no
+    /// released input still to step. It returns at once when nothing was decided: wait for
+    /// `waitForDisconnectsDecided(_:)` first. Bounded by `withinHangBound` at the caller.
+    package func waitForEndsAnswered() async {
+        _ = await Self.waitForEndsAnswered(adapter)
+    }
+
+    private static func waitForEndsAnswered(_ adapter: isolated TransportAdapter) async -> Bool? {
+        await adapter.waitForSettle { view in
+            let machine = view.machine
+            guard view.hostWork[.leave].outstanding == 0, machine.disconnectTransfers.isEmpty,
+                  !machine.sessions.attempts.hasEndOut, view.outstandingReplies == 0,
+                  !view.hasMail, !view.hasReleasedInput else { return nil }
+            return true
+        }
+    }
+
     /// Whether the land's permanent end latched the membership (`AdapterMachine.membershipEnded`).
     package var membershipEnded: Bool {
         get async { await Self.read(adapter) { $0.membershipEnded } }
@@ -202,12 +221,6 @@ package struct AdapterTestPort: Sendable {
     /// Disconnects' owed work outstanding (`HostWorkCategory.leave`, plan D9, D13b).
     package var leaveWork: Int {
         get async { await adapter.hostWork[.leave].outstanding }
-    }
-
-    /// Waits until no disconnect's owed work is outstanding, re-checked at each settle
-    /// evaluation (a work's end is one). Bounded by `withinHangBound` at the caller.
-    package func waitForLeaveWorkDone() async {
-        _ = await adapter.waitForSettle { $0.hostWork[.leave].outstanding == 0 ? true : nil }
     }
 
     /// What one settle evaluation sees of the disconnects' owed work (plan D13).
