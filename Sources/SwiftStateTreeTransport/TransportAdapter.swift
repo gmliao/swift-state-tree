@@ -2249,7 +2249,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // (G1: a join start that hasn't run never runs), every lag record and inbound queue
         // (a frame a drain has popped is dropped when its dispatch's entry check finds its
         // queue gone), and the joins' failed marks, in its step; no take between them.
-        if case .count(let dropped)? = modelQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing, permanent: permanent)) {
+        if case .count(let dropped)? = modelQuery("endSessionTicketsForTeardown", .teardownEnds(failing: failing, permanent: permanent, landFailed: outputGate.isClosed)) {
             inboundDroppedForJoiningSessions += dropped
         }
         for sessionID in failing {
@@ -2311,9 +2311,9 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         do {
             response = try inTurn.joinResponse(playerID, slot)
         } catch {
-            // R3, #1714. This session is already in the failure close set. Reserve
-            // its answer before posting failure mail so the router leaves it to 4016.
-            inTurn.attemptEnd?.markAnsweredByClose()
+            // R3, #1714, #1775. The close is the join's answer, noted before the failure's mail:
+            // the router makes it when the join's caller returns.
+            inTurn.attemptEnd?.noteClose(.owed(.landFailed))
             // The keeper takes failure mail immediately after admission, before OnJoin.
             closeAndNoteOutsideTurn(LandFailure(
                 kind: .responseEncode, detail: "JoinResponse did not encode",
@@ -2559,8 +2559,17 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             joiningHosts.removeValue(forKey: sessionID)
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return nil }
+        // Before it resolves: its router reads the close at once (#1775).
+        if reason == .landClosed { noteLandFailureClose(waiter.attemptEnd) }
         inTurnJoinFailures[reason, default: 0] += 1
         return waiter
+    }
+
+    /// An admitted join, not flipped, ends with its land: if the land failed, its answer is the
+    /// failure's close (#1775). A land that ended without failing leaves the gate open, and its joins
+    /// are told to retry.
+    private func noteLandFailureClose(_ attemptEnd: JoinAttemptEnd?) {
+        if outputGate.isClosed { attemptEnd?.noteClose(.owed(.landFailed)) }
     }
 
     private func logFailedJoin(_ sessionID: SessionID, reason: JoinFlipError) {
@@ -3685,6 +3694,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // the last-session clear) and, with §3's one answer function,
         // the caller's answer (#546 B3-3d 1c-2e).
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
+        // Read before the decision, which drops the waiter.
+        let waiterFailure = joinWaiters[sessionID]?.result
         var plan = JoinEndPlan(sessionID: sessionID, playerID: record.requestedPlayer)
         var followUp: JoinEndFollowUp?
         let answerResult: Result<JoinResult?, any Error>
@@ -3702,6 +3713,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             plan.entryGeneration = entryGeneration
             (answerResult, followUp) = decideInsertedJoin(cell, record, &plan, ledgerEnded: ledgerEnded)
         }
+        let closed = plan.didBind && outboundWriter.isFinished
+        if closed || answerResult.isRefusal { noteCloseOfRefusedAdmission(record, waiterFailure: waiterFailure) }
         // 7 (C-M5): an inserted, unadmitted entry of a closed connection owes the player's
         // last-session clear after its leave, as a closed admission does (its undo clears).
         let clearAfterLeave = cell.owesLastSessionClear && followUp?.undoClosed != true
@@ -3718,9 +3731,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller, answerResult))
         } else {
-            let closed = plan.didBind && outboundWriter.isFinished
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
             caller.resume(with: closed ? .failure(JoinFlipError.landClosed) : answerResult)
+        }
+    }
+
+    /// The one place that says which close answers a refused join the adapter had admitted (#1775), for
+    /// every cell and every way a keeper's join fails; before the caller is resumed.
+    private func noteCloseOfRefusedAdmission(_ record: JoinAttemptRecord, waiterFailure: Result<Void, JoinFlipError>?) {
+        guard case .admitted = record.state, record.flippedSlot == nil, outputGate.isClosed else { return }
+        switch waiterFailure {
+        // Its close went out with its frame, in one writer element: the failure's must not overtake it.
+        case .failure(.superseded)?, .failure(.removedByHost)?: record.attemptEnd?.noteClose(.made)
+        default: noteLandFailureClose(record.attemptEnd)
         }
     }
 
@@ -3842,7 +3865,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     // A close with nothing on the waiter: the session already has its last frame
                     // and its close, and that was the answer. The join's caller sends nothing more
                     // and doesn't count the frame against the connection.
-                    joinAttempt(of: sessionID)?.attemptEnd?.markAnsweredByClose()
+                    joinAttempt(of: sessionID)?.attemptEnd?.noteClose(.made)
                     answer = staleJoinAnswer()
                 }
             } else {
@@ -7999,7 +8022,7 @@ extension TransportAdapter {
     /// entry and no log here; a user's log handler may enter a core, so the lines have a task.
     fileprivate func finishUndoneAdmission(_ undone: UndoneAdmission) {
         let session = undone.session
-        if case .wholeSession(answeredByClose: true) = undone.undo { joinAttemptHosts[undone.startKey]?.attemptEnd?.markAnsweredByClose() }
+        if case .wholeSession(answeredByClose: true) = undone.undo { joinAttemptHosts[undone.startKey]?.attemptEnd?.noteClose(.made) }
         inboundDroppedForJoiningSessions += undone.inboundDropped
         var dropped = 0
         var failed: (() -> Void)?
@@ -8068,7 +8091,9 @@ extension TransportAdapter {
         var failed: [(session: SessionID, notify: () -> Void)] = []
         for flip in flips {
             guard let waiter = joinWaiters[flip.session], waiter.ticket == flip.ticket,
-                  let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
+                  waiter.result == nil else { continue }
+            noteLandFailureClose(waiter.attemptEnd)
+            guard let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
             joinWaiters.removeValue(forKey: flip.session)
             inTurnJoinFailures[.landClosed, default: 0] += 1
             failed.append((flip.session, delivery.notify))
@@ -8094,6 +8119,8 @@ extension TransportAdapter {
             break
         case let .answer(session, startKey, answer):
             let host = joinAttemptHosts.removeValue(forKey: startKey)
+            // Before the caller is resumed: its router reads it then.
+            if answer == .landFailed { host?.attemptEnd?.noteClose(.owed(.landFailed)) }
             var success: AttemptSuccess?
             let result: Result<JoinResult?, any Error>
             switch MailedJoinAnswer.of(answer) {

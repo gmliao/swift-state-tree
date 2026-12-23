@@ -178,4 +178,36 @@ struct FailedLandJoinCloseTests {
         #expect(await f.client.events.filter { $0.hasPrefix("close") } == ["close 4017"])
         #expect(await newer.events == ["close 4016"])
     }
+
+    /// By calls: superseded while its answer is on the way, then the land fails, then the answer. The
+    /// 4017 and its frame are one writer element. Mutant: the waiter's reason isn't asked; the
+    /// router's 4016 can come first.
+    @Test("superseded before the join's answer, then the land fails: its denial, then 4017, nothing else")
+    func supersededBeforeTheAnswer() async throws {
+        let f = try await Fixture(.calls)
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let outcome = TestGate(), close = TestGate(), writer = TestGate()
+        defer { outcome.open(); close.open(); writer.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }
+            .on(.landFailureClose) { await close.arrive() }.hook)
+        let call = try await f.join()
+        try #require(await outcome.waitForArrivals(1), "the join never had its outcome")
+        // The supersede's element waits in the writer, so a close that doesn't wait would overtake it.
+        AdapterTestPort.holdWriter(await f.adapter.outboundWriter) { await writer.arrive() }
+        try #require(await writer.waitForArrivals(1))
+        let newer = ClientEventLog()
+        await f.harness.connect("s2", connection: newer)
+        let second = try await f.join("s2")
+        try #require(await withinHangBound { await second.value }, "the newer join was never answered")
+        await f.fail()
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        outcome.open()
+        try #require(await withinHangBound { await call.value }, "the router never answered")
+        writer.open()
+        #expect(await f.client.waitUntilClosed(), "never closed")
+        close.open()
+        await f.ended()
+        #expect(await f.client.events == ["\(ErrorCode.joinDenied.rawValue): Join superseded by a newer join of the player", "close 4017"])
+    }
 }

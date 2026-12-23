@@ -43,8 +43,9 @@ package enum AttemptAnswer: Sendable, Equatable {
     /// The router's budget ended it: the timeout answers, wherever the join was.
     case timedOut
     case refused(KeeperAttemptReply.Refusal)
-    /// Cell 4b: the land failed after the admission.
-    case failedAfterAdmission(KeeperAttemptReply.Refusal)
+    /// The land failed after it had admitted the join, which hasn't flipped (#1775): one close,
+    /// 4016, and no frame.
+    case landFailed
     /// Cells 2, 3, 4a: the flip's waiter failed first, with this reason (Review, 12-23).
     case admissionFailed(AttemptAdmissionFailure)
     /// Cell 8: the keeper had no transport to admit through.
@@ -59,6 +60,10 @@ package enum AttemptAnswer: Sendable, Equatable {
 @PlainData
 package enum AttemptAdmissionFailure: Sendable, Equatable {
     case superseded, landClosed, timeout, eventOverflow, inboundOverflow, removedByHost
+
+    /// Its close (4017, 4018) went out with its frame, in one writer element: a failed land's 4016
+    /// must not overtake it, so the join keeps this reason.
+    var closedTheSession: Bool { self == .superseded || self == .removedByHost }
 }
 
 /// What `decideJoinAnswer`'s cell reads besides the keeper's reply: T, C, L (`JoinAnswerFlags`),
@@ -72,6 +77,8 @@ package struct AttemptAnswerFlags: Sendable, Equatable {
     /// For a success: the session's slot, and whether it still waits for its flip.
     package var slot: Int32 = 0
     package var stillJoining: Bool = false
+    /// The adapter admitted the session, whatever the reply says.
+    package var admittedHere: Bool = false
 
     package init(ticketCurrent: Bool = true, closed: Bool = false, left: Bool = false, flipped: Bool = false) {
         self.ticketCurrent = ticketCurrent
@@ -116,6 +123,22 @@ package struct AttemptRecord: Sendable, Equatable {
         if joinReply == nil { return false }
         if endOut { return false }
         return answered
+    }
+
+    /// The answer when the land failed after the admission, before the flip (#1775). It wins over a
+    /// waiter that had failed first, but for one whose close is on its way.
+    var landFailedAnswer: AttemptAnswer {
+        if let admissionFailure, admissionFailure.closedTheSession { return .admissionFailed(admissionFailure) }
+        return .landFailed
+    }
+}
+
+private extension KeeperAttemptReply.Join {
+    var namesAnEntry: Bool {
+        switch self {
+        case .inserted, .failedAfterAdmission: true
+        case .denied, .stale, .refused, .landClosed: false
+        }
     }
 }
 
@@ -403,15 +426,21 @@ package struct AdapterAttempts: Sendable {
             list[index].pendingAnswer = .landClosed
             return []
         }
-        if case let .failedAfterAdmission(generation, refusal) = join {
-            // The land failed: its end removes every entry.
-            list[index].generation = generation
-            list[index].pendingAnswer = .failedAfterAdmission(refusal)
-            return []
-        }
         let player = list[index].player
         func success(_ entry: Epoch, requestSync: Bool = false) -> AttemptAnswer {
             .success(AttemptSuccess(entry: entry, player: player, slot: flags.slot, requestSync: requestSync))
+        }
+        if case let .failedAfterAdmission(generation, _) = join {
+            // The land failed: its end removes every entry. A flipped join has its JoinResponse.
+            list[index].generation = generation
+            list[index].pendingAnswer = flags.flipped ? success(generation) : list[index].landFailedAnswer
+            return []
+        }
+        // A keeper that lost the admission's answer (a re-entry), or whose JoinResponse builder
+        // threw, names no entry for a session the adapter admitted. Only a failed land does that.
+        if flags.admittedHere, !flags.flipped, !join.namesAnEntry {
+            list[index].pendingAnswer = list[index].landFailedAnswer
+            return []
         }
         var flippedEntry: Epoch?
         if case let .inserted(generation, admitted) = join {
@@ -477,13 +506,16 @@ package struct AdapterAttempts: Sendable {
     /// without waiting for its replies, which then count as late. `flipped`: the attempts, by start
     /// key, whose join flipped before its answer, with what they are told. Those clients have their
     /// JoinResponse, so they are answered the success it told them, not a second, other answer.
-    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:]) -> [AttemptEffect] {
+    /// `failedAdmissions`: the start keys of the joins a land that FAILED had admitted, not flipped
+    /// (#1775); empty for a land that ended without failing.
+    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:], failedAdmissions: Set<UInt64> = []) -> [AttemptEffect] {
         guard !hasLandEnded else { return [] }
         hasLandEnded = true
         var effects: [AttemptEffect] = []
         for (sessionID, list) in records {
             for record in list where !record.answered {
-                effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? .landClosed))
+                let unflipped = failedAdmissions.contains(record.startKey) ? record.landFailedAnswer : .landClosed
+                effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? unflipped))
             }
         }
         records = SortedMap()

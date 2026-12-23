@@ -1602,18 +1602,19 @@ struct RoutedJoinStaleFinalFrameTests {
 
 /// B3-3d #1497 M1, Review's ruling (ii): a join admitted (waiter and obligation installed) and
 /// then refused by the keeper's recheck after OnJoin (a land failure posted from OnJoin) is
-/// abandoned by the adapter, which takes the owed answer frameless; the router answers it on
-/// its ordinary error path, or, mid-expiry, from the budget's timer. Expect one answer and the
+/// abandoned by the adapter, which takes the owed answer frameless. The land failed after the
+/// admission, so the router's answer is its close, 4016, with no frame (#1775), also when the
+/// budget's timer ran meanwhile. Expect one answer and the
 /// obligation gone, after the answer and after the disconnect. The land's failure teardown is
 /// held, so its close can't settle it first. PR 1c replaces this take with cell 4b's operation.
 @Suite("A routed join refused after its admission settles its owed answer (#546 B3-3d r23e)", .serialized, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinRefusedAfterAdmissionTests {
-    @Test("r23e (abandon): refused after admission, answered by the handler or by the budget's timer", arguments: [false, true])
+    @Test("r23e (abandon): refused after admission: the handler answers with 4016, whether or not the budget's timer ran", arguments: [false, true])
     func refusedAfterAdmissionSettlesItsObligation(expiry: Bool) async throws {
         try await checkRefusal(expiry: expiry, disconnectFirst: true)
     }
 
-    @Test("r23e: the denial precedes the failure close when the connection stays open")
+    @Test("r23e: the router's 4016 comes before the failure's own close, which adds nothing")
     func refusedBeforeFailureClose() async throws {
         try await checkRefusal(expiry: false, disconnectFirst: false)
     }
@@ -1660,12 +1661,9 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         // session had no connection generation and no ended mark before it.
         #expect(await adapter.knownConnectionGeneration(of: session) == nil, "the in-step bind's generation outlived the refused admission")
         #expect(await !adapter.isEnded(session))
-        if expiry {
-            let before = await connection.events
-            #expect(before.isEmpty, "the handler answered a join it left to the timer: \(before)")
-        }
+        let failureClose = ["close:\(SessionClose.Code.landFailed)"]
+        #expect(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "the refusal was never answered")
         answered.open()
-        #expect(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("error:") } } }, "the refusal was never answered")
         let events = await connection.events
         // The positive control: the abandon found the attempt's answer owed and took it, so the
         // obligation existed before the refusal and wasn't settled by anything else first.
@@ -1678,20 +1676,19 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         let counts = ["start", "step"].map { point in probe.last { $0.hasPrefix("abandon \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") } }
         #expect(counts[0] != nil && counts[0] == counts[1], "the abandon took the mailbox before its unbind: \(probe)")
         #expect(await adapter.owedRouterAnswer(of: session) == nil, "the owed answer outlived the refused attempt")
-        #expect(events.filter { $0.hasPrefix("error:") } == ["error:\(ErrorCode.joinDenied.rawValue):landClosed"], "the keeper's refusal, mapped: \(events)")
+        #expect(events == failureClose, "\(events)")
         if !disconnectFirst {
             teardown.open()
             await keeper.waitForDrainTaskForTesting()
-            try #require(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } })
             let closed = await connection.events
-            #expect(closed == ["error:\(ErrorCode.joinDenied.rawValue):landClosed", "close:\(SessionClose.Code.landFailed)"], "\(closed)")
+            #expect(closed == failureClose, "\(closed)")
             return
         }
         await h.transport.handleDisconnection(sessionID: session)
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await adapter.owedRouterAnswer(of: session) == nil)
         let afterDisconnect = await connection.events
-        #expect(afterDisconnect.dropFirst(events.count).filter { !$0.hasPrefix("close:") }.isEmpty, "frames after the answer: \(afterDisconnect)")
+        #expect(afterDisconnect == failureClose, "after the answer: \(afterDisconnect)")
         teardown.open()
         await keeper.waitForDrainTaskForTesting()
     }

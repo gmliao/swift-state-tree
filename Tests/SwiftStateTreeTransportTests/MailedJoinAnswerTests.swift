@@ -17,7 +17,7 @@ struct MailedJoinAnswerTests {
         (.refused(.join(.roomIsFull)), .failure(.join(.roomIsFull))),
         (.refused(.cancelled("CancellationError()")), .failure(.refused(MailedJoinRefusal(refusal: .cancelled("CancellationError()"))))),
         (.refused(.other("boom")), .failure(.refused(MailedJoinRefusal(refusal: .other("boom"))))),
-        (.failedAfterAdmission(.join(.landShuttingDown)), .failure(.join(.landShuttingDown))),
+        (.landFailed, .failure(.join(.landShuttingDown))),
         (.admissionFailed(.timeout), .failure(.flip(.timeout))),
         (.admissionFailed(.superseded), .failure(.flip(.superseded))),
         (.admissionFailed(.removedByHost), .failure(.flip(.removedByHost))),
