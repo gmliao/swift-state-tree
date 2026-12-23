@@ -180,7 +180,12 @@ struct FailedLandJoinCloseTests {
             let fire = try #require(await f.adapter.flipTimeoutForTesting(SessionID("s1")), "control: no waiter")
             #expect(await withinHangBound { await fire() })
         case .inboundOverflow:
-            for _ in 0 ..< 2 { try await f.harness.send(Data("[]".utf8), from: "s1") }
+            // Real frames: the router drops one it can't decode, and the adapter counts none.
+            let action = try JSONEncoder().encode(TransportMessage.action(
+                requestID: "a", action: ActionEnvelope(typeIdentifier: "PathAction", payload: AnyCodable([String: Int]()))))
+            for _ in 0 ..< 2 { try await f.harness.send(action, from: "s1") }
+            let failures = await f.adapter.inTurnJoinFailures
+            #expect(failures == [.inboundOverflow: 1], "control: the join didn't overflow")
         }
         _ = try await f.harness.reply(of: call, session: "s1")
         #expect(await f.client.waitUntilClosed(), "never closed")
@@ -359,5 +364,33 @@ struct FailedLandJoinCloseTests {
         case .finalFrame: ["state", "close 1000"]
         }
         await f.client.expectEvents(expected)
+    }
+
+    /// By calls: the player's first state can't be encoded, so the keeper's join throws and the land has
+    /// failed. Before the adapter decides the join's answer, a final frame closes the session. Mutant: the
+    /// attempt's closed mark isn't read where a keeper's join threw; the router's 4016 comes first.
+    @Test("closed by a final frame, then the failed land's join is answered: the frame and its close, nothing else")
+    func closedBeforeTheFailedJoinsAnswer() async throws {
+        let f = try await Fixture(.calls)
+        let outcome = TestGate(), close = TestGate(), writer = TestGate()
+        defer { outcome.open(); close.open(); writer.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }
+            .on(.landFailureClose) { await close.arrive() }.hook)
+        await f.adapter.setSyncEncodeFaultForTesting { $0 == PlayerID("p1") }
+        let call = try await f.join()
+        try #require(await outcome.waitForArrivals(1), "the join never had its outcome")
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        AdapterTestPort.holdWriter(await f.adapter.outboundWriter) { await writer.arrive() }
+        try #require(await writer.waitForArrivals(1))
+        await f.adapter.sendFinalFrameAndClose(Data("last".utf8), kind: .text, to: SessionID("s1"))
+        outcome.open()
+        _ = try await f.harness.reply(of: call, session: "s1")
+        await f.client.expectEvents([], "a close overtook the frame in the writer")
+        writer.open()
+        #expect(await f.client.waitUntilClosed(), "never closed")
+        close.open()
+        await f.ended()
+        await f.client.expectEvents(["state", "close 1000"])
     }
 }

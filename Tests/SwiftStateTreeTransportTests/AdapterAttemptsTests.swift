@@ -597,23 +597,53 @@ struct AdapterAttemptsTests {
         #expect(answers(effects) == [.landFailed(closed: true)])
     }
 
-    /// J's reply decided the answer while the attempt's end was out, so the answer waits for the end's
-    /// reply, and the land's end comes first. Mutant: it answers `landClosed`, "retry".
-    @Test("an answer decided at the join's reply survives the land's end", arguments: [
-        AttemptAnswer.landFailed(closed: false), .admissionFailed(.removedByHost), .admissionFailed(.eventOverflow), .timedOut,
-    ])
-    func decidedAnswerSurvivesTheLandsEnd(answer: AttemptAnswer) {
-        var ledger = AdapterAttempts()
-        let j = ledger.start(1)
-        if case let .admissionFailed(reason) = answer { ledger.admissionFailed(s1, startKey: 1, reason) }
-        _ = ledger.endAttempt(s1, startKey: 1, answer == .timedOut ? .timedOut : .superseded)
-        let join: KeeperAttemptReply.Join = switch answer {
-        case .landFailed: .failedAfterAdmission(g1, .join(.landShuttingDown))
-        case .timedOut: .landClosed
-        default: .inserted(g1, admitted: true)
+    /// What J's reply decided while the attempt's end was out, so that the answer waits for the end's.
+    enum Decided: CaseIterable {
+        case overflow, closedThenOverflow, removal, timedOut
+
+        var answer: AttemptAnswer {
+            switch self {
+            case .overflow, .closedThenOverflow: .admissionFailed(.eventOverflow)
+            case .removal: .admissionFailed(.removedByHost)
+            case .timedOut: .timedOut
+            }
         }
-        #expect(ledger.replied(j, .join(join)) == [], "control: answered before the end's reply")
-        #expect(answers(ledger.landEnded()) == [answer])
+
+        /// A failed land's close wins for a join it had admitted, but for a removal's own close.
+        var onAFailedLand: AttemptAnswer {
+            switch self {
+            case .overflow: .landFailed(closed: false)
+            case .closedThenOverflow: .landFailed(closed: true)
+            case .removal, .timedOut: answer
+            }
+        }
+    }
+
+    /// Then the land ends, before the end's reply. Mutants: it answers `landClosed`, "retry"; whether J's
+    /// reply said admitted, or whether the connection was closed by then, isn't kept.
+    @Test("an answer decided at the join's reply, and then the land's end", arguments: Decided.allCases, [false, true])
+    func decidedAnswerAtTheLandsEnd(decided: Decided, failed: Bool) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        let join: KeeperAttemptReply.Join
+        if decided == .timedOut {
+            _ = sessions.attempts.started(s1, startKey: 1, player: p1, clientID: c1)
+            sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: 1)
+            _ = sessions.attempts.endAttempt(s1, startKey: 1, .timedOut)
+            join = .landClosed
+        } else {
+            _ = try admit(&sessions, startKey: 1)
+            _ = sessions.registerPlayer(s1, p1, ticket: .entry(g1))
+            _ = sessions.apply(.markJoinFailed(s1, decided == .removal ? .removedByHost : .eventOverflow))
+            if decided == .closedThenOverflow { sessions.joinAttempts[s1]?.closed = true }
+            join = .inserted(g1, admitted: true)
+        }
+        let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        let replied = sessions.attemptReplied(token, .join(join))
+        #expect(answers(replied.commands.effects) == [], "control: answered before the end's reply")
+        // The machine drops the session's own record in that step (`AdapterMachine.attemptReplied`).
+        sessions.joinAttempts[s1] = nil
+        #expect(answers(sessions.endAttemptsForLand(failed: failed).effects) == [failed ? decided.onAFailedLand : decided.answer])
     }
 
     /// No reply yet. By calls a waiter's failure outranks the teardown (`r26h`). Mutant: the reason
