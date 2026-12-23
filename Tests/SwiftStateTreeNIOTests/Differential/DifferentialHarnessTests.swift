@@ -46,6 +46,8 @@ enum DiffSweep {
         /// Cells whose run returned and whose golden was read and compared.
         var compared = 0
         var replaced = 0
+        /// Cells of calls-only scenarios a mail run skipped (zero by calls); counted as replaced too.
+        var skippedCallsOnly = 0
         /// `<scenario> <cell>: <error>`, for each cell whose run threw.
         var threw: [String] = []
         /// Every failure, in order, as the test records it.
@@ -58,6 +60,9 @@ enum DiffSweep {
         retired: [DiffRetiredRow],
         expected: [DiffExpectedDifference],
         toolchain: String,
+        channel: MembershipChannel = diffChannel,
+        mailGoldens: Set<String> = Set(diffMailGoldens.keys),
+        callsOnly: Set<String> = Set(diffCallsOnlyScenarios.keys),
         execute: (DiffScenario, DiffCell) async throws -> DiffRunResult,
         readGolden: (String) throws -> DiffGoldenFile
     ) async -> Report {
@@ -77,8 +82,13 @@ enum DiffSweep {
                     }
                     continue
                 }
+                if channel == .mail, callsOnly.contains(scenario.name) {
+                    report.replaced += 1
+                    report.skippedCallsOnly += 1
+                    continue
+                }
                 report.ran += 1
-                let name = DiffGolden.fileName(scenario, cell)
+                let name = DiffGolden.fileName(scenario, cell, channel: channel, mailGoldens: mailGoldens)
                 let actual: DiffRunResult
                 do {
                     actual = try await execute(scenario, cell)
@@ -168,7 +178,7 @@ extension DifferentialHarness {
             // keeps the golden differences, not only their first line.
             for issue in report.issues { print("DIFF-ISSUE \(issue.replacingOccurrences(of: "\n", with: " ⏎ "))") }
             // Fail closed: every cell the index lists ran or was replaced.
-            let listed = index.files.count
+            let listed = index.files.filter { !$0.hasSuffix(DiffGolden.mailSuffix) }.count
             print("Differential harness: \(report.ran) cell(s) run, \(report.compared) compared, \(report.threw.count) threw, \(report.replaced) replaced, \(listed) listed")
             #expect(report.ran > 0, "no cell ran")
             #expect(report.ran > 0 && report.ran + report.replaced == listed, "\(report.ran) ran and \(report.replaced) replaced; the index lists \(listed)")
@@ -186,6 +196,10 @@ extension DifferentialHarness {
             let present = DiffGolden.presentFiles()
             #expect(Set(expected).subtracting(present).sorted() == [], "golden files missing")
             #expect(Set(present).subtracting(expected).sorted() == [], "golden files no scenario claims")
+            // A listed scenario whose mail golden equals its calls golden: its reason has gone.
+            let equal = DiffGolden.mailGoldensEqualToCalls(diffScenarios, mailGoldens: Set(diffMailGoldens.keys)) { try DiffGolden.read(named: $0) }
+            #expect(equal.isEmpty, "\(equal)")
+            #expect(Set(diffMailGoldens.keys).isDisjoint(with: diffCallsOnlyScenarios.keys), "a scenario is both listed for a mail golden and calls-only")
         }
 
         /// One candidate set: every scenario and cell, oracle-checked, each file's decoded views
@@ -195,17 +209,20 @@ extension DifferentialHarness {
             let recordedWith = DiffRecordedWith(
                 commit: DiffGolden.environment[DiffGoldenKeys.commit] ?? "unknown", toolchain: DiffGolden.toolchain
             )
-            for scenario in diffScenarios {
-                for cell in scenario.cells.cells {
-                    let result = try await runChecked(scenario, cell)
-                    if let corruption = DiffGolden.corruption(of: result) {
-                        throw DiffRunFailure("\(scenario.name) \(cell): \(corruption)")
-                    }
-                    let file = DiffGoldenFile(scenario: scenario.name, cell: cell.description, recordedWith: recordedWith, result: result)
-                    try DiffGolden.write(file, named: DiffGolden.fileName(scenario, cell), to: folder)
+            // By mail only the listed scenarios' mail goldens, and the index's mail entries: a
+            // recording by mail never writes a calls golden or a calls entry.
+            let mailGoldens = Set(diffMailGoldens.keys)
+            for (scenario, cell, name) in DiffGolden.recordedFiles(diffScenarios, channel: diffChannel, mailGoldens: mailGoldens) {
+                let result = try await runChecked(scenario, cell)
+                if let corruption = DiffGolden.corruption(of: result) {
+                    throw DiffRunFailure("\(scenario.name) \(cell): \(corruption)")
                 }
+                let file = DiffGoldenFile(scenario: scenario.name, cell: cell.description, recordedWith: recordedWith, result: result)
+                try DiffGolden.write(file, named: name, to: folder)
             }
-            try DiffGolden.writeIndex(diffScenarios, to: folder)
+            let index = DiffGolden.recordedIndex(diffScenarios, channel: diffChannel, current: try? DiffGolden.readIndex(), mailGoldens: mailGoldens)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try DiffGolden.encoder().encode(index).write(to: folder.appendingPathComponent(DiffGolden.indexName))
         }
     }
 }

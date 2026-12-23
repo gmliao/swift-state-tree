@@ -15,6 +15,7 @@
 #if DEBUG
 import Foundation
 @testable import SwiftStateTree
+import SwiftStateTreeTransport
 
 enum DiffGoldenKeys {
     static let update = "SST_UPDATE_GOLDEN"
@@ -51,9 +52,60 @@ enum DiffGolden {
         "\(scenario.name).\(cell).json"
     }
 
-    /// Every file the scenarios claim, sorted.
-    static func expectedFiles(_ scenarios: [DiffScenario]) -> [String] {
-        scenarios.flatMap { scenario in scenario.cells.cells.map { fileName(scenario, $0) } }.sorted()
+    static let mailSuffix = ".mail.json"
+
+    /// The mail golden of a cell of a scenario listed in `diffMailGoldens`.
+    static func mailFileName(_ scenario: DiffScenario, _ cell: DiffCell) -> String {
+        "\(scenario.name).\(cell)\(mailSuffix)"
+    }
+
+    /// The golden a run by `channel` compares with: the mail golden by mail for a listed
+    /// scenario, the calls golden otherwise (an unlisted scenario never gets one of its own).
+    static func fileName(_ scenario: DiffScenario, _ cell: DiffCell, channel: MembershipChannel, mailGoldens: Set<String>) -> String {
+        channel == .mail && mailGoldens.contains(scenario.name) ? mailFileName(scenario, cell) : fileName(scenario, cell)
+    }
+
+    /// Every file the scenarios claim, sorted: each cell's calls golden, and the mail golden of
+    /// each cell of a listed scenario.
+    static func expectedFiles(_ scenarios: [DiffScenario], mailGoldens: Set<String> = Set(diffMailGoldens.keys)) -> [String] {
+        scenarios.flatMap { scenario in
+            scenario.cells.cells.flatMap { cell in
+                [fileName(scenario, cell)] + (mailGoldens.contains(scenario.name) ? [mailFileName(scenario, cell)] : [])
+            }
+        }.sorted()
+    }
+
+    /// The files a recording by `channel` writes, beside the index: by calls every calls golden,
+    /// by mail only the listed scenarios' mail goldens, never a calls one.
+    static func recordedFiles(_ scenarios: [DiffScenario], channel: MembershipChannel, mailGoldens: Set<String>) -> [(DiffScenario, DiffCell, String)] {
+        scenarios.flatMap { scenario -> [(DiffScenario, DiffCell, String)] in
+            guard channel == .calls || mailGoldens.contains(scenario.name) else { return [] }
+            return scenario.cells.cells.map { (scenario, $0, fileName(scenario, $0, channel: channel, mailGoldens: mailGoldens)) }
+        }
+    }
+
+    /// The index a recording by `channel` writes: by mail the current index's calls entries as
+    /// they are, and the mail entries; by calls the scenarios' whole set.
+    static func recordedIndex(_ scenarios: [DiffScenario], channel: MembershipChannel, current: DiffGoldenIndex?, mailGoldens: Set<String>) -> DiffGoldenIndex {
+        let all = expectedFiles(scenarios, mailGoldens: mailGoldens)
+        guard channel == .mail else { return DiffGoldenIndex(files: all) }
+        let calls = (current?.files ?? []).filter { !$0.hasSuffix(mailSuffix) }
+        return DiffGoldenIndex(files: (calls + all.filter { $0.hasSuffix(mailSuffix) }).sorted())
+    }
+
+    /// A listed scenario whose mail golden equals its calls golden, cell by cell: its listing
+    /// outlived its reason. One problem per such cell.
+    static func mailGoldensEqualToCalls(_ scenarios: [DiffScenario], mailGoldens: Set<String>, read: (String) throws -> DiffGoldenFile) -> [String] {
+        var problems: [String] = []
+        for scenario in scenarios where mailGoldens.contains(scenario.name) {
+            for cell in scenario.cells.cells {
+                guard let calls = try? read(fileName(scenario, cell)), let mail = try? read(mailFileName(scenario, cell)) else { continue }
+                if DiffCompare.differences(calls.result, mail.result, checkBytes: true).isEmpty {
+                    problems.append("\(mailFileName(scenario, cell)) equals its calls golden: drop the scenario from diffMailGoldens")
+                }
+            }
+        }
+        return problems
     }
 
     static var environment: [String: String] { ProcessInfo.processInfo.environment }

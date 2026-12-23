@@ -777,8 +777,12 @@ final class DiffRun: @unchecked Sendable {
     }
 
     private func expectAnswered(_ name: String, after replied: Int) async throws {
-        guard joinReplies.count(try attempt(name).session) > replied else {
-            throw DiffRunFailure("the join of \(name) wasn't answered at its tick")
+        let attempt = try attempt(name)
+        guard joinReplies.count(attempt.session) > replied else {
+            // Every frame the attempt's connection got, for the report (Review on the 1c-3 sort,
+            // row 11: what A2 got first by mail).
+            let frames = await attempt.connection.frames.map { (try? DiffFrame(bytes: $0)).map { DiffValue.canonicalText($0.decoded) } ?? "<\($0.count) bytes>" }
+            throw DiffRunFailure("the join of \(name) wasn't answered at its tick; its frames: \(frames)")
         }
     }
 

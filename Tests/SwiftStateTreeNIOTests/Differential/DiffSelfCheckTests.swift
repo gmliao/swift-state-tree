@@ -372,6 +372,73 @@ extension DifferentialHarness {
             #expect(flagged.issues.count == forcingCells + otherCells, "\(flagged.issues)")
         }
 
+        /// Mutants: by mail a listed scenario reads its calls golden; an unlisted one reads a
+        /// mail golden; a calls-only scenario is run by mail, or skipped by calls.
+        @Test("By mail a listed scenario reads its own golden and an unlisted one its calls golden; a calls-only scenario is skipped by mail only (1c-3)")
+        func sweepByChannel() async throws {
+            let base = try await baseRun()
+            let listed = try #require(diffScenarios.first { $0.name == "two-players" })
+            let unlisted = try #require(diffScenarios.first { $0.name == "join-act-leave" })
+            func sweep(_ channel: MembershipChannel, callsOnly: Set<String> = []) async -> (DiffSweep.Report, [String]) {
+                let read = EventLog()
+                let report = await DiffSweep.run(
+                    scenarios: [listed, unlisted], retired: [], expected: [], toolchain: "self-check",
+                    channel: channel, mailGoldens: [listed.name], callsOnly: callsOnly,
+                    execute: { _, _ in base },
+                    readGolden: { name in
+                        read.append(name)
+                        return DiffGoldenFile(scenario: name, cell: "", recordedWith: DiffRecordedWith(commit: "self-check", toolchain: "self-check"), result: base)
+                    }
+                )
+                return (report, read.events)
+            }
+            let (byMail, mailReads) = await sweep(.mail)
+            #expect(byMail.issues.isEmpty, "\(byMail.issues)")
+            #expect(mailReads.filter { $0.hasPrefix(listed.name + ".") }.allSatisfy { $0.hasSuffix(DiffGolden.mailSuffix) }, "\(mailReads)")
+            #expect(mailReads.filter { $0.hasPrefix(unlisted.name + ".") }.allSatisfy { !$0.hasSuffix(DiffGolden.mailSuffix) }, "\(mailReads)")
+            let (_, callsReads) = await sweep(.calls)
+            #expect(callsReads.allSatisfy { !$0.hasSuffix(DiffGolden.mailSuffix) }, "\(callsReads)")
+
+            let cells = unlisted.cells.cells.count
+            let (skipped, _) = await sweep(.mail, callsOnly: [unlisted.name])
+            #expect(skipped.skippedCallsOnly == cells && skipped.replaced == cells, "\(skipped.skippedCallsOnly) skipped")
+            #expect(skipped.ran == listed.cells.cells.count)
+            let (ranByCalls, _) = await sweep(.calls, callsOnly: [unlisted.name])
+            #expect(ranByCalls.skippedCallsOnly == 0 && ranByCalls.ran == listed.cells.cells.count + cells, "a calls-only scenario skipped by calls")
+        }
+
+        /// Mutants: a recording by mail writes a calls golden, or rewrites the index's calls
+        /// entries; a mail golden equal to its calls golden passes the check.
+        @Test("A recording by mail writes only the listed mail goldens and keeps the index's calls entries; a mail golden equal to its calls golden is refused (1c-3)")
+        func recordingByChannel() async throws {
+            let listed = try #require(diffScenarios.first { $0.name == "two-players" })
+            let unlisted = try #require(diffScenarios.first { $0.name == "join-act-leave" })
+            let scenarios = [listed, unlisted]
+            let byMail = DiffGolden.recordedFiles(scenarios, channel: .mail, mailGoldens: [listed.name]).map(\.2)
+            #expect(!byMail.isEmpty && byMail.allSatisfy { $0.hasPrefix(listed.name + ".") && $0.hasSuffix(DiffGolden.mailSuffix) }, "\(byMail)")
+            let byCalls = DiffGolden.recordedFiles(scenarios, channel: .calls, mailGoldens: [listed.name]).map(\.2)
+            #expect(byCalls.allSatisfy { !$0.hasSuffix(DiffGolden.mailSuffix) } && byCalls.count == listed.cells.cells.count + unlisted.cells.cells.count)
+
+            // The current index's calls entries stay as they are, even one the scenarios don't claim.
+            let current = DiffGoldenIndex(files: ["kept-as-it-was.json"])
+            let index = DiffGolden.recordedIndex(scenarios, channel: .mail, current: current, mailGoldens: [listed.name])
+            #expect(index.files.filter { !$0.hasSuffix(DiffGolden.mailSuffix) } == ["kept-as-it-was.json"], "\(index.files)")
+            #expect(Set(index.files.filter { $0.hasSuffix(DiffGolden.mailSuffix) }) == Set(byMail))
+
+            let base = try await baseRun()
+            var other = base
+            other.live.connections = [:]
+            func golden(_ result: DiffRunResult) -> DiffGoldenFile {
+                DiffGoldenFile(scenario: listed.name, cell: "", recordedWith: DiffRecordedWith(commit: "self-check", toolchain: "self-check"), result: result)
+            }
+            let equal = DiffGolden.mailGoldensEqualToCalls([listed], mailGoldens: [listed.name]) { _ in golden(base) }
+            #expect(equal.count == listed.cells.cells.count, "\(equal)")
+            let differing = DiffGolden.mailGoldensEqualToCalls([listed], mailGoldens: [listed.name]) { name in
+                golden(name.hasSuffix(DiffGolden.mailSuffix) ? other : base)
+            }
+            #expect(differing.isEmpty, "\(differing)")
+        }
+
         @Test("A cell that throws is reported, and the sweep still compares and reports every later cell")
         func sweepGoesOnAfterAThrow() async throws {
             let base = try await baseRun()
