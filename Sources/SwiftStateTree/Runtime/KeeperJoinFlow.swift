@@ -344,12 +344,15 @@ extension KeeperFlowFrame {
 // MARK: - The definition
 
 extension KeeperModel {
+    /// The join flow's name, which `conversationAnswer(token:flow:_:)` reads (#1767).
+    static let joinFlowName = "join"
+
     /// The join flow (plan §3.1, §7.5 rev 0.5.18): intake, the takeover gate, resolve (the merged
     /// resolvers and CanJoin, in the join's input turn), then the commit (the
     /// capacity checks and the insert). The commit's answer goes to the host, whose drain admits
     /// the session and runs OnJoin in the same step (`repliesThroughHost`).
     static func joinFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
-        flow("join", call: KeeperJoinFlowCall.self)
+        flow(joinFlowName, call: KeeperJoinFlowCall.self)
             // Intake waits for the initialization (#546 1b-2). A call has waited in the facade
             // already, so its gate opens in the begin's step and intake runs there. A mailed join
             // parks here; its key is released once the initialization ended, in arrival order. A

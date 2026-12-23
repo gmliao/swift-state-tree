@@ -271,7 +271,7 @@ extension FramedFlowMachine: ConversationReplier {
         return parts.count >= 2 && parts[0] == "reply" ? UInt64(parts[1]) : nil
     }
     static func conversationTerminalReply(token: UInt64, end: ConversationEnd) -> String { "reply \(token) \(end)" }
-    static func conversationAnswer(token: UInt64, _ answer: FlowExit<any FlowValue>) -> String {
+    static func conversationAnswer(token: UInt64, flow _: String, _ answer: FlowExit<any FlowValue>) -> String {
         switch answer {
         case .done(let value): "reply \(token) answered \(value)"
         case .refused(let error), .failed(let error): "reply \(token) refused \(error)"

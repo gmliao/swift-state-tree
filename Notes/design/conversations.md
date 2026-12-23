@@ -83,15 +83,16 @@ Declare the request and the reply in the lowest module both machines import. Giv
 
 ### 3. The issuer: the owed command
 
-- **A request** (the receiver may refuse it): reserve the reply credit (`reserveReply`) in the decision's step, before its commit. A nil reserve (the reply-credit limit is reached) refuses the decision there: it never drops the reply later.
-- **A fact** (it has already happened: a session ended): the issuer can't refuse it, so a nil reserve or a full mailbox must not lose it. How a fact is guaranteed is open, a turn-core gap (`Notes/plans/2026-12-22-authority-map-cut1.md` §6 Q3). `TODO(cut 1)`: the reference conversation, the disconnect, fills this case in.
+- **The token** (#1767): the issuer's model counts it in the step that decides the request (one counter, only up), and writes it into its record and into the owed command. The command's host reserves the credit for it (`reserveReply(for:)`, `reserveGuaranteedReply(for:)`), registers, and posts. The mailbox refuses a token still outstanding; that a token is never used again after its reply is the model's promise.
+- **A request that can't be refused** (a fact: a session ended): guaranteed mail with a guaranteed reply credit (`reserveGuaranteedReply(for:)`), never nil, so the step above is the whole of it.
+- **A request the receiver may refuse**, where the reservation can be nil (the reply-credit limit is reached): no adopter yet. Its first adopter decides how a nil reservation comes back to the model, which then decides again with a new token, and never drops the reply later.
 - The commit step owes the command. Its host registers the credit in the replier's credit table (a synchronous port call) **before** it posts the request, so a request the replier takes never lacks its credit. No await between the decision and the post.
 
 `TODO(cut 1)`.
 
 ### 4. The issuer: the reply input
 
-The reply arrives as mail, converted through the issuer `Mail`'s `init(reply:)`. Its step checks the ticket against the current model and acts only while it is current. A late reply (the ticket superseded, or the issuer's land ended) is dropped and counted. `TODO(cut 1)`.
+The reply arrives as mail, converted through the issuer `Mail`'s `init(reply:for:)`, which also gets the request's token (#1767). Its step checks the ticket against the current model and acts only while it is current. A late reply (the ticket superseded, or the issuer's land ended) is dropped and counted. `TODO(cut 1)`.
 
 ### 5. Settle and terminal paths
 
@@ -100,7 +101,7 @@ The reply arrives as mail, converted through the issuer `Mail`'s `init(reply:)`.
   - accepted by the replier's step (exempt: the replier's settle covers it, including a request held for a tick);
   - replied (busy until the issuer takes the reply).
 - **Terminal paths**, by tier:
-  1. an exit with a step owes `.reply(token, terminal)`;
+  1. the engine's own exits (a framework exit, which runs no exit body) owe `.reply(token, terminal)`; every other exit owes the flow's own answer (#1746 §6.2);
   2. the replier host's teardown posts the terminal reply for every credit left in its table (a fail-stop, a failed final check, a core that ends with the request unread);
   3. a credit released unspent by `deinit` posts it too, and asserts in DEBUG: a test that reaches it is a bug.
 
@@ -129,7 +130,7 @@ Our conversation kinds follow established actor-system patterns. The sources bel
 - [Request-Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#request-response): "the recipient of responses has to be encoded as a field in the message itself" (`replyTo: ActorRef[Response]`). Our reply credit is the `replyTo`: the request carries where the reply goes, typed by the reply.
 - [Fire and Forget](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#fire-and-forget) (tell): our notices, such as the keeper's entry notices, which expect no reply.
 - [Request-Response with ask between two actors](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#request-response-with-ask-between-two-actors): the requester always gets an outcome; with no reply, "the ask is failed with a TimeoutException" (the page's example). Our terminal reply plays that role, without a timer.
-- [Adapted Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#adapted-response): the issuer's `Mail` wrapping the contract's reply (`init(reply:)`).
+- [Adapted Response](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#adapted-response): the issuer's `Mail` wrapping the contract's reply (`init(reply:for:)`).
 - [Per session child Actor](https://doc.akka.io/libraries/akka-core/current/typed/interaction-patterns.html#per-session-child-actor): one flow instance per conversation on the replier.
 
 **Erlang/OTP `gen_server` and monitors.**

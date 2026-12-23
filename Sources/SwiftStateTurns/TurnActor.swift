@@ -385,7 +385,7 @@ extension TurnActor {
     }
 
     /// The edge wake a post that owns one starts, as `post`'s: a credit's, shared by
-    /// `reserveMail()`, `reserveReply()` and `reserveGuaranteedReply()` (while the credit is unspent
+    /// `reserveMail()`, `reserveReply(for:)` and `reserveGuaranteedReply(for:)` (while the credit is unspent
     /// it holds this actor strongly), and a guaranteed post's.
     @inlinable nonisolated var creditWake: @Sendable () -> Void { { Task { await self.ownJob(.edgeWake) } } }
 
@@ -1649,14 +1649,20 @@ extension TurnActor {
 // MARK: - Conversations' reply credits (#1736)
 
 extension TurnActor where M.Mail: RepliesTo {
-    /// Reserves one reply credit on this core's mailbox (#1736 §5.1): the issuer's side of a
-    /// conversation. The replier holds it and posts the contract's reply through it; the reply
-    /// arrives here as `M.Mail(reply:)`, in post order with other mail. Nil when the core's
+    /// Reserves one reply credit on this core's mailbox for the request `token` names (#1736
+    /// §5.1, #1767): the issuer's side of a conversation. The issuer's model made `token` in the
+    /// step that decided the request (one counter for both kinds of credit), so its record and its
+    /// owed command hold it. Who guarantees what: the mailbox refuses a token still
+    /// outstanding (the process stops); that a token is never used again after its reply is the
+    /// issuer model's promise (one counter, only up). The mailbox can't see that one: a reused
+    /// token whose old reply still waits in the mailbox would read as the new request's reply. The replier holds the credit and posts the contract's reply
+    /// through it; the reply arrives here as `M.Mail(reply:for: token)`, in post order with other
+    /// mail. Nil when the core's
     /// `replyCreditLimit` credits are outstanding: the issuer's decision then refuses before its
     /// commit, and never drops a reply later. While unspent, the credit holds this actor
     /// strongly through its wake, as `reserveMail()`'s does.
-    public nonisolated func reserveReply() -> ReplyCredit<M.Mail.Reply>? {
+    public nonisolated func reserveReply(for token: UInt64) -> ReplyCredit<M.Mail.Reply>? {
         guard let mailbox else { fatalError("TurnActor: reserveReply on an actor whose machine takes no mail") }
-        return mailbox.reserveReply(wake: creditWake)
+        return mailbox.reserveReply(for: token, wake: creditWake)
     }
 }

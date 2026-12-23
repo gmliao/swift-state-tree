@@ -25,7 +25,7 @@ private enum MixedMail: RepliesTo, TakesGuaranteedMail, Equatable {
     case designated(Designated)
     case reply(MixedReply)
 
-    init(reply: MixedReply) { self = .reply(reply) }
+    init(reply: MixedReply, for _: UInt64) { self = .reply(reply) }
     init(guaranteed: Designated) { self = .designated(guaranteed) }
 }
 
@@ -146,11 +146,11 @@ struct GuaranteedMailTests {
                 agrees = (credit != nil) == model.post(.note(n), .credited)
                 credit?.post(.note(n))
             case 3:
-                let credit = mailbox.reserveReply(wake: noWake)
+                let credit = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
                 agrees = (credit != nil) == model.post(.reply(.done(n)), .reply)
                 credit?.post(.done(n))
             case 4:
-                mailbox.reserveGuaranteedReply(wake: noWake).post(.done(n))
+                mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake).post(.done(n))
                 _ = model.post(.reply(.done(n)), .unlimited)
             case 5:
                 _ = mailbox.appendGuaranteed(.init(guaranteed: .asked(n)))
@@ -195,8 +195,8 @@ struct GuaranteedMailTests {
         let mailbox = TurnMailbox<MixedMail>(capacity: 1, creditLimit: 1, replyCreditLimit: 1)
         // Reserved before the queue fills, as a standing credit is.
         let standing = mailbox.reserve(wake: noWake)
-        let reply = mailbox.reserveReply(wake: noWake)
-        let guaranteedReply = mailbox.reserveGuaranteedReply(wake: noWake)
+        let reply = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
+        let guaranteedReply = mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake)
         defer { reply?.cancel(); guaranteedReply.cancel() }
         var expected: [MixedMail] = []
         // To the exact size of the storage, whatever it is by then.
@@ -237,14 +237,14 @@ struct GuaranteedMailTests {
     @Test("gm6: guaranteed replies are outside the reply limit, and in the settle's count until taken")
     func guaranteedRepliesPastTheLimit() {
         let mailbox = TurnMailbox<MixedMail>(capacity: 1, replyCreditLimit: 1)
-        let credits = (0 ..< 20).map { _ in mailbox.reserveGuaranteedReply(wake: noWake) }
+        let credits = (0 ..< 20).map { _ in mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake) }
         #expect(mailbox.outstandingReplies == 20, "in transit")
-        let limited = mailbox.reserveReply(wake: noWake)
+        let limited = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(limited != nil, "guaranteed credits used up the reply limit")
-        #expect(mailbox.reserveReply(wake: noWake) == nil, "the reply limit is gone")
+        #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) == nil, "the reply limit is gone")
         for (n, credit) in credits.enumerated() { credit.accept(); credit.post(.done(n)) }
         #expect(mailbox.outstandingReplies == 21, "20 replied and not taken, 1 in transit")
-        #expect(mailbox.reserveReply(wake: noWake) == nil, "a stored guaranteed reply gave the limit a slot")
+        #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) == nil, "a stored guaranteed reply gave the limit a slot")
         #expect(mailbox.removeAll() == (0 ..< 20).map { .reply(.done($0)) })
         #expect(mailbox.outstandingReplies == 1)
         limited?.cancel()
@@ -256,24 +256,24 @@ struct GuaranteedMailTests {
     @Test("gm6: accepting, cancelling or dropping a guaranteed reply credit leaves the reply limit alone")
     func guaranteedCreditsOtherEnds() {
         let mailbox = TurnMailbox<MixedMail>(capacity: 1, replyCreditLimit: 1, assertsOnReplyBackstop: false)
-        let limited = mailbox.reserveReply(wake: noWake)
+        let limited = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(limited != nil)
-        func limitHolds(_ when: String) { #expect(mailbox.reserveReply(wake: noWake) == nil, "\(when): the limit has a free slot") }
+        func limitHolds(_ when: String) { #expect(mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake) == nil, "\(when): the limit has a free slot") }
 
-        let accepted = mailbox.reserveGuaranteedReply(wake: noWake)
+        let accepted = mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake)
         accepted.accept()
         #expect(mailbox.outstandingReplies == 1, "accepted: the replier's settle covers it")
         limitHolds("accepted")
         accepted.cancel()
         limitHolds("cancelled after its accept")
-        let inTransit = mailbox.reserveGuaranteedReply(wake: noWake)
+        let inTransit = mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake)
         #expect(mailbox.outstandingReplies == 2)
         inTransit.cancel()
         #expect(mailbox.outstandingReplies == 1)
         limitHolds("cancelled in transit")
         #expect(mailbox.replyCancelCount == 2)
 
-        var dropped: ReplyCredit<MixedReply>? = mailbox.reserveGuaranteedReply(wake: noWake)
+        var dropped: ReplyCredit<MixedReply>? = mailbox.reserveGuaranteedReply(for: nextTestReplyToken(), wake: noWake)
         #expect(dropped != nil)
         dropped = nil
         #expect(mailbox.replyBackstopCount == 1)
@@ -283,7 +283,7 @@ struct GuaranteedMailTests {
         #expect(mailbox.outstandingReplies == 1)
         limitHolds("the backstop's reply taken")
         limited?.cancel()
-        let again = mailbox.reserveReply(wake: noWake)
+        let again = mailbox.reserveReply(for: nextTestReplyToken(), wake: noWake)
         #expect(again != nil, "control: the limited credit's slot came back")
         again?.cancel()
         #expect(mailbox.outstandingReplies == 0)

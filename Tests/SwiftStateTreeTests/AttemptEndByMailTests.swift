@@ -64,8 +64,8 @@ private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
 
 /// A reply credit that records what happens to it, in place of the adapter's mailbox.
 private final class RecordedCredit: ReplyCredit<KeeperAttemptReply>, @unchecked Sendable {
-    let token: UInt64, log: EventLog
-    init(_ token: UInt64, _ log: EventLog) { self.token = token; self.log = log; super.init() }
+    let log: EventLog
+    init(_ token: UInt64, _ log: EventLog) { self.log = log; super.init(token: token) }
     override func accept() { log.append("\(token) accepted") }
     override func post(_ reply: KeeperAttemptReply) {
         switch reply {
@@ -133,7 +133,7 @@ private struct EndFixture {
 
     /// Posts an end of `client`'s session, answered under `token`.
     func end(_ player: String, _ client: String, _ match: KeeperAttemptEndMatch, token: UInt64) {
-        core.keeperBehavior.flowReads?.attemptReplies.register(token, RecordedCredit(token, replies))
+        core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(token, replies))
         core.post(guaranteed: .ended(KeeperAttemptEnd(
             match: match, reason: .sessionEnded, player: PlayerID(player), clientID: ClientID(client),
             sessionID: SessionID("s-\(client)"), token: token)))
@@ -294,7 +294,7 @@ struct AttemptEndByMailTests {
         let core = try #require(keeper.liveTurns), replies = EventLog()
         // Bound, as the adapter's attach leaves it, and not initialized.
         await core.bindOwned()
-        core.keeperBehavior.flowReads?.attemptReplies.register(7, RecordedCredit(7, replies))
+        core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(7, replies))
         core.post(guaranteed: .ended(KeeperAttemptEnd(
             match: .attempt(EndFixture.attempt("c1", 1)), reason: .timedOut, player: PlayerID("p1"), clientID: ClientID("c1"),
             sessionID: SessionID("s-c1"), token: 7)))
