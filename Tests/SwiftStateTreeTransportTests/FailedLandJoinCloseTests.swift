@@ -87,7 +87,8 @@ struct FailedLandJoinCloseTests {
         }
         let call = try await f.join()
         try #require(await close.waitForArrivals(1), "the land never failed")
-        try #require(await withinHangBound { await call.value }, "the router never answered")
+        // The handler, and the flip's end if that brings the answer: a task of its own.
+        _ = try await f.harness.reply(of: call, session: "s1")
         close.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
@@ -96,15 +97,28 @@ struct FailedLandJoinCloseTests {
         #expect(f.container.keeper.failure != nil)
     }
 
-    /// The join was answered, and waits for its flip, when the land fails for another reason.
-    @Test("admitted and waiting for its flip when the land fails: one 4016, no frame", arguments: [MembershipChannel.calls, .mail])
-    func failsBeforeTheFlip(channel: MembershipChannel) async throws {
+    /// The join was answered, and waits for its flip, when the land fails for another reason. Only the
+    /// land's teardown ends that flip. A failed land's own teardown comes after its closes, so there
+    /// the client hears the close alone, before the change too. A host that abandons the land
+    /// (`NIOLandServer`) runs it first, `abandoned`: the failure's close is held until the router has
+    /// answered the flip's end. Mutant: the failed flip isn't marked; `abandoned` hears "retry" first.
+    @Test("admitted and waiting for its flip when the land fails: one 4016, no frame", arguments: [true, false], [MembershipChannel.calls, .mail])
+    func failsBeforeTheFlip(abandoned: Bool, channel: MembershipChannel) async throws {
         let f = try await Fixture(channel)
         await f.adapter.setJoinFlipHeldForTesting(true)
         let call = try await f.join()
         try #require(await withinHangBound { await call.value })
         #expect(await f.client.events == [], "control: the join flipped")
+        let close = TestGate()
+        defer { close.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
         await f.fail()
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        if abandoned {
+            await f.adapter.endSessionTicketsForTeardown(permanent: false)
+            _ = try await f.harness.reply(of: call, session: "s1")
+        }
+        close.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
         #expect(await f.client.events == ["close 4016"])
@@ -145,7 +159,8 @@ struct FailedLandJoinCloseTests {
         if !permanent { await f.container.keeper.forceShutdown() }
     }
 
-    /// The takeover's 4017 was made first. Mutant: the failure's close replaces it.
+    /// The takeover's 4017 was made first. The newer session's flip ends at the land's teardown, after
+    /// the failure's closes, so its one close needs no hold (`failsBeforeTheFlip`). Mutant: the failure's close replaces it.
     @Test("superseded before its flip, then the land fails: its 4017 stands", arguments: [MembershipChannel.calls, .mail])
     func supersededFirst(channel: MembershipChannel) async throws {
         let f = try await Fixture(channel)
