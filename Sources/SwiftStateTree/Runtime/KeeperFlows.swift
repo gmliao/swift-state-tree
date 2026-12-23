@@ -264,6 +264,9 @@ final class KeeperFlowReads: @unchecked Sendable {
     #if DEBUG
     /// The keeper's own joins on their way as mail (`KeeperJoinEntrance`).
     let facadeJoins = Mutex(KeeperJoinEntrance.Pending())
+    /// A test harness's marks for a mailed join, which carries none: read by the step that begins it.
+    /// Set once, by the core's init.
+    var mailedJoinMarks: (@Sendable (SessionID) -> KeeperHarnessJoinMarks?)?
     #endif
     /// Tests (#546 B3-3d PR 1a, r25e): asked by a drain link's `run` with the link's name before
     /// its calls; an error fails that link, so the teardown ends before its `end` link and

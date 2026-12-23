@@ -1,6 +1,7 @@
 import Foundation
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
+import Synchronization
 @testable import SwiftStateTurns
 import Testing
 
@@ -36,9 +37,20 @@ private struct InitGateState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
+/// The players CanJoin was asked about, by the land's gate key.
+private enum InitGateCanJoin {
+    private static let asked = Mutex<[Int: [String]]>([:])
+    static func note(_ key: Int, _ player: String) { asked.withLock { $0[key, default: []].append(player) } }
+    static func players(_ key: Int) -> [String] { asked.withLock { $0[key] ?? [] } }
+}
+
 private func makeInitGateLand(key: Int, fails: Bool, tick: Bool) -> LandDefinition<InitGateState> {
     Land("init-gate", using: InitGateState.self) {
         Rules {
+            CanJoin { (_: InitGateState, session: PlayerSession, _: LandContext) in
+                InitGateCanJoin.note(key, session.playerID)
+                return .allow
+            }
             OnJoin { (state: inout InitGateState, ctx: LandContext) in
                 state.log.append("join \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)")
             }
@@ -58,8 +70,7 @@ private func makeInitGateLand(key: Int, fails: Bool, tick: Bool) -> LandDefiniti
 @Suite("#546 1b-2: a join waits for the initialization in its flow", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct JoinInitializationGateTests {
     /// A keeper whose initialization is held in its resolver.
-    private static func held(fails: Bool = false, tick: Bool = false) async throws -> (keeper: LandKeeper<InitGateState>, core: LiveLandTurns, gate: TestGate) {
-        let key = InitGates.keys.freshKey()
+    private static func held(fails: Bool = false, tick: Bool = false, key: Int = InitGates.keys.freshKey()) async throws -> (keeper: LandKeeper<InitGateState>, core: LiveLandTurns, gate: TestGate) {
         let keeper = LandKeeper<InitGateState>( // keeper-entry: allow the row holds the initialization, which the harness waits for
             definition: makeInitGateLand(key: key, fails: fails, tick: tick), initialState: InitGateState(), autoStartLoops: false,
             landID: "init-gate:\(UUID().uuidString)")
@@ -222,7 +233,8 @@ struct JoinInitializationGateTests {
     /// Mutants: an end at the gate waits for the initialization; a parked join isn't accepted.
     @Test("k0, k1: a mailed join parked at the gate is the keeper's, and its end voids it alone")
     func endsOneOfSeveralWaiting() async throws {
-        let (keeper, core, gate) = try await Self.held()
+        let key = InitGates.keys.freshKey()
+        let (keeper, core, gate) = try await Self.held(key: key)
         defer { gate.open() }
         let replies = EventLog()
         try await Self.parkMailed("p1", "c1", token: 1, replies: replies, on: core, behind: 0)
@@ -245,6 +257,7 @@ struct JoinInitializationGateTests {
         #expect(await Self.answer(plain) == "initialized")
         #expect(await replies.waitFor { $0.contains { $0.hasPrefix("2 inserted(") } })
         #expect(await keeper.currentState().log == ["init", "join p2 c2", "join p3 c3"])
+        #expect(InitGateCanJoin.players(key) == ["p2", "p3"], "CanJoin was asked about the ended join")
         #expect(await withinHangBound { await keeper.forceShutdown() })
     }
 

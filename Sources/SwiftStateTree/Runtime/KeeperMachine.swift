@@ -955,6 +955,8 @@ extension KeeperModel {
                 #if DEBUG
                 // The keeper's own join sent as mail for a test: with its harness marks and its intake.
                 if let own = behavior.flowReads?.facadeJoins.withLock({ $0.take(token) }) { call = own }
+                // An adapter's join carries values only; an attached harness still counts its arrival.
+                if call.harnessMarks == nil { call.harnessMarks = behavior.flowReads?.mailedJoinMarks?(call.sessionID) }
                 #endif
                 joinFlowBegin(behavior, store, &turn, call, answers: .conversation(token: token))
             }
