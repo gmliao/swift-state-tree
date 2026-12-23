@@ -106,3 +106,53 @@ struct InitializeResolversLandFailureHostedTests {
         #expect(HostedInitStuckResolver.gate.arrivalCount == 1, "the resolver ran again")
     }
 }
+
+@PlainData
+struct HostedInitHeldForMailResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = HostedInitFailureOutput
+    static let gate = TestGate()
+    func resolve(_ deps: NoServices) async throws -> HostedInitFailureOutput {
+        await Self.gate.arrive()
+        return HostedInitFailureOutput(value: 0)
+    }
+}
+
+@Suite("A mailed join waits for the initialization as a waiter (#546 cut 1, 1c-3, C7)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+struct MailedJoinInitializationWaiterTests {
+    /// C7 of the 1c-3 grouping: a join the adapter sends as mail while the initialization runs is
+    /// counted as an initialization waiter, as a call's join is when it parks on `.initialized`,
+    /// so a test that waits for N waiters sees it. Mutant: the keeper doesn't count a mailed
+    /// join's begin (the wait never returns).
+    @Test("a mailed join that begins while the initialization runs counts as its waiter, and joins once it ends")
+    func mailedJoinCountsAsAWaiter() async throws {
+        defer { HostedInitHeldForMailResolver.gate.open() }
+        let definition = Land("mailed-init-waiter", using: HostedInitFailureState.self) {
+            Rules {}
+            Lifetime {
+                OnInitialize().prepare { _, _ in HostedInitHeldForMailResolver() } apply: { _, _, _ in }
+            }
+        }
+        let transport = RecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: HostedInitFailureState()) // keeper-entry: allow the keeper's initialization is held before any join, and the adapter is a mail one whatever the process runs
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "mailed-init-waiter", membershipChannel: .mail) // keeper-entry: allow join-budget a mail adapter whatever the process runs (the harness takes the channel from the process); the row's one join is answered when the initialization ends, long before a budget
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        #expect(await HostedInitHeldForMailResolver.gate.waitForArrivals(1), "OnInitialize's resolver never ran")
+
+        let session = SessionID("s1"), client = ClientID("c1")
+        await adapter.onConnect(sessionID: session, clientID: client)
+        let join = Task {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev-c1", metadata: [:]),
+                clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+        }
+        let counted = await withinHangBound { _ = await keeper.waitForInitializationWaitersForTesting(1) }
+        #expect(counted, "the mailed join wasn't counted as an initialization waiter")
+        HostedInitHeldForMailResolver.gate.open()
+        let joined = try await join.value
+        #expect(joined?.playerID == PlayerID("p1"), "the join didn't join once the initialization ended: \(String(describing: joined))")
+        #expect(await withinHangBound { await keeper.forceShutdown() })
+    }
+}
