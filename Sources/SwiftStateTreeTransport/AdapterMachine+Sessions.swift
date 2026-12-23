@@ -64,10 +64,10 @@ package struct AdapterSessions: Sendable {
     var joining: SortedMap<SessionID, JoiningDecision> = SortedMap()
     /// The attempts' records in mail mode (#546 cut 1, A1): empty on a calls-mode land.
     package var attempts: AdapterAttempts = AdapterAttempts()
-    /// Mail mode: the attempt an end named before its admission arrived (O3), at most one per
-    /// session: a session ID belongs to one connection (#652), and the router has one admission in
-    /// flight on it. Its one reader is that admission, which is on its way. Key-only.
-    package var endedBeforeAdmission: [SessionID: UInt64] = [:]
+    /// Mail mode: the attempts an end named before their admission arrived (O3), by session. The one
+    /// reader of each is its own admission, which is on its way and takes it. At most one per session
+    /// while a session ID belongs to one connection (#652). Key-only.
+    package var endedBeforeAdmission: [SessionID: Set<UInt64>] = [:]
     /// The land's membership channel is mail (O1): set once, before the core's first step.
     package var mailMembership: Bool = false
 
@@ -455,8 +455,8 @@ extension AdapterSessions {
     /// A routed admission arrived, `admitJoin`'s first step in mail mode (O3): false when an end
     /// already named `attempt`, whose mark this takes.
     mutating func admissionArrived(_ s: SessionID, _ attempt: UInt64) -> Bool {
-        guard endedBeforeAdmission[s] == attempt else { return true }
-        endedBeforeAdmission.removeValue(forKey: s)
+        guard endedBeforeAdmission[s]?.remove(attempt) != nil else { return true }
+        if endedBeforeAdmission[s]?.isEmpty == true { endedBeforeAdmission.removeValue(forKey: s) }
         return false
     }
 
@@ -464,7 +464,7 @@ extension AdapterSessions {
     /// it does. An ended land refuses it anyway.
     mutating func endBeforeAdmission(_ s: SessionID, _ attempt: UInt64) {
         guard !attempts.hasLandEnded else { return }
-        endedBeforeAdmission[s] = attempt
+        endedBeforeAdmission[s, default: []].insert(attempt)
     }
 
     /// T (§R6.3): the session's binding is still this admission's ticket, flipped or joining.
