@@ -462,6 +462,43 @@ struct GracefulShutdownTests {
         #expect(events.all.filter { $0.hasPrefix("leave:") }.isEmpty, "\(events.all)")
     }
 
+    /// PROBE #1788 (not a row): the leaves-cut shutdown with the first router disconnect entry held.
+    /// A cut session's close runs in the sessions step's task (`leaveAndClose`), after the
+    /// destruction cuts its leave: `closeSession` removes the transport's queue, then awaits the
+    /// router's `onDisconnect`, and closes the connection only after it. Held there, the
+    /// transport's stop (the last step) no longer holds the session. Does `shutdown()` return
+    /// before that session's 1001? Prints the codes after the return and after the release.
+    @Test("PROBE #1788: does a shutdown return before a cut session's 1001?")
+    func probeShutdownReturnsBeforeACutSessionsClose() async throws {
+        let events = Events()
+        let leavesDeadline = Gate()
+        let f = try await Fixture.make(land: makeLand(events: events), deadlines: GateDeadlines(gates: [.leaves: leavesDeadline]))
+        let (_, c1) = try await f.join("p1")
+        let (_, c2) = try await f.join("p2")
+        let keeper = try await f.keeper()
+        let leaveGate = Gate()
+        await keeper.installHolds { point in
+            if point == .leave, leaveGate.arrivalCount == 0 { await leaveGate.arrive() }
+        }
+        let entry = Gate()
+        await f.server.landRouter.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.disconnectEntry, arrival: 1) { await entry.arrive() }.hook)
+
+        let shutdown = Task { try await f.host.shutdown() }
+        #expect(await leaveGate.waitForArrivals(1), "the first leave is held")
+        #expect(await leavesDeadline.waitForArrivals(1), "the sessions step is waiting on its deadline")
+        leavesDeadline.open()
+        let held = await entry.waitForArrivals(1)
+        let returned = await withinHangBound { _ = try? await shutdown.value }
+        print("PROBE #1788 entryHeld=\(held) shutdownReturned=\(returned) c1=\(String(describing: await c1.closeCode)) c2=\(String(describing: await c2.closeCode))")
+        entry.open()
+        leaveGate.open()
+        _ = await c1.waitUntilClosed()
+        _ = await c2.waitUntilClosed()
+        print("PROBE #1788 after release c1=\(String(describing: await c1.closeCode)) c2=\(String(describing: await c2.closeCode))")
+        await keeper.waitUntilDrained()
+    }
+
     @Test("a destroy already in progress when the shutdown starts is joined, not run twice")
     func destroyInProgressJoined() async throws {
         let events = Events()
