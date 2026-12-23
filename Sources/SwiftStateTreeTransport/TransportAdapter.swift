@@ -91,6 +91,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// PR 4): the commit has prepared the join waiter's failure, and the land's permanent end
     /// can take the transfer in between.
     case disconnectEndsEntry
+    /// A mail-mode adapter's held join-reply wake (DEBUG, `installJoinReplyWakeHolds`), after its
+    /// answer holds and before it takes the mail: a row that checks no later answer hold was
+    /// passed waits for this first.
+    case joinReplyWakeEnded
 }
 
 /// The session policy applied at admission (#531).
@@ -212,25 +216,43 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// installed later replaces it.
     private func installJoinReplyWakeHolds(_ installed: Bool) {
         guard installed, let mailbox else {
-            // Only its own: a row's wake hold stays.
+            // Clears the wake hook only if this adapter set it. A row that sets its own wake hold
+            // after `installHolds` must not call `installHolds(nil)` after that: it would clear
+            // the row's hold too (the hooks hold one closure, which can't be compared).
             if joinReplyWakeHoldsInstalled { core.hooks.onEdgeWakeHoldForTesting = nil }
             joinReplyWakeHoldsInstalled = false
             return
         }
+        // A row's own wake hold set before this would be replaced without a word: fail instead.
+        precondition(joinReplyWakeHoldsInstalled || core.hooks.onEdgeWakeHoldForTesting == nil,
+                     "installHolds on a mail-mode adapter replaces a wake hold the test set earlier: set it after installHolds")
         joinReplyWakeHoldsInstalled = true
         let holds = holds
-        core.hooks.onEdgeWakeHoldForTesting = {
-            let replies = mailbox.queuedCountForTesting { mail in
+        let waiting: @Sendable () -> Int = {
+            mailbox.queuedCountForTesting { mail in
                 if case .attemptReplied(_, .join) = mail { return true }
                 return false
             }
-            guard replies > 0 else { return {} }
+        }
+        // The hook can't decline a wake (its type returns a closure, not an optional), so a wake
+        // with no join reply waiting awaits an empty closure: one hop off the actor more than a
+        // run without holds.
+        core.hooks.onEdgeWakeHoldForTesting = {
+            guard waiting() > 0 else { return {} }
             return {
-                for _ in 0 ..< replies {
+                // Each point only while a reply this wake hasn't passed yet still waits: an entry
+                // that comes while the wake is held takes the reply first, and then no later
+                // point may report an answer in hand (Review on 200d3b1cd).
+                var passed = 0
+                while waiting() > passed {
                     await holds.at(.keeperJoinOutcomeBeforeReturn)
+                    guard waiting() > passed else { break }
                     await holds.at(.keeperJoinOutcome)
+                    guard waiting() > passed else { break }
                     await holds.at(.joinAnswerStep)
+                    passed += 1
                 }
+                await holds.at(.joinReplyWakeEnded)
             }
         }
     }
@@ -3594,8 +3616,12 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 return nil
             }
             defer { answerSlots.removeValue(forKey: key) }
-            if let result = slot.result { return try result.get() }
-            return try await withCheckedThrowingContinuation { slot.waiter = $0 }
+            let bound: JoinResult?
+            if let result = slot.result { bound = try result.get() } else { bound = try await withCheckedThrowingContinuation { slot.waiter = $0 } }
+            // The calls path's bind log (`bindJoin`), which operators read (C4 of the 1c-3
+            // grouping). Here, on the caller's resume, outside the step that answered it.
+            if let bound { logger.info("Session registered via Router: session=\(bound.sessionID.rawValue), player=\(bound.playerID.rawValue)") }
+            return bound
         }
         let started = flowBehavior.joinStartHosts.withLock { $0[key] }
         guard let completion = started?.completion else {

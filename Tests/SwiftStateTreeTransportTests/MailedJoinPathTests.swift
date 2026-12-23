@@ -396,6 +396,32 @@ struct MailedJoinPathTests {
         await f.keeper.forceShutdown()
     }
 
+    /// Review on 200d3b1cd: an entry that comes while the reply's wake is held takes the reply
+    /// first, and then the wake passes no later answer hold: none may report an answer in hand
+    /// that was taken. Mutant: read the replies once, at the wake's start; `.joinAnswerStep`
+    /// then sees an arrival.
+    @Test("S5/S6, by mail: an entry during the held wake takes the reply, and no later answer hold is passed")
+    func anEntryTakesTheHeldReply() async throws {
+        let f = await MailPath(channel: .mail)
+        let first = TestGate(), step = EventLog(), ended = EventLog()
+        defer { first.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcomeBeforeReturn) { await first.arrive() }
+            .on(.joinAnswerStep) { step.append("step") }
+            .on(.joinReplyWakeEnded) { ended.append("ended") }.hook)
+        let join = Task { await f.join("p1", session: "s1") }
+        #expect(await first.waitForArrivals(1, within: testHangBound), "the reply's wake didn't hold")
+        // An entry on the adapter: it takes the waiting reply before its own work.
+        await f.adapter.onConnect(sessionID: SessionID("s2"), clientID: ClientID("c2"))
+        #expect(await join.value.hasPrefix("joined p1 s1"), "the entry didn't take the reply")
+        let waiting = f.adapter.mailbox?.queuedCountForTesting { if case .attemptReplied(_, .join) = $0 { true } else { false } }
+        #expect(waiting == 0)
+        first.open()
+        #expect(await ended.waitFor("ended"), "the held wake never ended")
+        #expect(step.events.isEmpty, "the wake passed .joinAnswerStep for a reply the entry had taken: \(step.events)")
+        await f.keeper.forceShutdown()
+    }
+
     @Test("4a, routed: a second join sent before the answer is refused, and the first gets its one answer")
     func routedSecondJoinInTheWindow() async throws {
         var wires: [MembershipChannel: String] = [:]
