@@ -364,6 +364,31 @@ struct MailedJoinPathTests {
         await f.keeper.forceShutdown()
     }
 
+    /// The player comes back on another session while the entry of its failed join is still leaving. The
+    /// first end's reply finds the player's new session on its way, and keeps the player's state. Mutant:
+    /// the clear at that reply doesn't ask for another session of the player.
+    @Test("4a: a player whose join failed joins on a new session while the old entry leaves: joined after it, its slot kept")
+    func joinsOnANewSessionDuringTheLeave() async throws {
+        let f = await MailPath(channel: .mail, floods: ["s1"])
+        let gate = f.hold(leaveOf: "s1"), port = AdapterTestPort(adapter: f.adapter), player = PlayerID("p1")
+        defer { gate.open() }
+        let first = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1), "the failed join's entry never left")
+        let slot = await f.adapter.getPlayerSlot(for: player)
+        #expect(slot != nil)
+        let posted = await port.attemptRequestsMade
+        let second = Task { await f.joinBounded("p1", session: "s2") }
+        try #require(await pollUntil { await port.attemptRequestsMade == posted + 1 }, "the second join was never posted") // wall-clock: the count has no event to wait on
+        gate.open()
+        #expect(await first.value == "threw eventOverflow")
+        #expect(await second.value.hasPrefix("joined p1 s2"))
+        #expect(await f.log == ["join p1", "leave p1", "join p1"])
+        #expect(await f.keeper.entrySession(for: player)?.sessionID == SessionID("s2"))
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [SessionID("s2")])
+        #expect(await f.adapter.getPlayerSlot(for: player) == slot, "the first end's reply cleared the player")
+        await f.keeper.forceShutdown()
+    }
+
     /// Through the router, whose phase is still `joining` until the adapter answers. The wire is the
     /// same in both modes.
     /// S4 of the 1c-3 grouping: a join whose commit didn't flip it asks for its sync turn, and that

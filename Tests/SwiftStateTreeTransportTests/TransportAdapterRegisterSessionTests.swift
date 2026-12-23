@@ -1552,8 +1552,10 @@ struct DisconnectFlowRowsTests {
     /// the new session's entry or binding: the player ends bound to s2 alone. (A same session ID
     /// is refused while its tombstone lives, `EndedSessionSet`.) Mutant: let the old leave remove
     /// by player alone (D3), or free `.leaving` at the flow's exit (D1).
+    /// By mail the old leave is always ahead of the reconnect's join in the keeper's mailbox, so only
+    /// the first order exists, and the join reaches its hold once the leave has gone.
     @Test("D1/D3: a reconnect on another session while the old leave is held ends bound to the new session",
-          arguments: [true, false])
+          arguments: MembershipChannel.environmentDefault == .mail ? [true] : [true, false])
     func reconnectWhileTheLeaveIsHeld(leaveFirst: Bool) async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: p1)
@@ -1570,12 +1572,19 @@ struct DisconnectFlowRowsTests {
         // Both orders end with the join's own first sync, which marks the sync cache again. So the
         // second order lets the join finish first: nothing after the old leave's completion can
         // restore what a wrong clear took.
+        // By mail the join is posted behind the held leave, and reaches its own hold after it.
+        let mail = f.adapter.membershipChannel == .mail, port = AdapterTestPort(adapter: f.adapter)
+        let posted = await port.attemptRequestsMade
         let join = Task { [s2, c2, p1] in
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a reconnect beside the held leave
                 playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
                 clientID: c2, sessionID: s2, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
         }
-        try #require(await keeperJoin.waitForArrivals(1), "control: the reconnect's join never reached the keeper")
+        if mail {
+            try #require(await pollUntil { await port.attemptRequestsMade == posted + 1 }, "control: the reconnect's join was never posted") // wall-clock: the count has no event to wait on
+        } else {
+            try #require(await keeperJoin.waitForArrivals(1), "control: the reconnect's join never reached the keeper")
+        }
         if leaveFirst {
             leave.open()
             #expect(await withinHangBound { await disconnect.value }, "the old leave's caller never returned")
@@ -1777,12 +1786,19 @@ struct DisconnectFlowRowsTests {
         let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         try #require(await leave.waitForArrivals(1), "control: the leave never held")
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        // By mail the join is posted behind the held leave, and reaches its own hold after it.
+        let mail = f.adapter.membershipChannel == .mail, port = AdapterTestPort(adapter: f.adapter)
+        let posted = await port.attemptRequestsMade
         let join = Task { [s2, c2, p1] in
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; a rejoin in flight at the leave's completion
                 playerSession: PlayerSession(playerID: p1.rawValue, deviceID: "dev", metadata: [:]),
                 clientID: c2, sessionID: s2, authInfo: nil, joinResponse: RegisterSessionFixture.joinResponse)
         }
-        try #require(await keeperJoin.waitForArrivals(1), "control: the rejoin never reached the keeper")
+        if mail {
+            try #require(await pollUntil { await port.attemptRequestsMade == posted + 1 }, "control: the rejoin was never posted") // wall-clock: the count has no event to wait on
+        } else {
+            try #require(await keeperJoin.waitForArrivals(1), "control: the rejoin never reached the keeper")
+        }
         leave.open()
         #expect(await withinHangBound { await disconnect.value }, "the old leave's caller never returned")
         #expect(await f.adapter.getPlayerSlot(for: p1) == slot, "the leave's clear released the in-flight join's slot")

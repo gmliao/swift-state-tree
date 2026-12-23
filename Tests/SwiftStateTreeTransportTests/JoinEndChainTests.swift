@@ -907,7 +907,7 @@ struct JoinAnswerRetryableCellTests {
     /// H1b (Review on 2c, characterization): the player reconnects on a new session inside the
     /// refused join's owed-leave window. The keeper still has the old entry, so the new join
     /// takes it over; the old entry gets one OnLeave in all, and the new session is joined.
-    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave", .callsOnly("a reconnect that overtakes the refused join's leave; by mail that end is in the keeper's mailbox before any later join, so the old entry has left: MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\""))
+    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave", .callsOnly("a reconnect that overtakes the refused join's leave; by mail that end is in the keeper's mailbox before any later join, so the old entry has left: MailedJoinPathTests \"4a: a player whose join failed joins on a new session while the old entry leaves: joined after it, its slot kept\""))
     func reconnectInsideTheOwedLeaveWindow() async throws {
         let f = await JoinEndChainFixture()
         let leave = TestGate()

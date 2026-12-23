@@ -636,6 +636,34 @@ struct MailedEndsTests {
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.secondEnds } == 0)
         await f.keeper.forceShutdown()
     }
+
+    /// The join hasn't flipped when the close takes its waiting reply: it is bound, and its flip comes
+    /// after the final frame. Mutant: the flip doesn't ask whether the session's connection has ended.
+    @Test("7b: a final frame closes a join that hasn't flipped: nothing is sent after it, and its disconnect ends it")
+    func finalFrameBeforeTheFlip() async throws {
+        let f = await MailPath(channel: .mail)
+        let wake = TestGate()
+        defer { wake.open() }
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        await f.adapter.holdMailboxWakes(wake)
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await wake.waitForArrivals(1))
+        #expect(await f.leftovers == "attempts 1, joining 1, records [\"open\"]", "control: the reply has stepped, or the join has flipped")
+        await f.adapter.close(SessionID("s1"), by: .finalFrame)
+        wake.open()
+        #expect(await join.value.hasPrefix("joined"))
+        await f.adapter.waitForOutboundIdleForTesting()
+        let closed = await f.transport.recordedMessages()
+        await f.adapter.setJoinFlipHeldForTesting(false)
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        await f.adapter.waitForOutboundIdleForTesting()
+        let after = await f.transport.recordedMessages()
+        #expect(after == closed, "sent after the final frame: \(after.dropFirst(closed.count).map { String(decoding: $0, as: UTF8.self) })")
+        #expect(await f.disconnectBounded("s1") == "ran")
+        #expect(await f.log == ["join p1", "leave p1"])
+        #expect(await f.isEmpty())
+        await f.keeper.forceShutdown()
+    }
     #endif
 }
 

@@ -114,12 +114,13 @@ struct JoinStartSessionLaneTests {
     /// r7b (D1): the same with s1's join held at the keeper's facade (`.join`), before its
     /// intake: the start is in the keeper's join, short of the place it would wait for. s2's
     /// disconnect still runs to its end.
-    @Test("r7b: a keeper join held before its intake doesn't hold another session's disconnect")
+    @Test("r7b: a keeper join held before its intake doesn't hold another session's disconnect", .callsOnly("one session's join is held on its way while another session's mail passes it, which the keeper's one mailbox can't do; by mail, JoinStartSessionLaneTests \"r7: a held CanJoin of one session doesn't hold another session's disconnect\""))
     func joinHeldBeforeIntakeDoesntHoldAnotherSessionsDisconnect() async throws {
         let f = await JoinStartLaneFixture()
         let s1 = SessionID("r7b-held"), s2 = SessionID("r7b-other"), c1 = ClientID("r7b-c1"), c2 = ClientID("r7b-c2")
         #expect(try await f.join(s2, c2, as: PlayerID("r7b-p2")), "s2 didn't join")
         let held = TestGate()
+        defer { held.open() }
         await f.keeper.installHolds(HoldRegistry.at(.join) { await held.arrive() })
 
         let slow = Task { try await f.join(s1, c1, as: PlayerID("r7b-p1")) }
@@ -171,7 +172,7 @@ struct JoinStartSessionLaneTests {
     /// (attempt 1) is held at the keeper's facade while s2's (attempt 2), of the same player,
     /// joins; released, s1's late intake is refused by the keeper as stale: s2 keeps the entry,
     /// and nothing is left.
-    @Test("D1n: an older numbered join through performJoin, held before intake, is refused at the keeper's intake; the newer keeps the entry")
+    @Test("D1n: an older numbered join through performJoin, held before intake, is refused at the keeper's intake; the newer keeps the entry", .callsOnly("one session's join is held on its way while another session's mail passes it, which the keeper's one mailbox can't do; an older attempt that arrives later, by mail: LandRouterJoinAttemptTests \"Two live sessions of one player: an older attempt admitted after a newer one is refused\" and AttemptEndByMailTests \"a mailed join to a full land is refused roomIsFull, and an older router attempt is stale\""))
     func numberedOlderJoinIsRefusedAtIntake() async throws {
         let f = await JoinStartLaneFixture()
         let s1 = SessionID("d1n-older"), s2 = SessionID("d1n-newer")
@@ -195,12 +196,13 @@ struct JoinStartSessionLaneTests {
     /// newer start voids it. s1's direct join is held at the facade while s2's, of the same
     /// player, joins; released, s1's intake takes over s2's entry: newest arrival at the
     /// keeper's intake wins, as before.
-    @Test("D1: a direct join held before intake still takes over at its intake (no attempt number, no void)")
+    @Test("D1: a direct join held before intake still takes over at its intake (no attempt number, no void)", .callsOnly("one session's join is held on its way while another session's mail passes it, which the keeper's one mailbox can't do; by mail the newest arrival is the newest post: MailedEndsTests \"2a: a takeover of a member: one OnLeave, the old record settles, the player keeps its slot\""))
     func directJoinKeepsNewestArrivalWins() async throws {
         let f = await JoinStartLaneFixture()
         let s1 = SessionID("d1-direct-held"), s2 = SessionID("d1-direct-other")
         let c1 = ClientID("d1-c1"), c2 = ClientID("d1-c2"), player = PlayerID("d1-p")
         let held = TestGate()
+        defer { held.open() }
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await held.arrive() }.hook)
         let first = Task { try await f.join(s1, c1, as: player) }
         try #require(await held.waitForArrivals(1), "s1's keeper join never reached the facade")

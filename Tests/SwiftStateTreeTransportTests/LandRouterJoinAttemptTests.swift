@@ -701,12 +701,13 @@ struct LandRouterJoinAttemptTests {
     /// past its start's checks and before its intake. Released, the older one is refused: the
     /// newer session's entry is kept, never kicked or left, and its connection stays open. The
     /// keeper's intake refuses it by its router attempt number (#548).
-    @Test("r6b: an older attempt's intake held past a newer session's join is refused and spares the newer")
+    @Test("r6b: an older attempt's intake held past a newer session's join is refused and spares the newer", .callsOnly("one session's join is held on its way while another session's mail passes it, which the keeper's one mailbox can't do; an older attempt that arrives later, by mail: LandRouterJoinAttemptTests \"Two live sessions of one player: an older attempt admitted after a newer one is refused\" and AttemptEndByMailTests \"a mailed join to a full land is refused roomIsFull, and an older router attempt is stale\""))
     func olderCrossSessionIntakeIsRefusedAndSparesTheNewer() async throws {
         let h = try await AttemptHarness.make()
         let first = SessionID("s-r6b-first")
         let firstConnection = await h.connect(first)
         let intake = TestGate()
+        defer { intake.open() }
         await h.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await intake.arrive() }.hook)
         let firstJoin = try h.startJoin(first, requestID: "join-r6b-first", player: "p1")
         try #require(await intake.waitForArrivals(1), "the older attempt's keeper join never reached the facade")
@@ -741,7 +742,14 @@ struct LandRouterJoinAttemptTests {
         let first = SessionID("s-r6c-first")
         let firstConnection = await h.connect(first)
         let intake = TestGate()
-        await h.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await intake.arrive() }.hook)
+        defer { intake.open() }
+        // By mail a held join would hold the newer one's mail behind it, so the older one is held at the
+        // adapter, before it is posted: it still comes to the keeper after the newer one left.
+        if h.adapter.membershipChannel == .mail {
+            await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.admitJoinEntry, arrival: 1) { await intake.arrive() }.hook)
+        } else {
+            await h.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await intake.arrive() }.hook)
+        }
         let firstJoin = try h.startJoin(first, requestID: "join-r6c-first", player: "p1")
         try #require(await intake.waitForArrivals(1), "the older attempt's keeper join never reached the facade")
 
