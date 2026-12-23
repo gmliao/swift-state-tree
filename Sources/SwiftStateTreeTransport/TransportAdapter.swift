@@ -8124,11 +8124,22 @@ extension TransportAdapter {
     }
 
     /// The sync turn that flips a join its commit didn't (#1328): nothing waits for it.
+    /// It passes the calls path's follow-up holds at the same moments (#546 cut 1, 1c-3, S4): bound,
+    /// then registered and before the sync request. So a test's hold at `.joinFollowUpStarted` or
+    /// `.joinSyncRequested` serves both paths under one name, and the owed-idle wait
+    /// (`waitForJoinAnswerOwedIdleForTesting`) counts this task as it counts the calls follow-up.
     private func requestSyncForMailedJoin() {
+        let holds = holds
+        joinAnswerOwedInFlight += 1
         let work = beginHostWork(category: .joinFollowUp)
         Task {
             defer { self.endHostWork(work) }
-            await self.keeper.requestJoinSyncTurn()
+            await JoinWorkContext.$current.withValue(work) {
+                await holds.at(.joinFollowUpStarted)
+                await holds.at(.joinSyncRequested)
+                await self.keeper.requestJoinSyncTurn()
+            }
+            self.joinAnswerOwedEnded()
         }
     }
 }

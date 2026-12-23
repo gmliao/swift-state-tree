@@ -342,6 +342,29 @@ struct MailedJoinPathTests {
 
     /// Through the router, whose phase is still `joining` until the adapter answers. The wire is the
     /// same in both modes.
+    /// S4 of the 1c-3 grouping: a join whose commit didn't flip it asks for its sync turn, and that
+    /// request passes `.joinSyncRequested` on either path, so a row's hold there serves both. The
+    /// owed-idle wait counts the request's task while it is held (the differential harness's
+    /// `sync()` relies on it, Review). Mutant: drop the mail path's hold line; the gate never
+    /// sees the mailed join.
+    @Test("S4: a join's sync request passes .joinSyncRequested and keeps the owed-idle wait open, on either path", arguments: [MembershipChannel.calls, .mail])
+    func joinSyncRequestedOnEitherPath(channel: MembershipChannel) async throws {
+        let f = await MailPath(channel: channel)
+        let requested = TestGate()
+        defer { requested.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested) { await requested.arrive() }.hook)
+        // Held, the flip doesn't happen in the commit's step, so the join asks for its sync turn.
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let join = Task { await f.join("p1", session: "s1") }
+        #expect(await requested.waitForArrivals(1, within: testHangBound), "the join's sync request didn't pass .joinSyncRequested")
+        #expect(await f.adapter.joinAnswerOwedInFlight == 1, "the owed-idle wait doesn't count the held request")
+        await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
+        requested.open()
+        #expect(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the request's task never ended")
+        #expect(await join.value.hasPrefix("joined p1 s1"))
+        await f.keeper.forceShutdown()
+    }
+
     @Test("4a, routed: a second join sent before the answer is refused, and the first gets its one answer")
     func routedSecondJoinInTheWindow() async throws {
         var wires: [MembershipChannel: String] = [:]
