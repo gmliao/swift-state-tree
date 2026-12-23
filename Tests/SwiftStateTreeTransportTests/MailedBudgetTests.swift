@@ -74,7 +74,7 @@ struct MailedBudgetTests {
         func leavesNothing() async -> Bool {
             let tables = await container.transportAdapter.joinHostTablesForTesting()
             return await container.transportAdapter.sessionsRead {
-                $0.joinAttempts.isEmpty && $0.joining.isEmpty && $0.attempts.records.isEmpty && $0.endedBeforeAdmission.isEmpty && $0.joinStarts.isEmpty
+                $0.joinAttempts.isEmpty && $0.joining.isEmpty && $0.attempts.records.isEmpty && $0.endedBeforeAdmission.isEmpty && $0.joinStarts.isEmpty && $0.playerToSlot.isEmpty
             } && tables == ""
         }
     }

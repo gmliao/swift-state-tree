@@ -40,11 +40,13 @@ extension MailPath {
 
     var log: [String] { get async { await keeper.currentState().log } }
 
-    /// Nothing of any session is left: both records, the host's tables, the disconnects.
+    /// Nothing of any session is left: both records, the host's tables, the disconnects, the marks and
+    /// the players' slots.
     func isEmpty() async -> Bool {
         let records = await leftovers, tables = await adapter.joinHostTablesForTesting()
         let transfers = await AdapterTestPort(adapter: adapter).disconnectTransfers, slots = await adapter.openDisconnects
-        return records == "attempts 0, joining 0, records []" && tables == "" && transfers == 0 && slots == 0
+        let clean = await adapter.sessionsRead { $0.endedBeforeAdmission.isEmpty && $0.playerToSlot.isEmpty }
+        return clean && records == "attempts 0, joining 0, records []" && tables == "" && transfers == 0 && slots == 0
     }
 }
 
@@ -274,6 +276,7 @@ struct MailedEndsTests {
             return await group.reduce(into: [String: Int]()) { $0[$1.hasPrefix("joined") ? "joined" : $1, default: 0] += 1 }
         }
         #expect(answers == ["joined": 100])
+        #expect(await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle().isSettled)
         let ran = await withTaskGroup(of: Bool.self) { group in
             for n in 0 ..< 100 { group.addTask { await f.disconnect("s\(n)") } }
             return await group.reduce(into: 0) { if $1 { $0 += 1 } }
@@ -285,6 +288,52 @@ struct MailedEndsTests {
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
         #expect(await f.adapter.openDisconnects == 0)
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.lateReplies } == 0)
+        await f.keeper.forceShutdown()
+    }
+
+    // MARK: r7, a settle over both cores
+
+    #if DEBUG
+    /// Mutant: the adapter's settle ignores the requests on their way.
+    @Test("r7: a join the keeper hasn't taken keeps the adapter's settle open")
+    func requestOnItsWay() async throws {
+        let f = await MailPath(channel: .mail)
+        let wake = TestGate(), port = AdapterTestPort(adapter: f.adapter)
+        defer { wake.open() }
+        #expect(await port.settleNow == .settled, "control")
+        try #require(await f.keeper.holdMailboxWakes(wake))
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await wake.waitForArrivals(1))
+        #expect(await port.settleNow == nil)
+        wake.open()
+        #expect(await join.value.hasPrefix("joined"))
+        #expect(await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle().isSettled)
+        await f.keeper.forceShutdown()
+    }
+    #endif
+
+    /// The join is posted after the settle's last look at the keeper, which then runs OnJoin's
+    /// resolver. A mailed join is no host work of the adapter's, so only its token tells. Mutant: the
+    /// pass doesn't compare the requests made.
+    @Test("r7: a request that crosses between the two cores' reads takes another pass")
+    func requestCrossesTheReads() async throws {
+        let f = await MailPath(channel: .mail, resolvesJoins: true)
+        let gate = f.hold(joinOf: "s1"), settled = TestGate()
+        defer { gate.open() }
+        settled.open()
+        var settle = FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter))
+        settle.betweenFinalReads = {
+            Task { await f.join("p1", session: "s1") }
+            _ = await gate.waitForArrivals(1)
+        }
+        let crossing = settle
+        let outcome = Task { let outcome = await crossing.settle(); await settled.arrive(); return outcome }
+        try #require(await gate.waitForArrivals(1))
+        #expect(await !settled.waitForArrivals(1, within: .milliseconds(200)), "settled while the join ran") // wall-clock: gives a settle that is wrong the time to return; a right one can't before the gate opens
+        gate.open()
+        let done = await outcome.value
+        #expect(done.isSettled && done != .settled(passes: 1), "\(done)")
+        #expect(await f.log == ["join p1"])
         await f.keeper.forceShutdown()
     }
 

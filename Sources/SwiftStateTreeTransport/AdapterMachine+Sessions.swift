@@ -65,7 +65,8 @@ package struct AdapterSessions: Sendable {
     /// The attempts' records in mail mode (#546 cut 1, A1): empty on a calls-mode land.
     package var attempts: AdapterAttempts = AdapterAttempts()
     /// Mail mode: the attempt an end named before its admission arrived (O3), at most one per
-    /// session. Its one reader is that admission, which is on its way. Key-only.
+    /// session: a session ID belongs to one connection (#652), and the router has one admission in
+    /// flight on it. Its one reader is that admission, which is on its way. Key-only.
     package var endedBeforeAdmission: [SessionID: UInt64] = [:]
     /// The land's membership channel is mail (O1): set once, before the core's first step.
     package var mailMembership: Bool = false
