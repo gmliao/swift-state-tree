@@ -56,9 +56,6 @@ enum TransportEnvKeys {
     /// A file for the land lifecycle log (`LandLifecycleLog`): one JSON line per land instance
     /// created, removed by ID or destroyed. Unset (the default): no log.
     static let landLifecycleLogPath = "LAND_LIFECYCLE_LOG_PATH"
-    /// A test process's membership channel, `calls` (the default) or `mail` (#546 1c-3). Debug
-    /// builds only: a release build is `calls` until 1c-flip.
-    static let membershipChannel = "SST_MEMBERSHIP_CHANNEL"
 
     enum Profiling {
         static let jsonlPath = "TRANSPORT_PROFILE_JSONL_PATH"
