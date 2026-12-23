@@ -413,7 +413,7 @@ struct B3LanePlacesTests {
     }
 
     /// A disconnect behind a busy session owns the land lane before its detach can run.
-    @Test("A disconnect keeps its membership place while its session lane is busy")
+    @Test("A disconnect keeps its membership place while its session lane is busy", .callsOnly("a land-lane place for a disconnect: by mail a disconnect takes only its session's lane; by mail: the S3 leave rows (Code-1's table)"))
     func disconnectKeepsItsPlaceBehindABusySession() async throws {
         let f = await RegisterSessionFixture()
         let entry = TestGate()
@@ -448,7 +448,7 @@ struct B3LanePlacesTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
-    @Test("A withdrawn start between a held start and a queued disconnect hands the lane to the disconnect once")
+    @Test("A withdrawn start between a held start and a queued disconnect hands the lane to the disconnect once", .callsOnly("the abandoned land's detach behind a queued disconnect: by mail the teardown's step ends the membership first; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd (abandoned)"))
     func handoffSkipsTheWithdrawnStart() async throws {
         let f = await RegisterSessionFixture()
         let read = TestGate()
@@ -946,7 +946,7 @@ struct JoinStartEndTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
-    @Test("R1-g: an expiry while the admission is before its enqueue: the start is never queued")
+    @Test("R1-g: an expiry while the admission is before its enqueue: the start is never queued", .callsOnly("JoinAttemptEnd's item key, which mail records at arrival (S8); by mail: MailedBudgetTests › budgetRunsOut"))
     func expiryBeforeTheEnqueue() async throws {
         let sc = try await scene()
         let entry = TestGate()
@@ -1446,7 +1446,7 @@ struct DisconnectPermanentEndTests {
     /// permanent end then takes its transfer before the task's first entry. The prepared failure
     /// is still notified, once, with `.disconnected`: the teardown's own waiter sweep can't, the
     /// waiter is claimed. Mutant: notify only when the transfer was acknowledged (the waiter hangs).
-    @Test("Point 3: a waiter failure prepared by a disconnect is notified once even when the permanent end took the transfer")
+    @Test("Point 3: a waiter failure prepared by a disconnect is notified once even when the permanent end took the transfer", .callsOnly("the owed disconnect task's .disconnectEndsEntry hold, which mail doesn't have; the end is covered by MailedJoinPathTests › replyWaitsAtTheLandsEnd (permanent)"))
     func preparedWaiterFailureNotifiedAfterThePermanentEnd() async throws {
         let f = await RegisterSessionFixture()
         let port = AdapterTestPort(adapter: f.adapter)
@@ -1672,7 +1672,7 @@ struct DisconnectFlowRowsTests {
     /// pin below). `harnessSettle` no longer reads the pending count; the trace still records it.
     /// Mutants: begin no host work for the leave (the waiter answers at the held first entry);
     /// drop the host work's guard from `harnessSettle` (it settles while the work is held).
-    @Test("D13: every settle evaluation from the commit to the work's end sees the disconnect", arguments: [true, false])
+    @Test("D13: every settle evaluation from the commit to the work's end sees the disconnect", .callsOnly("the owed disconnect task's .disconnectEndsEntry hold, which mail doesn't have; by mail: a new row, the settle stays open while a disconnect's leave is held"), arguments: [true, false])
     func settleSeesTheDisconnect(joined: Bool) async throws {
         let f = await RegisterSessionFixture()
         let port = AdapterTestPort(adapter: f.adapter)
@@ -1730,7 +1730,7 @@ struct DisconnectFlowRowsTests {
     /// `.endSessionKeys` task held at its first entry. The caller waits for it: its slot stays
     /// unanswered and its host work outstanding until the entry runs. Mutant: answer the slot in
     /// the handoff (before the task's entry); keep the acknowledged transfer.
-    @Test("D14: a playerless disconnect's caller waits for its delayed key-only cleanup")
+    @Test("D14: a playerless disconnect's caller waits for its delayed key-only cleanup", .callsOnly("the owed disconnect task's .disconnectEndsEntry hold, which mail doesn't have; the end is covered by the nearest D13/D14 mail row"))
     func keyOnlyCleanupDelayed() async throws {
         let f = await RegisterSessionFixture()
         let port = AdapterTestPort(adapter: f.adapter)

@@ -646,7 +646,7 @@ struct LandRouterJoinTimeoutTests {
     /// attempt (the completion held between `outcome()` and its return mark). The expiry
     /// neither cancels nor marks, and the real outcome reaches the router. The lifecycle's
     /// stage at the hold is `admitted` (rev 14): red until the admission advances the stage.
-    @Test("r29f: a budget that expires after the admission, before the outcome's publication, leaves the join to its handler")
+    @Test("r29f: a budget that expires after the admission, before the outcome's publication, leaves the join to its handler", .callsOnly("JoinAttemptEnd's .admitted stage, which only calls advances (S8); by mail: MailedBudgetTests › budgetLeavesAnAdmittedJoin"))
     func expiryAfterAdmissionBeforeOutcome() async throws {
         let h = try await TimeoutHarness.make(budget: short)
         await h.adapter.setJoinFlipLimitsForTesting(timeout: generous, budget: nil)

@@ -695,7 +695,7 @@ struct LandFailureCloseRoutedContractTests {
         #expect(late.closes == ["close:\(SessionClose.Code.landFailed)"], "the late session's closes: \(late.closes)")
     }
     /// As in f10 the failure close owns the answer. No successful response may follow it.
-    @Test("f15t: a routed join held past destroy loses its ticket and closes once with 4016")
+    @Test("f15t: a routed join held past destroy loses its ticket and closes once with 4016", .callsOnly("the destroy's teardown takes the reply first, so the session is bound; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"))
     func routerJoinHeldPastDestroy() async throws {
         let land = try await RoutedFailingLand.make()
         let forwarding = await land.holdDisconnectForward()
@@ -853,7 +853,7 @@ private actor RecordingCloseTransport: Transport {
 struct LandFailureCloseJoinMarkTests {
     #if DEBUG  // `endAndCloseSessionForTesting` exists in debug builds only.
     @Test("f12: a join admitted before the failure, its flip held, is refused by the attempt's closed mark alone, after the ended-session set evicted the session; without the failure it registers",
-          arguments: [true, false])
+          .callsOnly("landDidFail is an entry and takes the reply first, so the join is bound; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd (permanent)"), arguments: [true, false])
     func theClosedMarkAloneRefusesTheJoin(failureCloses: Bool) async throws {
         let definition = Land("land-failure-mark", using: RegisterSessionTestState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }

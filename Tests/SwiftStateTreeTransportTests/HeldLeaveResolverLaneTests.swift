@@ -79,7 +79,7 @@ struct HeldLeaveResolverLaneTests {
     /// snapshot is the event (plan D7). A join's start takes only its session's lane and ends.
     /// Nothing is timed.
     @Test("adapter: while player A's OnLeave resolver is held, another player's leave is queued behind it (known issue #363); a join isn't (#546 D1)",
-          arguments: ["join", "leave"])
+          .callsOnly("a disconnect queued on .membership behind a held leave resolver: by mail a disconnect takes only its session's lane; by mail: the S3 leave rows (Code-1's table)"), arguments: ["join", "leave"])
     func adapterQueuesBehindTheLeave(op: String) async throws {
         let gate = TestGate()
         HeldLeaveGates.install(gate, for: "hZ-\(op)")

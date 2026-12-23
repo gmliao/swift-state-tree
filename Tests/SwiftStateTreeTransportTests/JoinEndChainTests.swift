@@ -149,7 +149,7 @@ struct JoinEndChainTests {
     /// end. Since #546 B3-4 D1 (#1272) the bind reads the transport's ledger and refuses (before, it answered success to a closed connection): the end undoes the
     /// admission and leaves the keeper's entry by its generation, and the disconnect, which
     /// finds no member, leaves nothing more. Exactly one leave, nothing bound or mapped.
-    @Test("E1: a disconnect before the join's bind leaves the keeper's entry once, and nothing stays bound")
+    @Test("E1: a disconnect before the join's bind leaves the keeper's entry once, and nothing stays bound", .callsOnly("by mail the reply's step doesn't refuse on the transport's ledger: the join binds and the deferred disconnect leaves it; by mail: MailedEndsTests › serverClosesAMember"))
     func disconnectDuringTheTransportStep() async throws {
         let f = await JoinEndChainFixture()
         let gate = await f.connectAndHoldTheTransportStep()
@@ -250,7 +250,7 @@ struct JoinEndChainTests {
     /// that leave; no disconnect follows a teardown), nothing of the session stays bound, and
     /// the lanes are free. A teardown before the admission ends no ticket of the session (it has
     /// none yet) and only moves the epoch, which fences starts, so it isn't this case.
-    @Test("S2: a teardown after the admission: the end finds the ticket ended, leaves the entry once, binds nothing")
+    @Test("S2: a teardown after the admission: the end finds the ticket ended, leaves the entry once, binds nothing", .callsOnly("the epoch-only teardown is the abandoned land: by mail the entry goes with that keeper; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd (abandoned, flips)"))
     func teardownAfterTheAdmission() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -460,7 +460,7 @@ struct JoinStartMappingTests {
         #expect(await f.keeper.currentState().joins == 0)
     }
 
-    @Test("r18: a refused concurrent start preserves the original join")
+    @Test("r18: a refused concurrent start preserves the original join", .callsOnly("two starts of one session with the first answer undecided: by mail the second start takes the first reply; by mail: MailedJoinPathTests › routedSecondJoinInTheWindow"))
     func refusedStartUndoesItsHoldOnce() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -842,7 +842,7 @@ extension JoinEndChainFixture {
 /// #546 B3-3d 1c-2c: cell 8 (retryable) and the owed leave's window (M8, Review H1, H1b).
 @Suite("#546 B3-3d 1c-2c: an attempt the router ended after the keeper's insert", .serialized, .timeLimit(.minutes(2)))
 struct JoinAnswerRetryableCellTests {
-    @Test("Teardown answers a router-ended builder attempt with landClosed without counting a stale refusal")
+    @Test("Teardown answers a router-ended builder attempt with landClosed without counting a stale refusal", .callsOnly("the router-ended mark (calls only), and the teardown's entry takes the reply first; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"))
     func teardownAfterRouterEndedAttempt() async throws {
         let f = await JoinEndChainFixture()
         let gate = TestGate()
@@ -864,7 +864,7 @@ struct JoinAnswerRetryableCellTests {
     /// M8: the stale refusal, not the unattached one. The answer is nil, counted as stale, and
     /// the keeper's entry is left by its generation. Mutant M8 (the `mayBeAdmitted` branch
     /// skipped) throws `JoinFlipError.notAttached` here: the connection is still open.
-    @Test("M8: a join the router ended after the keeper's insert is refused as stale, and its entry left")
+    @Test("M8: a join the router ended after the keeper's insert is refused as stale, and its entry left", .callsOnly("the router-ended mark (setBeforeAdmissionAdvanceForTesting, calls only); by mail: BindFenceMailTests › endedBeforeTheReply"))
     func routerEndedAttemptIsRefusedAsStale() async throws {
         let f = await JoinEndChainFixture()
         let stale = await f.adapter.staleJoinAttemptsRefused
@@ -931,7 +931,7 @@ struct JoinAnswerRetryableCellTests {
     /// Cell 6 (§R6.3, `detached`, Review S-1): an inserted join the admission refused (its attempt
     /// ended in the step), then the session's disconnect before the answer's decision. The entry
     /// is left once, and nothing is bound or kept.
-    @Test("Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once")
+    @Test("Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once", .callsOnly("the router-ended mark (setBeforeAdmissionAdvanceForTesting, calls only); by mail: BindFenceMailTests › endedBeforeTheReply"))
     func detachedCellLeavesTheEntryOnce() async throws {
         let f = await JoinEndChainFixture()
         let gate = TestGate()
@@ -959,7 +959,7 @@ struct JoinAnswerRetryableCellTests {
     /// else the last-session clear removes, so the cell's owed clear is idempotent here: the
     /// clear's own witness is its completion input, sent once after the leave
     /// (`.joinAnswerLeaveCompleted`; round-2 mutant R5, the owed clear dropped, sends none).
-    @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot")
+    @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot", .callsOnly("the inserted-unadmitted cell is forced by setBeforeAdmissionAdvanceForTesting (calls only); by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"))
     func closedUnadmittedTakeoverReleasesTheSlot() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1077,7 +1077,7 @@ extension JoinOwedCommandEndsTests {
     #if DEBUG
     enum GapEnd: Sendable { case retry, disconnect, teardown }
 
-    @Test("J9/J12/J13: expiry at handoff has one answer and no keeper work", arguments: [GapEnd.retry, .disconnect, .teardown])
+    @Test("J9/J12/J13: expiry at handoff has one answer and no keeper work", .callsOnly("the .beforeJoinAdvance commit seam, calls only; by mail: MailedBudgetTests › budgetRunsOut"), arguments: [GapEnd.retry, .disconnect, .teardown])
     func expiryAtHandoff(_ ender: GapEnd) async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1145,7 +1145,7 @@ extension JoinOwedCommandEndsTests {
     /// still busy at a hold that isn't parked. The order is pinned, not a timer: the waiter's
     /// first event is its registration (it found the work busy), and it reaches rest only after
     /// the hold is released. A predicate that treats "no start record" as rest answers at once.
-    @Test("J13: answer work busy with its start record gone is not at rest until released")
+    @Test("J13: answer work busy with its start record gone is not at rest until released", .callsOnly("the .beforeJoinAdvance commit seam and hostWork[.joinAnswer], calls only; by mail: FixtureSettleTests › aHeldAnswerIsAtRestOnlyWhenParked"))
     func answerWorkBusyWithoutStartIsNotAtRest() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1187,7 +1187,7 @@ extension JoinOwedCommandEndsTests {
         #expect(await f.adapter.hostWork[.joinAnswer].isComplete)
     }
 
-    @Test("J5/J16: the handle and completion exist in the launch segment")
+    @Test("J5/J16: the handle and completion exist in the launch segment", .callsOnly("the .afterJoinLaunch seam and the launch handle, calls only; the end is covered by the nearest join-launch mail row"))
     func launchPublishedBeforeReturn() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1208,7 +1208,7 @@ extension JoinOwedCommandEndsTests {
     }
     #endif
 
-    @Test("J15: a finished writer makes a bound join answer landClosed")
+    @Test("J15: a finished writer makes a bound join answer landClosed", .callsOnly("by mail the permanent end's step answers every open attempt before the writer finishes, so no answer meets a finished writer; by mail: MailedJoinPathTests › landEndsWithAJoinInFlight, replyWaitsAtTheLandsEnd (permanent)"))
     func finishedWriterAtBind() async throws {
         let f = await JoinEndChainFixture()
         let gate = await f.connectAndHoldTheTransportStep()
@@ -1225,7 +1225,7 @@ extension JoinOwedCommandEndsTests {
 }
 
 extension JoinOwedCommandEndsTests {
-    @Test("J7/J8: a retired start's late outcome leaves the replacement handle and caller intact")
+    @Test("J7/J8: a retired start's late outcome leaves the replacement handle and caller intact", .callsOnly("a synthetic retire by sessionsQuery, an entry that takes the held reply first; by mail: AdapterAttemptsTests › landEndDropsAndCountsLate"))
     func lateOldAnswerIsIndependent() async throws {
         let f = await JoinEndChainFixture(denies: true)
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1279,12 +1279,16 @@ extension JoinOwedCommandEndsTests {
             calls.append(f.admit(attemptEnd: JoinAttemptEnd(), number: UInt64(n), session: session, client: client))
             try #require(await gate.waitForArrivals(n, within: testHangBound))
         }
-        try #require(await f.adapter.sessionsRead { $0.joinStarts.count } == limit)
+        // By mail each `onConnect` is an entry that takes the earlier held reply (a denial), so the
+        // starts never stand at the limit together; the rest of the row holds by both paths
+        // (Review's ruling on the 1c-3 sort, row 57).
+        let byCalls = f.adapter.membershipChannel == .calls
+        if byCalls { try #require(await f.adapter.sessionsRead { $0.joinStarts.count } == limit) }
         for n in 1...limit {
             await f.adapter.onDisconnect(sessionID: SessionID("held-\(n)"), clientID: ClientID("held-\(n)"))
         }
         #expect(await f.adapter.sessionsRead { $0.joinStarts.isEmpty })
-        #expect(await f.adapter.hostWork[.joinAnswer].busy == limit)
+        if byCalls { #expect(await f.adapter.hostWork[.joinAnswer].busy == limit) }
         await f.adapter.installHolds(nil)
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
         let fresh = f.admit(attemptEnd: JoinAttemptEnd(), number: UInt64(limit + 1))
@@ -1314,7 +1318,7 @@ private func setSettleRegistrationHook(_ adapter: isolated TransportAdapter, _ h
 /// rows pin the decisions the step now makes, and pass on the actor-code form too.
 @Suite("1c-0 B1: the budget's expiry, decided in the adapter's step", .serialized, .timeLimit(.minutes(2)))
 struct JoinBudgetStepTests {
-    @Test("an expiry after the keeper admitted the join leaves it alone: nothing ended, no close")
+    @Test("an expiry after the keeper admitted the join leaves it alone: nothing ended, no close", .callsOnly("JoinAttemptEnd's stages, which only calls advances (S8); by mail: MailedBudgetTests › budgetLeavesAnAdmittedJoin"))
     func expiryAfterTheAdmission() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -1334,7 +1338,7 @@ struct JoinBudgetStepTests {
     /// Review on #1764: the mapping of `ensureWake` is rewritten here, so it gets a row. A join
     /// held in its keeper join (`keeperStarted`) whose end another ender already set: the expiry
     /// ends nothing and asks the keeper for one wake. Mutant: the host ignores `ensureWake`.
-    @Test("an expiry after another ender, at keeperStarted: nothing ended by it, one wake ensured")
+    @Test("an expiry after another ender, at keeperStarted: nothing ended by it, one wake ensured", .callsOnly("JoinAttemptEnd's stages and the void's ensureWake, calls only (S8); by mail: MailedBudgetTests › budgetRunsOut"))
     func expiryEnsuresTheWake() async throws {
         let session = D1bHold.gates.fresh { SessionID("ensured-wake-\($0)") }
         let gate = D1bHold.gates.gate(session)
@@ -1356,7 +1360,7 @@ struct JoinBudgetStepTests {
         #expect((try? await join.value) == nil, "an ended join answered success")
     }
 
-    @Test("a second expiry of the same attempt decides nothing more: one end, one close")
+    @Test("a second expiry of the same attempt decides nothing more: one end, one close", .callsOnly("a second direct expiry on the shared end (C3), which no production path makes; by mail: MailedBudgetTests › budgetRunsOut"))
     func expiryTwice() async throws {
         let f = await JoinEndChainFixture()
         let end = JoinAttemptEnd()
@@ -1366,7 +1370,7 @@ struct JoinBudgetStepTests {
         #expect(end.stage == .timedOut && end.isEnded)
     }
 
-    @Test("an expiry and a disconnect of the same unadmitted session, in either order, end the attempt once", arguments: [true, false])
+    @Test("an expiry and a disconnect of the same unadmitted session, in either order, end the attempt once", .callsOnly("JoinAttemptEnd's shared mark and expire(), which mail neither sets nor reads (S8); by mail: MailedBudgetTests › budgetRunsOut"), arguments: [true, false])
     func expiryAndDisconnect(expiryFirst: Bool) async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())

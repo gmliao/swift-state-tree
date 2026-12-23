@@ -455,7 +455,7 @@ struct TransportAdapterJoinFlipTests {
     /// the row's flip point (#954 5c).
     @Test(
         "A flip timeout fired while the join's answer is held acts at once and fails the join; fired after the flip, it finds nothing (#546 B3-2c, 1c-2c)",
-        arguments: [false, true]
+        .callsOnly("the fired flip timeout is an entry; by mail the router leaves the bound join's entry after the timeout; by mail: FailedLandJoinCloseTests › waiterEndsAroundTheFailure, timeout first (#1790)"), arguments: [false, true]
     )
     func flipTimeoutWaitsForTheJoinEnd(heldPastTheFlip: Bool) async throws {
         let fixture = try await makeFixture(tick: true)

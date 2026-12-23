@@ -231,7 +231,12 @@ struct JoinEndFailureTests {
         } catch {
             caught = error
         }
-        #expect(caught is ResolverExecutionError, "the caller got \(String(describing: caught))")
+        // The thrown object is the call's contract; by mail the caller gets the reply's text
+        // (Review's ruling on the 1c-3 sort, row 51).
+        if h.adapter.membershipChannel == .calls {
+            #expect(caught is ResolverExecutionError, "the caller got \(String(describing: caught))")
+        }
+        expectJoinEnded(caught, .refused(containing: "JoinEndThrowingResolver"))
         await h.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await h.land.keeper.playerCount() == 0)
         #expect(await h.land.keeper.currentState().joins == 0, "OnJoin or OnLeave ran")

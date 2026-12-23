@@ -627,7 +627,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await !adapter.joinBookkeepingForTesting(id).expectedAdmission)
     }
 
-    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered", arguments: [false, true])
+    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered", .callsOnly("the teardown's entry takes the reply first, so the join is bound; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"), arguments: [false, true])
     func teardownStateTwo(beforeDecide: Bool) async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("teardown"), client = ClientID("c"), player = PlayerID("p")
@@ -769,7 +769,7 @@ extension TakeoverRetiresOldSessionTests {
     /// its fallback (`joinEndAdmit`), which read only the entry and `isLive`: the disconnect that
     /// sets `left` is a separate Task the router forwards later. Expect no admission, no
     /// membership, and the inserted entry left by its generation.
-    @Test("An attempt ended between the keeper's insert and the in-step admission isn't admitted by the join's end")
+    @Test("An attempt ended between the keeper's insert and the in-step admission isn't admitted by the join's end", .callsOnly("JoinAttemptEnd's .inserted stage (S8); by mail: MailedBudgetTests › budgetLeavesAnAdmittedJoin"))
     func endedBetweenInsertAndAdmissionIsNotAdmitted() async throws {
         let (keeper, adapter, _) = await direct()
         let id = SessionID("ended-after-insert"), player = PlayerID("p")
@@ -795,7 +795,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick")
+    @Test("The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick", .callsOnly("the keeper facade's void-and-wake of a parked join, calls only; by mail: MailedBudgetTests › budgetRunsOut (in the keeper)"))
     func budgetTimerFirst() async throws {
         let log = EventLog(), id = SessionID("timer-first")
         // The takeover's attempt gets a budget that ends at once; its timer is held before its
@@ -881,7 +881,7 @@ extension TakeoverRetiresOldSessionTests {
         await land.keeper.forceShutdown()
     }
 
-    @Test("The outbound ceiling's close between the join's end check and its registration, with no disconnect behind it: the admission is undone")
+    @Test("The outbound ceiling's close between the join's end check and its registration, with no disconnect behind it: the admission is undone", .callsOnly("the outbound ceiling's close is an entry that takes the reply first, so the join is bound; by mail: MailedEndsTests › serverClosesAMember"))
     func writerCeilingClose() async throws {
         let writer = TestGate(), returned = TestGate()
         defer { writer.open(); returned.open() }
@@ -929,7 +929,7 @@ extension TakeoverRetiresOldSessionTests {
     ///   answered bound, the commit registers the mapping, and the waiter carries the land's
     ///   closing; the session stays bound, consistently with the adapter's membership, until
     ///   the land's removal closes it.
-    @Test("A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed", arguments: [true, false])
+    @Test("A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed", .callsOnly("the teardown's entry takes the reply first, so mail gives only the bound order; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"), arguments: [true, false])
     func teardownBeforeEndCheck(beforeTheDecision: Bool) async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("before-end-\(beforeTheDecision)"), player = PlayerID("p"), held = TestGate()
@@ -962,7 +962,7 @@ extension TakeoverRetiresOldSessionTests {
     }
 
 
-    @Test("A close outside the membership queue after the keeper's admission: the join's end undoes the admission and leaves its entry", arguments: ["failure", "final-ended"])
+    @Test("A close outside the membership queue after the keeper's admission: the join's end undoes the admission and leaves its entry", .callsOnly("the land failure's and the final frame's closes are entries that take the reply first; by mail: MailedEndsTests › serverClosesAMember"), arguments: ["failure", "final-ended"])
     func stateTwoClose(site: String) async throws {
         let (keeper, adapter, transport) = await direct(recording: true, tick: true)
         let id = SessionID("" + site), player = PlayerID("p"), client = ClientID("c"), gate = TestGate()
@@ -1050,7 +1050,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A teardown during the registration's transport call, after its first segment: the admission reports no success, it throws the land's closing (G3, #546 B3-1)")
+    @Test("A teardown during the registration's transport call, after its first segment: the admission reports no success, it throws the land's closing (G3, #546 B3-1)", .callsOnly("the teardown's entry takes the parked reply first, so the join is bound; by mail: MailedJoinPathTests › replyWaitsAtTheLandsEnd"))
     func teardownDuringRegistration() async throws {
         let (keeper, adapter, transport) = await direct(tick: true)
         let id = SessionID("registration"), player = PlayerID("p"), gate = TestGate()
@@ -1347,7 +1347,7 @@ extension TakeoverRetiresOldSessionTests {
     /// A disconnect between the keeper's admission and the join's end item: the record stops
     /// being live at the disconnect, not at the end item, so an older attempt of the player
     /// isn't refused as stale against an attempt of which nothing is left.
-    @Test("A disconnect between the keeper's admission and the join's end: an older attempt of the player is admitted meanwhile")
+    @Test("A disconnect between the keeper's admission and the join's end: an older attempt of the player is admitted meanwhile", .callsOnly("the disconnect takes the reply first, so the join is bound; by mail: MailedEndsTests › serverClosesAMember"))
     func admittedRecordLeavesAtItsDisconnect() async throws {
         let (keeper, adapter, _) = await direct()
         let newer = SessionID("left-newer"), older = SessionID("left-older"), player = PlayerID("p")
@@ -1507,7 +1507,7 @@ extension TakeoverRetiresOldSessionTests {
     ///
     /// Stages a reused ID, which the transport is to refuse (#652); until it does, this pins
     /// what the adapter does with one.
-    @Test("An older connection's late disconnect doesn't end a later connection once the join record between them isn't live")
+    @Test("An older connection's late disconnect doesn't end a later connection once the join record between them isn't live", .callsOnly("a reused session ID while the join's record is held, which the contract forbids (#652); by mail the answered join leaves no record, as by calls once answered"))
     func olderDisconnectAfterTheRecordLeft() async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("older-late"), client = ClientID("c"), outcome = TestGate()
@@ -1583,6 +1583,9 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await log.waitFor("closed close"), "\(log.events)")
         await adapter.waitForOutboundIdleForTesting()
         #expect(log.events.filter { $0.hasPrefix("closed says") } == ["closed says the last frame"], "a second answer followed the session's last frame: \(log.events)")
+        // By mail the disconnect empties the membership, and the router forwards it in a task
+        // (Review's ruling on the 1c-3 sort, row 90): wait for the forward, in both modes.
+        await router.waitForDisconnectForwardsForTesting()
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
         try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
@@ -1593,7 +1596,7 @@ extension TakeoverRetiresOldSessionTests {
     /// The budget ends after the keeper's join has returned and while its end item waits. The
     /// join failed before its insert by a cancellation of its own (CanJoin's resolver): the
     /// budget didn't end it, and it is answered as itself, not as an admission timeout.
-    @Test("The budget ends after the keeper's join returned with a cancellation of its own: the join's failure is answered, and no timeout is counted")
+    @Test("The budget ends after the keeper's join returned with a cancellation of its own: the join's failure is answered, and no timeout is counted", .callsOnly("JoinAttemptEnd's .outcomeReceived stage, which only calls advances (S8); by mail: a new row, a join that failed by its own cancellation is not told a timeout"))
     func budgetAfterTheKeeperReturned() async throws {
         let log = EventLog()
         let (transport, router, manager) = try await retireRouter(disableBudget: true, cancelCanJoin: true)
@@ -1732,7 +1735,7 @@ extension TakeoverRetiresOldSessionTests {
     /// - after it: the session is joined as the first player, and #1469's check refuses the
     ///   second as another player, `JoinError.alreadyJoined`.
     /// Either way the session isn't rebound, and its disconnect leaves the first player's entry.
-    @Test("A direct second join of a session, before or after its first join's decision, is refused: the session isn't rebound, and its disconnect leaves the first player", arguments: [true, false])
+    @Test("A direct second join of a session, before or after its first join's decision, is refused: the session isn't rebound, and its disconnect leaves the first player", .callsOnly("the second start takes the first reply, so mail can only give the bound order; by mail: MailedJoinPathTests › routedSecondJoinInTheWindow"), arguments: [true, false])
     func joinEndDoesntPassItsOwnSessionsStart(secondBeforeTheDecision: Bool) async throws {
         let (_, _, manager) = try await retireRouter(disableBudget: true)
         let land = try await canJoinLand(manager)
@@ -1780,7 +1783,11 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await aAnswer.waitForArrivals(1), "A's answer never reached its post")
         let second = startDirect(adapter, b, player: "b", client: ClientID("b"))
         #expect(try await second.value != nil, "B's answer waited for A's")
-        #expect(await adapter.joinBookkeepingForTesting(a).expectedAdmission, "A was decided before its post")
+        // By mail B's start is an entry that takes A's waiting reply first: A is answered, not
+        // decided and waiting (Review's ruling on the 1c-3 sort, row 93).
+        if adapter.membershipChannel == .calls {
+            #expect(await adapter.joinBookkeepingForTesting(a).expectedAdmission, "A was decided before its post")
+        }
         #expect(await adapter.membershipSessionIDs(for: PlayerID("b")) == [b])
         aAnswer.open()
         #expect(try await first.value != nil)

@@ -92,7 +92,7 @@ struct AdapterRecoveryTests {
         return f
     }
 
-    @Test("Each mail recovers once before its decision or retirement", arguments: [true, false])
+    @Test("Each mail recovers once before its decision or retirement", .callsOnly("recovery before the decision: by mail the hold's notice waits behind the reply already in the mailbox; by mail: MailedJoinPathTests › listingAfterTheReply"), arguments: [true, false])
     func recoveryOutsideAdapterBorrow(join: Bool) async throws {
         let trace = RecoveryTrace()
         let f = try await fixture(trace)

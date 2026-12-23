@@ -164,6 +164,9 @@ extension DifferentialHarness {
                 readGolden: { try DiffGolden.read(named: $0) }
             )
             for issue in report.issues { Issue.record(Comment(rawValue: issue)) }
+            // TEMPORARY (1c-3, row 11 of the mail sort): each issue on one line, so a run's report
+            // keeps the golden differences, not only their first line.
+            for issue in report.issues { print("DIFF-ISSUE \(issue.replacingOccurrences(of: "\n", with: " ⏎ "))") }
             // Fail closed: every cell the index lists ran or was replaced.
             let listed = index.files.count
             print("Differential harness: \(report.ran) cell(s) run, \(report.compared) compared, \(report.threw.count) threw, \(report.replaced) replaced, \(listed) listed")

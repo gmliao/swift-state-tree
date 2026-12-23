@@ -77,7 +77,7 @@ struct AdapterLateRegistrationTests {
     let client = ClientID("c1")
 
     /// The ledger refuses the bind after the connection ends.
-    @Test("Ledger refusal keeps flipped success and empty membership without extra undo mailbox takes")
+    @Test("Ledger refusal keeps flipped success and empty membership without extra undo mailbox takes", .callsOnly("by mail the ledger refuses no ended bind: an entry takes the waiting reply first; by mail: BindFenceMailTests › endedBeforeTheReply"))
     func refusedJoinEndPreservesFlipAndUndoesBindingWithoutExtraTakes() async throws {
         let f = await LateRegistrationFixture()
         let delegate = ArrivalNotingDelegate(f.adapter, holdsForward: true)

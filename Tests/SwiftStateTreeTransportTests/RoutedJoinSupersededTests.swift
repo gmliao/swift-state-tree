@@ -254,7 +254,10 @@ private struct RoutedSupersedeHarness {
     func expectSupersededAnswer(_ connection: RoutedSupersedeConnection, joins: [String] = ["c-direct"], sourceLocation: SourceLocation = #_sourceLocation) async {
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
         #expect(closed, "the session wasn't closed", sourceLocation: sourceLocation)
-        #expect(await connection.events == supersededAnswer, sourceLocation: sourceLocation)
+        // The events in the message (Review's ruling on the 1c-3 sort, row 86: confirm what the
+        // older device hears by mail).
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)", sourceLocation: sourceLocation)
         #expect(await container.keeper.currentState().joins == joins, sourceLocation: sourceLocation)
     }
 
@@ -2117,7 +2120,7 @@ extension RoutedJoinSupersededAtFlipTests {
     /// delivery), unbind first still leaves no match; moving the supersede's first core query
     /// before its unbind then makes the nested retire find the old session, which the witness
     /// catches. Counting `retireSessions` calls can't tell the arms apart.
-    @Test("M11: a supersede raced by its session's pending removal: no retire finds the old session", arguments: [true, false])
+    @Test("M11: a supersede raced by its session's pending removal: no retire finds the old session", .callsOnly("the held removal is released from setBeforeAdmissionAdvanceForTesting (calls only); by mail: a new row, a removal's notice waits when a takeover supersedes the session"), arguments: [true, false])
     func supersedeRacedByAPendingRemovalNoMatch(_ removal: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make()
         let adapter = h.container.transportAdapter

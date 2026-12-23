@@ -38,7 +38,7 @@ struct HostedInitStuckResolver: Resolver {
 
 @Suite("A land failure during OnInitialize's resolvers, hosted (#955)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct InitializeResolversLandFailureHostedTests {
-    @Test("A join admitted through the adapter and queued at a held initialization, and the session's disconnect queued behind it, both end once the land fails, while the resolver still runs: the join gets JoinError.landShuttingDown")
+    @Test("A join admitted through the adapter and queued at a held initialization, and the session's disconnect queued behind it, both end once the land fails, while the resolver still runs: the join gets JoinError.landShuttingDown", .callsOnly("by mail the disconnect's end voids the join parked at the initialization gate, and its caller gets the stale answer; by mail: JoinInitializationGateTests › k0, k1"))
     func queuedJoinAndDisconnectEndAfterTheFailure() async throws {
         // Opened on every exit, after the asserts: the resolver returns only then.
         defer { HostedInitStuckResolver.gate.open() }

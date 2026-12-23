@@ -541,7 +541,13 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-q"])
     }
 
-    @Test("A joiner past the flip budget keeps its events to its own later flip", arguments: HeldEncoding.allCases, [false, true])
+    /// The two orders in which the keeper's answers are released. By mail the two replies are
+    /// taken in the order they were posted, in one entry, so "the second outcome first" is a
+    /// calls-only order, and a mail run doesn't hold the answers at all (Review's ruling on the
+    /// 1c-3 sort, rows 102 and 103).
+    static let outcomeOrders: [Bool] = MembershipChannel.environmentDefault == .mail ? [false] : [false, true]
+
+    @Test("A joiner past the flip budget keeps its events to its own later flip", arguments: HeldEncoding.allCases, outcomeOrders)
     func joinerPastTheBudgetKeepsItsEvents(encoding: HeldEncoding, secondOutcomeFirst: Bool) async throws {
         let fixture = await makeFixture(encoding)
         try await joinMember(fixture)
@@ -549,7 +555,8 @@ struct TransportAdapterJoinHeldEventsTests {
         let s1 = SessionID("s1"), s2 = SessionID("s2")
         let flow = fixture.keeper.testPort.isTickLand
         let outcomes = [TestGate(), TestGate()]
-        if flow { await fixture.installHolds(outcomes: outcomes) }
+        let holdsAnswers = flow && fixture.adapter.membershipChannel == .calls
+        if holdsAnswers { await fixture.installHolds(outcomes: outcomes) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")))
         // One tick consumes both OnJoins; the budget flips one joiner, and the other is the late one.
         await fixture.keeper.stepTickOnce()
@@ -561,11 +568,13 @@ struct TransportAdapterJoinHeldEventsTests {
             // On the join flow each answer resumes its own join, in no fixed order, and the
             // joiner whose registration arrives first flips: the other's request is parked. The
             // case releases the two answers in both orders.
-            let held0 = await outcomes[0].waitForArrivals(1)
-            let held1 = await outcomes[1].waitForArrivals(1)
-            #expect(held0 && held1, "both keeper answers held")
-            outcomes[secondOutcomeFirst ? 1 : 0].open()
-            outcomes[secondOutcomeFirst ? 0 : 1].open()
+            if holdsAnswers {
+                let held0 = await outcomes[0].waitForArrivals(1)
+                let held1 = await outcomes[1].waitForArrivals(1)
+                #expect(held0 && held1, "both keeper answers held")
+                outcomes[secondOutcomeFirst ? 1 : 0].open()
+                outcomes[secondOutcomeFirst ? 0 : 1].open()
+            }
             guard let flipped = await firstToReturn(first, second) else {
                 Issue.record("neither join returned"); await fixture.adapter.setJoinFlipHeldForTesting(false); return
             }
@@ -590,7 +599,7 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 0)
     }
 
-    @Test("A joiner's held event that fails to pack ends the land; nothing is dropped silently (#535 row 17)", arguments: [false, true])
+    @Test("A joiner's held event that fails to pack ends the land; nothing is dropped silently (#535 row 17)", arguments: outcomeOrders)
     func heldEventPackFailureEndsTheLand(secondOutcomeFirst: Bool) async throws {
         let fixture = await makeFixture(.messagepack)
         try await joinMember(fixture)
@@ -598,7 +607,8 @@ struct TransportAdapterJoinHeldEventsTests {
         let s1 = SessionID("s1"), s2 = SessionID("s2")
         let flow = fixture.keeper.testPort.isTickLand
         let outcomes = [TestGate(), TestGate()]
-        if flow { await fixture.installHolds(outcomes: outcomes) }
+        let holdsAnswers = flow && fixture.adapter.membershipChannel == .calls
+        if holdsAnswers { await fixture.installHolds(outcomes: outcomes) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")), failSecond: true)
         // One tick consumes both OnJoins; the budget flips one joiner, and the late one holds
         // its events (on the join flow, whichever registers second: the case releases the two
@@ -609,11 +619,13 @@ struct TransportAdapterJoinHeldEventsTests {
         let late: SessionID
         let lateJoin: Task<Void, any Error>
         if flow {
-            let held0 = await outcomes[0].waitForArrivals(1)
-            let held1 = await outcomes[1].waitForArrivals(1)
-            #expect(held0 && held1, "both keeper answers held")
-            outcomes[secondOutcomeFirst ? 1 : 0].open()
-            outcomes[secondOutcomeFirst ? 0 : 1].open()
+            if holdsAnswers {
+                let held0 = await outcomes[0].waitForArrivals(1)
+                let held1 = await outcomes[1].waitForArrivals(1)
+                #expect(held0 && held1, "both keeper answers held")
+                outcomes[secondOutcomeFirst ? 1 : 0].open()
+                outcomes[secondOutcomeFirst ? 0 : 1].open()
+            }
             guard let flipped = await firstToReturn(first, second) else {
                 Issue.record("neither join returned"); await fixture.adapter.setJoinFlipHeldForTesting(false); return
             }

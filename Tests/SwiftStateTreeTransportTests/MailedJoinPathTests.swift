@@ -437,7 +437,17 @@ struct MailedJoinPathTests {
     /// path, under one name. By mail it is the reply's wake: the reply waits in the adapter's
     /// mailbox, untaken, until the hold opens. Mutant: don't install the wake holds; by mail the
     /// gate never sees the answer and the join is answered at once.
-    @Test("S5/S6: a hold at .joinAnswerStep holds the join's answer until it opens, on either path", arguments: [MembershipChannel.calls, .mail])
+    /// The mail case needs the reply-wake hook, which only a DEBUG build has
+    /// (`installJoinReplyWakeHolds`); a release build runs the calls case alone.
+    static let answerHoldChannels: [MembershipChannel] = {
+        #if DEBUG
+        [.calls, .mail]
+        #else
+        [.calls]
+        #endif
+    }()
+
+    @Test("S5/S6: a hold at .joinAnswerStep holds the join's answer until it opens, on either path", arguments: answerHoldChannels)
     func joinAnswerStepOnEitherPath(channel: MembershipChannel) async throws {
         let f = await MailPath(channel: channel)
         let outcome = TestGate(), step = TestGate()
@@ -468,6 +478,8 @@ struct MailedJoinPathTests {
     /// first, and then the wake passes no later answer hold: none may report an answer in hand
     /// that was taken. Mutant: read the replies once, at the wake's start; `.joinAnswerStep`
     /// then sees an arrival.
+    #if DEBUG
+    // The reply-wake hook is DEBUG-only (`installJoinReplyWakeHolds`).
     @Test("S5/S6, by mail: an entry during the held wake takes the reply, and no later answer hold is passed")
     func anEntryTakesTheHeldReply() async throws {
         let f = await MailPath(channel: .mail)
@@ -489,6 +501,7 @@ struct MailedJoinPathTests {
         #expect(step.events.isEmpty, "the wake passed .joinAnswerStep for a reply the entry had taken: \(step.events)")
         await f.keeper.forceShutdown()
     }
+    #endif
 
     @Test("4a, routed: a second join sent before the answer is refused, and the first gets its one answer")
     func routedSecondJoinInTheWindow() async throws {

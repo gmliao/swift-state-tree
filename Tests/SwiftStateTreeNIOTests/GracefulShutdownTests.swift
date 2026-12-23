@@ -2231,7 +2231,7 @@ struct FailedLandHeldLeaveTests {
     }
 
     @Test("a held leave: the others are closed and the land ends without it, its late result changes nothing, and the ID takes a new instance",
-          arguments: Waiting.allCases)
+          .callsOnly("a land-lane place behind the held leave (admin stop, host shutdown): by mail a disconnect takes only its session's lane; by mail: the S3 leave rows (Code-1's table)"), arguments: Waiting.allCases)
     func theLandEndsWithoutTheHeldLeave(_ waiting: Waiting) async throws {
         let events = Events()
         let f = try await Fixture.make(land: heldLeaveLand(events))

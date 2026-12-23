@@ -98,7 +98,7 @@ struct JoinDecisionDeadlineTests {
     /// one arm and wins, and the due instant fires nothing.
     /// Mutant: re-arm the waiter's timeout at the decision (a new arm due `start + 26`): the trace
     /// shows the second arm, and in `timeoutFirst` the due instant fails nothing.
-    @Test("the answer's receipt keeps the armed deadline; timeout and flip each win in their order", arguments: [true, false])
+    @Test("the answer's receipt keeps the armed deadline; timeout and flip each win in their order", .callsOnly("the decideJoinAnswer trace, a calls-only function; by mail: MailedBudgetTests › budgetRunsOut"), arguments: [true, false])
     func theReceiptKeepsTheDeadline(timeoutFirst: Bool) async throws {
         let f = try await DecisionDeadlineFixture()
         defer { f.answer.open() }

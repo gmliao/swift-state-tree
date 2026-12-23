@@ -201,7 +201,14 @@ struct FixtureSettleTests {
             #expect(outcome.isSettled, "a parked hold isn't at rest: \(outcome)")
         } else {
             // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
-            #expect(await settle.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+            let held = await settle.settle(within: .milliseconds(300))
+            // By mail the reply waits in the adapter's mailbox, so the core reads busy first; the
+            // label is the calls path's (Review's ruling on the 1c-3 sort, row 26).
+            if harness.adapter.membershipChannel == .calls {
+                #expect(held == .hung(notIdle: ["join answer's work"]))
+            } else {
+                #expect(!held.isSettled, "a held answer is at rest: \(held)")
+            }
         }
         gate.open()
         _ = try await harness.reply(of: call)
