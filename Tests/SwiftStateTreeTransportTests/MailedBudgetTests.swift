@@ -199,6 +199,30 @@ struct MailedBudgetTests {
         await f.keeper.forceShutdown()
     }
 
+    /// Two connections under one session ID, which the contract forbids (#652) and the transport
+    /// refuses, each ended while its admission is on its way. Each admission takes its own mark.
+    /// Mutant: one mark per session; the second end overwrites the first one's, whose join is let in.
+    @Test("O3: two ended attempts of one session ID are both refused, in either order", arguments: [[1, 2], [2, 1]] as [[UInt64]])
+    func twoEndedAttempts(order: [UInt64]) async throws {
+        let f = await MailPath(channel: .mail)
+        let ends: [UInt64: JoinAttemptEnd] = [1: JoinAttemptEnd(), 2: JoinAttemptEnd()], session = SessionID("s1"), client = ClientID("c-s1")
+        for attempt in [1, 2] as [UInt64] {
+            await f.adapter.onDisconnect(sessionID: session, clientID: client, generation: nil,
+                                         endedAdmission: EndedAdmission(attempt: attempt, end: try #require(ends[attempt])))
+        }
+        // The bounded set of ended sessions may have evicted this one.
+        await f.adapter.setEndedSessionCapacityForTesting(16)
+        for attempt in order {
+            let answer = try await f.adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p1", isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+                connectionGeneration: attempt, joinResponse: testJoinResponseBuilder(landID: "mail-path"), joinAttempt: attempt, joinDeadline: nil, attemptEnd: ends[attempt])
+            #expect(answer == nil, "attempt \(attempt) was let in")
+        }
+        #expect(await f.log == [])
+        #expect(await f.adapter.sessionsRead { $0.endedBeforeAdmission.isEmpty })
+        await f.keeper.forceShutdown()
+    }
+
     /// C4b. The timer fires while the admitted join's answer is on its way to the router. Mutant: the
     /// expiry ends an admitted attempt.
     @Test("C4b: an admitted join isn't the budget's to end", arguments: [MembershipChannel.calls, .mail])
