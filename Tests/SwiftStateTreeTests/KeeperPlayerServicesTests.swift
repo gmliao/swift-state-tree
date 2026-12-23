@@ -219,7 +219,9 @@ struct KeeperPlayerServicesTests {
         let error = await joinFailure {
             _ = try await land.join(player.rawValue, client: "c1", verified: true, services: services("fail"))
         }
-        expectJoinEnded(error, .refused(containing: "failed: \(PlayerServicesJoinRefused())"))
+        expectJoinEnded(error, .refused(containing: "failed: \(PlayerServicesJoinRefused())", byCalls: {
+            if case let .resolverFailed(_, underlying)? = $0 as? ResolverExecutionError { underlying is PlayerServicesJoinRefused } else { false }
+        }))
         let generations = await land.keeper.playerServiceGenerationsForTesting()
         #expect(generations.players.isEmpty)
         #expect(generations.services == generations.players)

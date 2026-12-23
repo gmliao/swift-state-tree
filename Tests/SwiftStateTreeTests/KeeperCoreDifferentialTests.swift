@@ -1732,7 +1732,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players[PlayerID("p1")] == nil)
     }
 
-    @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end wins over CanJoin's resolver's error\""))
+    @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end wins over CanJoin's resolver's error: the resolver throws after the end, and the join stays voided\""))
     func joinCancelledThenCanJoinResolverThrowsIsCancelled() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "c2-canjoin-throws")
         defer { CoreDiffJoinFailures.set(pair.landID, failing: false) }
@@ -1752,7 +1752,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players.isEmpty && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
-    @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end at the takeover gate wins over the kick's error\""))
+    @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end at the takeover gate wins over the kick's error: the OnLeave resolver throws after the end, and the rejoin stays voided\""))
     func joinCancelledThenKickResolverThrowsIsCancelled() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "c2-kick-throws")
         defer { CoreDiffLeaveFailures.set(pair.landID, failing: false) }

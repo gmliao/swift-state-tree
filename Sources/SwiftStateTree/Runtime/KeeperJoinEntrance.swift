@@ -73,6 +73,17 @@ package struct MailedJoinError: Error, Equatable, CustomStringConvertible {
     package let description: String
 }
 
+extension KeeperBehavior {
+    /// The call a mailed join begins as. The keeper's own join sent as mail for a test comes with its
+    /// harness marks and its intake; an adapter's carries values only, and an attached harness still
+    /// counts its arrival.
+    func mailedJoinCall(_ join: KeeperAttemptJoin, token: UInt64) -> KeeperJoinCall {
+        var call = flowReads?.facadeJoins.withLock { $0.take(token) } ?? join.call
+        if call.harnessMarks == nil { call.harnessMarks = flowReads?.mailedJoinMarks?(call.sessionID) }
+        return call
+    }
+}
+
 extension LiveLandTurns {
     /// The facade's join as guaranteed mail, awaited until its reply.
     func joinByMail(_ call: KeeperJoinCall) async throws -> KeeperJoinOutcome {
