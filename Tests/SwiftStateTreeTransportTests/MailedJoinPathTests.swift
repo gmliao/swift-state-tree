@@ -208,8 +208,8 @@ struct MailedJoinPathTests {
     }
 
     /// With events merged into the state frame, a failed join's targeted events are in two places:
-    /// held for its flip, and still pending. Both are dropped with it, and counted. Mutant: the undo
-    /// counts the held ones only.
+    /// held for its flip, and still pending. Both are dropped with it, and counted. Through a join's
+    /// own overflow every event is held or dropped by then; `pendingEventsAreCounted` has a pending one.
     @Test("4a: the events a failed join drops are counted as by calls, held and pending", arguments: [
         TransportEncodingConfig.json, TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack),
     ])
@@ -224,6 +224,22 @@ struct MailedJoinPathTests {
         }
         #expect(dropped[.mail] == dropped[.calls])
         #expect(dropped[.mail] == 6, "\(dropped)")
+    }
+
+    /// The hand-off of an undone admission with an event still pending for its session. Driven by hand:
+    /// the overflow that fails a join takes every pending event with it, so no path leaves one here.
+    /// Mutant: the undo counts the held ones only.
+    @Test("an undone admission counts the events still pending for it")
+    func pendingEventsAreCounted() async throws {
+        let f = await MailPath(channel: .mail, encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        await f.adapter.sendEvent(AnyServerEvent(PathEvent(n: 1)), to: .session(SessionID("s1")))
+        let before = await f.adapter.eventsDroppedForJoiningSessions
+        let facts = await f.adapter.sessionsRead { $0.membershipFacts(SessionID("s1")) }
+        await f.adapter.runOwed([.attempts(AttemptCommands(), undone: UndoneAdmission(session: SessionID("s1"), startKey: 1, undo: .unbind, facts: facts, inboundDropped: 0))])
+        #expect(await f.adapter.eventsDroppedForJoiningSessions == before + 1)
+        await f.keeper.forceShutdown()
     }
 
     /// Cell 2: the session is superseded between its admission and its answer, here from its own

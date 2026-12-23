@@ -57,8 +57,14 @@ struct MailedBudgetTests {
 
         func open() { join.open(); timer.open() }
 
+        /// The attempts marked as ended before their admission arrived, the join still held.
+        func marks() async -> Int {
+            await container.transportAdapter.sessionsRead { $0.endedBeforeAdmission.count }
+        }
+
         /// Lets the join go on, with the adapter's set of ended sessions empty: it is bounded, so it
-        /// may have evicted this one, and only the end's own mark may refuse the join.
+        /// may have evicted this one. The start still asks the transport, and these connections are
+        /// closed by then: what the mark alone refuses is `markAloneRefuses`' to show.
         func goOn() async {
             await container.transportAdapter.setEndedSessionCapacityForTesting(16)
             join.open()
@@ -92,6 +98,8 @@ struct MailedBudgetTests {
             try #require(await f.timer.waitForArrivals(1))
             f.timer.open()
             try #require(await f.answered.waitForArrivals(1))
+            // The order this window is about: the end is here, its admission isn't.
+            #expect(await f.marks() == (channel == .mail && window == .admissionOnItsWay ? 1 : 0), "\(channel)")
             await f.goOn()
             #expect(await withinHangBound { await call.value }, "\(channel): the handler never returned")
             #expect(await f.connection.waitUntilClosed(), "\(channel): the session wasn't closed")
@@ -172,6 +180,25 @@ struct MailedBudgetTests {
         await f.keeper.forceShutdown()
     }
 
+    /// O3 with nothing else to refuse the join: this transport reports no connection's end, and the
+    /// bounded set of ended sessions has evicted this one. Mutant: the end leaves no mark; the join
+    /// is posted and lets in a session that is gone.
+    @Test("O3: the mark alone refuses an admission that comes after its end")
+    func markAloneRefuses() async throws {
+        let f = await MailPath(channel: .mail)
+        let end = JoinAttemptEnd(), session = SessionID("s1"), client = ClientID("c-s1")
+        await f.adapter.onDisconnect(sessionID: session, clientID: client, generation: 1, endedAdmission: EndedAdmission(attempt: 3, end: end))
+        await f.adapter.setEndedSessionCapacityForTesting(16)
+        let answer = try await f.adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p1", isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+            connectionGeneration: 1, joinResponse: testJoinResponseBuilder(landID: "mail-path"), joinAttempt: 3, joinDeadline: nil, attemptEnd: end)
+        #expect(answer == nil)
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 0, "a join was posted")
+        #expect(await f.log == [])
+        #expect(await f.adapter.sessionsRead { $0.endedBeforeAdmission.isEmpty })
+        await f.keeper.forceShutdown()
+    }
+
     /// C4b. The timer fires while the admitted join's answer is on its way to the router. Mutant: the
     /// expiry ends an admitted attempt.
     @Test("C4b: an admitted join isn't the budget's to end", arguments: [MembershipChannel.calls, .mail])
@@ -207,6 +234,7 @@ struct MailedBudgetTests {
             let shutdown = Task { await f.harness.closeSessionsForShutdown(progress: progress) }
             // A start before its commit holds its session's lane, and the disconnect waits for it.
             if window != .startQueued { #expect(await withinHangBound { await shutdown.value }, "\(channel): the removal never ended") }
+            #expect(await f.marks() == (channel == .mail && window == .admissionOnItsWay ? 1 : 0), "\(channel)")
             await f.goOn()
             #expect(await withinHangBound { await shutdown.value; await call.value }, "\(channel): never ended")
             #expect(await f.container.keeper.testPort.settle(within: .seconds(10)) == .settled)
