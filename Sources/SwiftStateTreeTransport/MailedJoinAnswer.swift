@@ -43,11 +43,13 @@ package enum MailedJoinAnswer: Equatable {
         case .denied: return .none
         case .stale: return .none
         case .timedOut: return .failure(.timedOut)
-        case let .refused(refusal), let .failedAfterAdmission(refusal): return .failure(error(refusal))
+        case let .refused(refusal): return .failure(error(refusal))
         case let .admissionFailed(reason): return .failure(.flip(flipError(reason)))
         case .notAttached: return .failure(.flip(.notAttached))
         // The join's drain exit: the client is told to retry, and it isn't counted as refused.
         case .landClosed: return .failure(.join(.landShuttingDown))
+        // The error is a direct caller's. The router reads the close on the attempt's end.
+        case .landFailed: return .failure(.join(.landShuttingDown))
         }
     }
 

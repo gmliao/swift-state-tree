@@ -288,7 +288,9 @@ package struct AdapterMachine: FlowHost {
         /// land was destroyed (#546 B3-1c PR 4, plan D6): the step first ends the membership for
         /// good (`endMembershipForLand`: every outstanding disconnect decided `.ended` once, its
         /// parked flow ended, no lane granted from here on); a second one does nothing more.
-        case teardownEnds(failing: [SessionID], permanent: Bool)
+        /// `landFailed`: what the output gate says. An abandoned land's teardown can come before the
+        /// failure's notice (#1775).
+        case teardownEnds(failing: [SessionID], permanent: Bool, landFailed: Bool)
         /// The land failed (#1763), one step at the notice, before anything waits for a
         /// disconnect: the membership ends for good (`endMembershipForLand`), so the teardown's
         /// own permanent end does nothing more. `.done`.
@@ -796,16 +798,16 @@ package struct AdapterMachine: FlowHost {
         case .landFailedEndsMembership:
             endMembershipForLand(&turn)
             // From here nothing waits for that keeper, a join in flight included (O5).
-            endAttemptsForLand(&turn)
+            endAttemptsForLand(failed: true, &turn)
             drainLanes(&turn)
             releaseSettledWaits(&turn)
             return .done
-        case let .teardownEnds(failing, permanent):
+        case let .teardownEnds(failing, permanent, landFailed):
             // In mail mode the abandoned form too: its keeper hangs, so no reply will come for a
             // disconnect that waits for one.
             if permanent || sessions.mailMembership { endMembershipForLand(&turn) }
             // Both forms, before the tickets go: every attempt in flight is answered here.
-            endAttemptsForLand(&turn)
+            endAttemptsForLand(failed: landFailed, &turn)
             _ = sessions.apply(.endAllTickets)
             endMembershipEpoch(&turn)
             lag.removeAll()
@@ -936,8 +938,8 @@ package struct AdapterMachine: FlowHost {
 extension AdapterMachine {
     /// The land's end for the attempts in flight (`AdapterSessions.endAttemptsForLand`), with the
     /// flip timers of the waiters it failed.
-    mutating func endAttemptsForLand(_ turn: inout Turn<AdapterMachine>) {
-        let ended = sessions.endAttemptsForLand()
+    mutating func endAttemptsForLand(failed: Bool, _ turn: inout Turn<AdapterMachine>) {
+        let ended = sessions.endAttemptsForLand(failed: failed)
         for flip in ended.failedFlips {
             if let arm = flipArms.removeValue(forKey: flip.session), turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
         }
