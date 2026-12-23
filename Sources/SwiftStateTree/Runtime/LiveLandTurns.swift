@@ -153,6 +153,36 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
         return lock.withLock { detoursDrainStart ? stored : nil }
     }
 
+    #if DEBUG
+    /// Each session's last attempt mail on its way through the hold points (#546 cut 1, 1c-3).
+    private var attemptMail: [SessionID: (id: UInt64, task: Task<Void, Never>)] = [:]
+    private var lastAttemptMail: UInt64 = 0
+
+    /// Tests with a hook installed: `post`s an attempt's mail once the hold at `point` lets it go,
+    /// where the call it replaces would hold (`.join`, `.leave`); nil: no hold of its own. The
+    /// mail of one session keeps its order, so an end never overtakes its join; other sessions' goes
+    /// on. False, with nothing done, when no hook is installed: the caller posts.
+    func holdAttemptMail(of session: SessionID, at point: LandKeeperHoldPoint?, _ post: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            let before = attemptMail[session]?.task
+            guard before != nil || installed.load(ordering: .acquiring) else { return false }
+            lastAttemptMail += 1
+            let id = lastAttemptMail, holds = stored
+            attemptMail[session] = (id, Task {
+                await before?.value
+                if let point { await holds.at(point) }
+                post()
+                self.attemptMailPosted(session, id)
+            })
+            return true
+        }
+    }
+
+    private func attemptMailPosted(_ session: SessionID, _ id: UInt64) {
+        lock.withLock { if attemptMail[session]?.id == id { attemptMail[session] = nil } }
+    }
+    #endif
+
     /// Installs (or, with nil, removes) the hook.
     func install(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?, holdsDrainStart: Bool) {
         // The flag is stored under the lock, with the hook (Review r2 on #1063): two installs

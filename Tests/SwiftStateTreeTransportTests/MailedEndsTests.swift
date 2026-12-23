@@ -292,6 +292,55 @@ struct MailedEndsTests {
         await f.keeper.forceShutdown()
     }
 
+    #if DEBUG
+    // MARK: the keeper's hold points, by both entrances
+
+    /// Mutant: the mail passes no hold; the gate is never reached by mail.
+    @Test("the keeper's .join and .leave hold a routed join and its disconnect in both modes", arguments: [MembershipChannel.calls, .mail])
+    func keeperHoldsBothEntrances(channel: MembershipChannel) async throws {
+        let f = await MailPath(channel: channel)
+        let join = TestGate(), leave = TestGate()
+        defer { join.open(); leave.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join) { await join.arrive() }.on(.leave) { await leave.arrive() }.hook)
+        let joining = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await join.waitForArrivals(1), "the join never held")
+        #expect(await f.log == [])
+        join.open()
+        #expect(await joining.value.hasPrefix("joined"))
+        let ended = Task { await f.disconnectBounded("s1") }
+        try #require(await leave.waitForArrivals(1), "the leave never held")
+        #expect(await f.log == ["join p1"])
+        leave.open()
+        #expect(await ended.value == "ran")
+        #expect(await f.log == ["join p1", "leave p1"])
+        #expect(join.arrivalCount == 1 && leave.arrivalCount == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    /// The end is posted while its join is held. Mutant: the end isn't kept behind it; it finds
+    /// nothing, and the join then lets in a session that is gone.
+    @Test("an end posted while its join is held stays behind it")
+    func endStaysBehindItsHeldJoin() async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.keeper.installHolds(HoldRegistry.at(.join) { await gate.arrive() })
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        let ended = Task { await f.disconnectBounded("s1") }
+        await AdapterTestPort(adapter: f.adapter).observeLeaveSettle { $0.decided == 1 }
+        #expect(await f.adapter.openDisconnects == 1, "the end overtook its join")
+        gate.open()
+        #expect(await ended.value == "ran")
+        #expect(await join.value == "nil")
+        // Whether the join inserts before its end is taken is the keeper's; nobody stays either way.
+        let log = await f.log
+        #expect(log == [] || log == ["join p1", "leave p1"], "\(log)")
+        #expect(await f.isEmpty())
+        await f.keeper.forceShutdown()
+    }
+    #endif
+
     // MARK: r7, a settle over both cores
 
     #if DEBUG

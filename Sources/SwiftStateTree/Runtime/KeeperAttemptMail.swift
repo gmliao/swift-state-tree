@@ -301,6 +301,26 @@ extension LandKeeper {
             preconditionFailure("#546: only a live keeper takes an attempt's messages")
         }
         replies.register(reply)
+        #if DEBUG
+        let (session, point) = mail.heldAt
+        if core.keeperHolds.holdAttemptMail(of: session, at: point, { core.post(guaranteed: mail) }) { return }
+        #endif
         core.post(guaranteed: mail)
     }
 }
+
+#if DEBUG
+extension KeeperAttemptMail {
+    /// Its session, and the facade's hold point the call it replaces passes: a join's `.join`, a
+    /// member's leave's `.leave`. By calls no leave is made for an entry the keeper removed itself,
+    /// nor for a join that isn't in yet, so those ends pass none.
+    var heldAt: (SessionID, LandKeeperHoldPoint?) {
+        switch self {
+        case let .requested(join, _): return (join.attempt.sessionID, .join)
+        case let .ended(end, _):
+            guard case .entry = end.match, end.reason != .superseded, end.reason != .removedByHost else { return (end.sessionID, nil) }
+            return (end.sessionID, .leave)
+        }
+    }
+}
+#endif
