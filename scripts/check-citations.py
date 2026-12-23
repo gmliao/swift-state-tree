@@ -105,7 +105,7 @@ def skip_parameters(text: str, i: int) -> int:
 
 
 # A line that starts another declaration or ends a scope: the declaration before it had no body.
-NO_BODY = re.compile(r"\n[ \t]*(?:$|//|@|\}|(?:(?:public|package|private|fileprivate|internal|static|"
+NO_BODY = re.compile(r"\n[ \t]*(?:\n|//|@|\}|(?:(?:public|package|private|fileprivate|internal|static|"
                      r"mutating|nonisolated|override|final|open)\s+)*(?:func|init|var|let|case|struct|class|enum|"
                      r"actor|protocol|extension|typealias|subscript)\b)", re.M)
 
@@ -204,11 +204,14 @@ def parse(doc: str, text: str, tracked: set[str]) -> tuple[list[Citation], list[
         for m in bare.finditer(line):
             findings.append(f"{doc}:{no}: a bare line number ({m.group(0).strip(' ,(')}); cite a token instead")
         for m in lookalike.finditer(line):
+            if line.count("`", 0, m.start()) % 2:
+                continue  # the word is inside a backticked string (`func f(label:`)
             word, space, inner, colon = m.groups()
             if colon and re.fullmatch(r"[^`\s]+\.[A-Za-z]+", inner):
                 continue  # `word: `path`: …`: the path starts a citation of its own
             if word not in abbreviations:
-                findings.append(f"{doc}:{no}: `{word}:` before a backtick is not a declared abbreviation")
+                findings.append(f"{doc}:{no}: `{word}:` before a backtick is not a declared abbreviation: "
+                                "declare it, or reword so no colon stands before the backtick")
             elif not space:
                 findings.append(f"{doc}:{no}: `{word}:` needs a space before its token")
         for m in citation.finditer(line):
@@ -262,11 +265,13 @@ def resolve(root: Path, c: Citation, cache: dict[str, str | None]) -> tuple[list
     if not c.comment:
         hits = [h for h in hits if not comment_line(text, h)]
     if len(hits) != 1:
+        if not c.comment:
+            label += "'s code"
         lines = sorted({line_of(text, h) for h in hits})
         shown = ", ".join(str(n) for n in lines[:8]) + (" …" if len(lines) > 8 else "")
         detail = f" (lines {shown})" if hits else ""
         return [line_of(text, h) for h in hits], (
-            f"{where}: `{c.token}` occurs {len(hits)} times in {label}{"" if c.comment else "'s code"}{detail}; it must occur once")
+            f"{where}: `{c.token}` occurs {len(hits)} times in {label}{detail}; it must occur once")
     return [line_of(text, hits[0])], None
 
 
@@ -369,6 +374,10 @@ def self_test() -> bool:
             "protocol Port {\n"
             "    func notify(_ x: Int)\n"
             "}\n"
+            "func braced()\n"
+            "{\n"
+            "    callBraced()\n"
+            "}\n"
             "func notified(_ f: () -> Void = {}) {\n"
             "    callNotify()\n"
             "}\n", encoding="utf-8")
@@ -409,6 +418,8 @@ def self_test() -> bool:
         expect("deleted declaration line", run("Flow: `for command in owes`\n", header=MARKER + "\n\n"),
                ["`Flow:` before a backtick", "no citation"])
         expect("no space before the token", run("Flow: `for command in owes`; Flow:`rollBack()`\n"), ["needs a space"])
+        expect("a label inside a backticked token", run("Flow: `settle` › `dropStaging()`; the `owes:` list and the `then` list\n"), [])
+        expect("a brace on its own line", run("Flow: `braced` › `callBraced()`\n"), [])
         expect("prose before a path citation", run("its stop: `Sources/M/Flow.swift`: `for command in owes`\n"), [])
         expect("abbreviation declared twice", run("Flow: `for command in owes`\n", header=head + "- **Flow** `Sources/M/Flow.swift`\n"),
                ["declared twice"])
