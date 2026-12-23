@@ -132,16 +132,6 @@ package struct AttemptRecord: Sendable, Equatable {
         if let admissionFailure, admissionFailure.closedTheSession { return .admissionFailed(admissionFailure) }
         return .landFailed(closed: closed)
     }
-
-    /// The answer decided at J's reply, still waiting for E's, that the land's end must not replace:
-    /// one that says which close the client gets.
-    var decidedClose: AttemptAnswer? {
-        switch pendingAnswer {
-        case .landFailed?: pendingAnswer
-        case let .admissionFailed(reason)? where reason.closedTheSession: pendingAnswer
-        default: nil
-        }
-    }
 }
 
 private extension KeeperAttemptReply.Join {
@@ -513,21 +503,25 @@ package struct AdapterAttempts: Sendable {
     // MARK: The land's end
 
     /// The land's permanent end, or its failure, whichever the adapter learns first (#1746
-    /// §5.3.1, O5): every unanswered attempt is answered `landClosed`, and every record drops
+    /// §5.3.1, O5): every unanswered attempt is answered, and every record drops
     /// without waiting for its replies, which then count as late. `flipped`: the attempts, by start
     /// key, whose join flipped before its answer, with what they are told. Those clients have their
     /// JoinResponse, so they are answered the success it told them, not a second, other answer.
     /// `failedAdmissions`: the start keys of the joins a land that FAILED had admitted, not flipped
     /// (#1775), and whether each one's connection had been closed; empty for a land that ended without
-    /// failing. A close already decided at J's reply stays (`decidedClose`).
+    /// failing.
+    ///
+    /// The rest, in this order, as by calls: the answer decided at J's reply, which waited for the
+    /// end's; the failed land's close; the reason the join's waiter had failed with; `landClosed`.
     package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:], failedAdmissions: [UInt64: Bool] = [:]) -> [AttemptEffect] {
         guard !hasLandEnded else { return [] }
         hasLandEnded = true
         var effects: [AttemptEffect] = []
         for (sessionID, list) in records {
             for record in list where !record.answered {
-                let unflipped = record.decidedClose
-                    ?? failedAdmissions[record.startKey].map { record.landFailedAnswer(closed: $0) } ?? .landClosed
+                let unflipped = record.pendingAnswer
+                    ?? failedAdmissions[record.startKey].map { record.landFailedAnswer(closed: $0) }
+                    ?? record.admissionFailure.map { .admissionFailed($0) } ?? .landClosed
                 effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? unflipped))
             }
         }

@@ -597,16 +597,34 @@ struct AdapterAttemptsTests {
         #expect(answers(effects) == [.landFailed(closed: true)])
     }
 
-    /// #1775: J's reply said the land failed while the attempt's end was out, so the answer waits for
-    /// the end's reply, and the land's end comes first. Mutant: it answers `landClosed`, "retry".
-    @Test("a close decided at the join's reply survives the land's end", arguments: [nil, AttemptAdmissionFailure.removedByHost])
-    func decidedCloseSurvivesTheLandsEnd(reason: AttemptAdmissionFailure?) {
+    /// J's reply decided the answer while the attempt's end was out, so the answer waits for the end's
+    /// reply, and the land's end comes first. Mutant: it answers `landClosed`, "retry".
+    @Test("an answer decided at the join's reply survives the land's end", arguments: [
+        AttemptAnswer.landFailed(closed: false), .admissionFailed(.removedByHost), .admissionFailed(.eventOverflow), .timedOut,
+    ])
+    func decidedAnswerSurvivesTheLandsEnd(answer: AttemptAnswer) {
         var ledger = AdapterAttempts()
         let j = ledger.start(1)
-        if let reason { ledger.admissionFailed(s1, startKey: 1, reason) }
-        _ = ledger.endAttempt(s1, startKey: 1, .superseded)
-        #expect(ledger.replied(j, .join(.failedAfterAdmission(g1, .join(.landShuttingDown)))) == [], "control: answered before the end's reply")
-        #expect(answers(ledger.landEnded()) == [reason.map { .admissionFailed($0) } ?? .landFailed(closed: false)])
+        if case let .admissionFailed(reason) = answer { ledger.admissionFailed(s1, startKey: 1, reason) }
+        _ = ledger.endAttempt(s1, startKey: 1, answer == .timedOut ? .timedOut : .superseded)
+        let join: KeeperAttemptReply.Join = switch answer {
+        case .landFailed: .failedAfterAdmission(g1, .join(.landShuttingDown))
+        case .timedOut: .landClosed
+        default: .inserted(g1, admitted: true)
+        }
+        #expect(ledger.replied(j, .join(join)) == [], "control: answered before the end's reply")
+        #expect(answers(ledger.landEnded()) == [answer])
+    }
+
+    /// No reply yet. By calls a waiter's failure outranks the teardown (`r26h`). Mutant: the reason
+    /// isn't read; the client is told to retry.
+    @Test("a waiter failed, then the land ended without failing: the waiter's reason")
+    func waiterFailedBeforeTheLandEnded() throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = try admit(&sessions, startKey: 1)
+        _ = sessions.apply(.markJoinFailed(s1, .eventOverflow))
+        #expect(answers(sessions.endAttemptsForLand(failed: false).effects) == [.admissionFailed(.eventOverflow)])
     }
 
     /// #1775: the join flipped, and then the land failed. Its client has its JoinResponse; the session
