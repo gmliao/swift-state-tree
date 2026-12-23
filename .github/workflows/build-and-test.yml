@@ -290,6 +290,28 @@ jobs:
         scripts/check-test-run.sh "$log" "Tests, per-player sync tables off"
       timeout-minutes: 40
 
+    # The keeper's suites once more with the keeper's own joins by mail (#546 cut 1, 1c-3): a row that
+    # holds only by calls says so with `.callsOnly(reason)`. The pin row is skipped in a run by calls,
+    # so the step fails when the run had no tests or wasn't by mail.
+    - name: Tests, the keeper's joins by mail
+      id: keeper_mail
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash
+      env:
+        SST_MEMBERSHIP_CHANNEL: "mail"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/keeper-by-mail.log"
+        swift test --skip-build --filter 'SwiftStateTreeTests\.' 2>&1 | tee "$log" \
+          || { echo "::error title=Tests, the keeper's joins by mail::the tests failed"; exit 1; }
+        pin="this process runs by mail"
+        if ! grep -qF "✔ Test \"$pin" "$log"; then
+          echo "::error title=Tests, the keeper's joins by mail::the test \"$pin\" did not pass: the run wasn't by mail"
+          exit 1
+        fi
+        scripts/check-test-run.sh "$log" "Tests, the keeper's joins by mail"
+      timeout-minutes: 20
+
     # The transport and NIO suites once more with every land's membership by mail (#546 cut 1,
     # 1c-3): SST_MEMBERSHIP_CHANNEL makes it the process's mode, a detached task's included, so a
     # new suite is covered without opting in; a row that holds only by calls says so with

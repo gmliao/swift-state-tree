@@ -3,6 +3,7 @@
 #if DEBUG
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
+import SwiftStateTreeTransport
 import Testing
 
 @StateNodeBuilder
@@ -39,6 +40,28 @@ struct KeeperJoinEntranceTests {
                 session: PlayerSession(playerID: player, isVerified: true), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"), services: LandServices())
             return "\(decision)"
         } catch { return "threw \(error)" }
+    }
+
+    /// The pin of the CI step that runs this module by mail (#546 1c-3), and of both halves of the mode:
+    /// the keeper's facade join and the adapter's channel, in a detached task, which inherits no task
+    /// local. Skipped in a run by calls, so the step, which asks for its passed line, fails when its run
+    /// wasn't by mail.
+    @Test("this process runs by mail: the keeper's own join and an adapter's channel, a detached task's too",
+          .enabled(if: MembershipTestEnvironment.mail, "a run by calls"))
+    func processRunsByMail() async throws {
+        let keeper = await keeper()
+        let reads = try #require(keeper.liveTurns?.keeperBehavior.flowReads)
+        let posted: @Sendable () -> UInt64 = { reads.facadeJoins.withLock { $0.lastToken } }
+        let before = posted()
+        #expect(await answer(keeper, "p1") == "allow")
+        #expect(posted() == before + 1, "the facade's join went by call")
+        let detached = await Task.detached {
+            let answered = await answer(keeper, "p2")
+            return (answered, MembershipChannel.testDefault)
+        }.value
+        #expect(detached.0 == "allow" && detached.1 == .mail, "\(detached)")
+        #expect(posted() == before + 2, "a detached task's join went by call")
+        await keeper.forceShutdown()
     }
 
     /// Mutant: the mode isn't read (no mail is posted); a refusal loses its reason.
