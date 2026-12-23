@@ -33,6 +33,12 @@ struct ExpectJoinEndedTests {
         #expect(joinEndMismatch(nil, .refused(containing: "land's own")) != nil)
     }
 
+    @Test("a refusal's text is the error's own message, apostrophes and quotes as given")
+    func messageAsGiven() {
+        #expect(joinEndMessage(JoinError.custom("the land's \"own\" refusal")) == "the land's \"own\" refusal")
+        #expect(joinEndMismatch(JoinError.custom("it's full"), .refused(containing: "it's full")) == nil)
+    }
+
     @Test("a cancellation: CancellationError, or a refusal that kept its cancellation")
     func cancelled() {
         #expect(joinEndMismatch(CancellationError(), .cancelled) == nil)

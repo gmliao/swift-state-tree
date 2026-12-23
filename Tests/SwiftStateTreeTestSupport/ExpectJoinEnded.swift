@@ -37,7 +37,7 @@ package func joinEndMismatch(_ error: (any Error)?, _ expected: ExpectedJoinEnd)
     case .landClosed:
         matches = (error as? LandInputRejection) == .landClosed || (error as? JoinError) == .landShuttingDown
     case let .refused(text):
-        matches = !text.isEmpty && !(error is CancellationError) && "\(error)".contains(text)
+        matches = !text.isEmpty && !(error is CancellationError) && joinEndMessage(error).contains(text)
     case .cancelled:
         if error is CancellationError {
             matches = true
@@ -48,6 +48,15 @@ package func joinEndMismatch(_ error: (any Error)?, _ expected: ExpectedJoinEnd)
         }
     }
     return matches ? nil : "the join ended with \(type(of: error)) \(error); expected \(expected)"
+}
+
+/// The error's own message: a custom join error's text as given, not the enum's description
+/// (`custom("…")` escapes the text it prints: an apostrophe comes out as `\'`); any other error
+/// as it describes itself.
+package func joinEndMessage(_ error: any Error) -> String {
+    if case let .custom(message)? = error as? JoinError { return message }
+    if let refusal = error as? MailedJoinRefusal { return refusal.description }
+    return String(describing: error)
 }
 
 /// Records an issue unless `error` is the join end `expected`.
