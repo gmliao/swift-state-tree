@@ -1251,6 +1251,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             return
         }
 
+        // Before every answer but a success, and before the budget's expiry can be left one.
+        if case .success(_?) = admission {} else if await answeredByClose(sessionID, admissionEnd, adapter: adapter) { return }
+
         switch admission {
         case .success(let joinResult?):
             // JoinResponse and firstSync are sent in the flip.
@@ -1277,14 +1280,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             end.armFlipEnd { [weak self] outcome in
                 Task { await self?.flipEnded(outcome, attempt: attempt, end: end, admitted, sessionID: sessionID, clientID: clientID, playerID: playerID) }
             }
-
-        case .success(nil) where admissionEnd?.isAnsweredByClose == true:
-            // The server closed this connection before the join's registration, and the close
-            // was the answer (#1097, I1): no second error, and the frame isn't counted. Still a
-            // refused session until its disconnect, as every final answer leaves it (#912).
-            endAttempt(sessionID)
-            refusedSessions.insert(sessionID)
-            logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
 
         case .success(nil):
             // Refused because the budget ran out, or denied, while the budget's timeout waits for
@@ -1314,14 +1309,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
-            // R3, #1714. A failure can precede admission. Only a close that
-            // answers this attempt can suppress its router error.
-            if admissionEnd?.isAnsweredByClose == true {
-                endAttempt(sessionID)
-                refusedSessions.insert(sessionID)
-                logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
-                return
-            }
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinDenied, "\(error)")
             // As for no join: the budget's timeout, waiting for the adapter, answers it.
@@ -1674,6 +1661,27 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
+    /// Whether a close answers the join (`JoinAttemptEnd.closeAnswer`): then this sends nothing,
+    /// counts nothing, and makes the close if it is owed. Called in a segment that checked the
+    /// attempt is current.
+    private func answeredByClose(_ sessionID: SessionID, _ attemptEnd: JoinAttemptEnd?, adapter: TransportAdapter) async -> Bool {
+        guard let attemptEnd, let answer = attemptEnd.closeAnswer else { return false }
+        // One segment, before any await: the connection this answer is about; the unbind, so the
+        // host's stop lists the session no more; and the refusal, so its later frames are dropped
+        // until its disconnect, as every final answer leaves it (#912).
+        let connectionGeneration = sessionToConnectionGeneration[sessionID]
+        endAttempt(sessionID)
+        refusedSessions.insert(sessionID)
+        logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
+        if case .owed(let close) = answer {
+            await transport.closeSession(sessionID, with: close, generation: connectionGeneration)
+        }
+        // The answer the adapter still owes for it, with no frame, and its flip's waiter.
+        _ = await adapter.takeRouterAnswer(sessionID, attemptEnd: attemptEnd)
+        await adapter.forgetFlipWaiter(sessionID, attemptEnd: attemptEnd)
+        return true
+    }
+
     /// Answers a join whose flip failed: every arm of the failure, with the connection the
     /// failure is about. Called in a segment that checked the attempt is current, by the flip's
     /// answer (`flipEnded`) and by the join's handler when the admission itself throws the
@@ -1683,6 +1691,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID,
         attemptEnd: JoinAttemptEnd?
     ) async {
+        if await answeredByClose(sessionID, attemptEnd, adapter: adapter) {
+            await holds.at(.flipFailureHandled)
+            return
+        }
         // The connection this failure is about, read in the segment of the check: the final
         // frame's close below must not reach a later connection under the same ID. A supersede
         // before it removes the adapter's own record of the generation (#911).

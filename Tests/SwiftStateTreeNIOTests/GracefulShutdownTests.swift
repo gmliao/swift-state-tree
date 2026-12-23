@@ -462,6 +462,44 @@ struct GracefulShutdownTests {
         #expect(events.all.filter { $0.hasPrefix("leave:") }.isEmpty, "\(events.all)")
     }
 
+    /// #1788: a cut session's close runs in the sessions step's task, which the shutdown no longer
+    /// waits for: `closeSession` takes the session's queue out, then awaits the router's
+    /// disconnect, and closes after it. Held there, the transport's stop (step 6) used to skip the
+    /// session, and `shutdown()` returned with it still open. Mutant: the transport's stop leaves
+    /// the closes on their way alone.
+    @Test("a cut session whose close is on its way when the transports stop has its 1001 when the shutdown returns, and only one close")
+    func cutSessionsCloseOnItsWayIsMadeByTheStop() async throws {
+        let events = Events()
+        let leavesDeadline = Gate()
+        let f = try await Fixture.make(land: makeLand(events: events), deadlines: GateDeadlines(gates: [.leaves: leavesDeadline]))
+        let (_, c1) = try await f.join("p1")
+        let (_, c2) = try await f.join("p2")
+        let keeper = try await f.keeper()
+        let leaveGate = Gate()
+        await keeper.installHolds { point in
+            if point == .leave, leaveGate.arrivalCount == 0 { await leaveGate.arrive() }
+        }
+        // The first disconnect the router gets is a cut session's, from its `closeSession`.
+        let entry = Gate()
+        await f.server.landRouter.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.disconnectEntry, arrival: 1) { await entry.arrive() }.hook)
+
+        let shutdown = Task { try await f.host.shutdown() }
+        #expect(await leaveGate.waitForArrivals(1), "the first leave is held")
+        #expect(await leavesDeadline.waitForArrivals(1), "the sessions step is waiting on its deadline")
+        leavesDeadline.open()
+        #expect(await entry.waitForArrivals(1), "a cut session's close is on its way, held in its disconnect")
+        try await shutdown.value
+        #expect(await c1.closes == [1001], "at the shutdown's return")
+        #expect(await c2.closes == [1001], "at the shutdown's return")
+
+        entry.open()
+        leaveGate.open()
+        await keeper.waitUntilDrained()
+        #expect(await c1.closes == [1001], "one close: the original made none after the stop's")
+        #expect(await c2.closes == [1001], "one close: the original made none after the stop's")
+    }
+
     @Test("a destroy already in progress when the shutdown starts is joined, not run twice")
     func destroyInProgressJoined() async throws {
         let events = Events()

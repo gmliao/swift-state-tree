@@ -207,6 +207,50 @@ extension DifferentialHarness {
             #expect(DiffGolden.corruption(of: record) != nil, "an edited record view")
         }
 
+        /// #1785: A2's join takes A's entry over, so the kicked entry's leave and A2's OnJoin run as
+        /// two passes of one input drain, each with its own sync phase. The harness drains the
+        /// writer between them (`.inputPass`), after the leave pass's phase planned its output and
+        /// before the OnJoin pass's did, and again after the OnJoin pass's. A witness B is joined
+        /// first, so the kicked leave's phase has a recipient and plans an output; without one it
+        /// would plan none, and a drain only after the OnJoin pass would read the same (Review on
+        /// #1789). Mutant: drop the `.turnRecord` drain; no drain is seen, and under load the
+        /// OnJoin pass's phase is deferred.
+        @Test("The harness waits for the writer's sync-cycle drain between a takeover's two input passes (#1785)")
+        func harnessDrainsTheWriterBetweenATakeoversPasses() async throws {
+            let between = DrainEvents()
+            let scenario = DiffScenario(
+                name: "self-check-takeover-drain",
+                cells: .all,
+                steps: witnessJoins + [
+                    .connect("A", session: "s-a"),
+                    .join("A", player: "pa"),
+                    .connect("A2", session: "s-a2"),
+                    .flushOutbound,
+                    .check("the takeover's drains are observed") { run in
+                        let outputs = await run.adapter.syncOutputDigestCountForTesting
+                        run.drainObserverForTesting = { run, reached in
+                            guard reached == .inputPass else { return }
+                            between.append("\(await run.adapter.syncOutputDigestCountForTesting - outputs)")
+                        }
+                    },
+                    .join("A2", player: "pa"),
+                    .liveCheckpoint,
+                    .disconnect("A2"),
+                    .disconnect("B"),
+                ],
+                outcomes: ["join-B": .reply, "join-A": .reply, "join-A2": .reply],
+                lifecycle: ["pb": [.join, .leave], "pa": [.join, .leave, .join, .leave]]
+            )
+            let result = try await DiffRun.make(scenario, cell: DiffCell(sync: .inTurn, encoding: .json, land: .tickless)).execute()
+            // Outputs planned since A2's join began, at each drain after a pass: "1" after the
+            // kicked leave's pass (its phase planned B's output, A2's OnJoin phase hadn't run),
+            // then "2" after the OnJoin pass. Later passes add more drains, so only the first two
+            // are read: a drain only after the OnJoin pass would read "2" first.
+            let drains = between.all
+            #expect(Array(drains.prefix(2)) == ["1", "2"], "no writer drain between the takeover's leave and OnJoin passes: \(drains)")
+            #expect(result.diagnostics.syncPhasesDeferredByBackPressure == 0, "\(result.diagnostics.summary)")
+        }
+
         // Two tests, not one with arguments: the gate script names each test `name()` in the
         // results, which a parameterized test's `name(land:)` doesn't match.
         @Test("The harness waits for the writer's sync-cycle drain before the tick land's tick (#917)")

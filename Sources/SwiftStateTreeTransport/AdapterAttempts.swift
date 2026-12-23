@@ -43,8 +43,10 @@ package enum AttemptAnswer: Sendable, Equatable {
     /// The router's budget ended it: the timeout answers, wherever the join was.
     case timedOut
     case refused(KeeperAttemptReply.Refusal)
-    /// Cell 4b: the land failed after the admission.
-    case failedAfterAdmission(KeeperAttemptReply.Refusal)
+    /// The land failed after it had admitted the join, which hasn't flipped (#1775): one close,
+    /// 4016, and no frame. `closed`: the connection had its close already, which stays the answer; it
+    /// may still wait in the writer behind its frame.
+    case landFailed(closed: Bool)
     /// Cells 2, 3, 4a: the flip's waiter failed first, with this reason (Review, 12-23).
     case admissionFailed(AttemptAdmissionFailure)
     /// Cell 8: the keeper had no transport to admit through.
@@ -59,6 +61,10 @@ package enum AttemptAnswer: Sendable, Equatable {
 @PlainData
 package enum AttemptAdmissionFailure: Sendable, Equatable {
     case superseded, landClosed, timeout, eventOverflow, inboundOverflow, removedByHost
+
+    /// Its close (4017, 4018) went out with its frame, in one writer element: a failed land's 4016
+    /// must not overtake it, so the join keeps this reason.
+    var closedTheSession: Bool { self == .superseded || self == .removedByHost }
 }
 
 /// What `decideJoinAnswer`'s cell reads besides the keeper's reply: T, C, L (`JoinAnswerFlags`),
@@ -72,6 +78,8 @@ package struct AttemptAnswerFlags: Sendable, Equatable {
     /// For a success: the session's slot, and whether it still waits for its flip.
     package var slot: Int32 = 0
     package var stillJoining: Bool = false
+    /// The adapter admitted the session, whatever the reply says.
+    package var admittedHere: Bool = false
 
     package init(ticketCurrent: Bool = true, closed: Bool = false, left: Bool = false, flipped: Bool = false) {
         self.ticketCurrent = ticketCurrent
@@ -103,6 +111,9 @@ package struct AttemptRecord: Sendable, Equatable {
     package var endReply: KeeperAttemptReply?
     /// The flip waiter's failure, recorded before J's reply (first wins).
     package var admissionFailure: AttemptAdmissionFailure? = nil
+    /// Whether the connection had been closed when J's reply stepped. Kept for the land's end: the
+    /// session's own record of the attempt is gone by then.
+    package var closedAtReply: Bool = false
     /// The router's answer, decided at J's reply; nil while it waits.
     package var pendingAnswer: AttemptAnswer?
     /// Answered: the router got its one answer (or owes none).
@@ -116,6 +127,28 @@ package struct AttemptRecord: Sendable, Equatable {
         if joinReply == nil { return false }
         if endOut { return false }
         return answered
+    }
+
+    /// J's reply said that the session was admitted: whether its connection had been closed by then. Nil:
+    /// no reply yet, or one that names no admitted entry.
+    var closedIfAdmitted: Bool? {
+        if case .join(.inserted(_, admitted: true))? = joinReply { closedAtReply } else { nil }
+    }
+
+    /// The answer when the land failed after the admission, before the flip (#1775). It wins over a
+    /// waiter that had failed first, but for one whose close is on its way.
+    func landFailedAnswer(closed: Bool) -> AttemptAnswer {
+        if let admissionFailure, admissionFailure.closedTheSession { return .admissionFailed(admissionFailure) }
+        return .landFailed(closed: closed)
+    }
+}
+
+private extension KeeperAttemptReply.Join {
+    var namesAnEntry: Bool {
+        switch self {
+        case .inserted, .failedAfterAdmission: true
+        case .denied, .stale, .refused, .landClosed: false
+        }
     }
 }
 
@@ -400,21 +433,28 @@ package struct AdapterAttempts: Sendable {
     private mutating func joinReplied(_ list: inout [AttemptRecord], _ index: Int, _ sessionID: SessionID,
                                       _ reply: KeeperAttemptReply, _ flags: AttemptAnswerFlags) -> [AttemptEffect] {
         list[index].joinReply = reply
+        list[index].closedAtReply = flags.closed
         let endPostedBefore = list[index].endToken != nil
         guard case let .join(join) = reply else {
             // The keeper ended before it decided (`replierEnded`), or a misdirected reply.
             list[index].pendingAnswer = .landClosed
             return []
         }
-        if case let .failedAfterAdmission(generation, refusal) = join {
-            // The land failed: its end removes every entry.
-            list[index].generation = generation
-            list[index].pendingAnswer = .failedAfterAdmission(refusal)
-            return []
-        }
         let player = list[index].player
         func success(_ entry: Epoch, requestSync: Bool = false) -> AttemptAnswer {
             .success(AttemptSuccess(entry: entry, player: player, slot: flags.slot, requestSync: requestSync))
+        }
+        if case let .failedAfterAdmission(generation, _) = join {
+            // The land failed: its end removes every entry. A flipped join has its JoinResponse.
+            list[index].generation = generation
+            list[index].pendingAnswer = flags.flipped ? success(generation) : list[index].landFailedAnswer(closed: flags.closed)
+            return []
+        }
+        // A keeper that lost the admission's answer (a re-entry), or whose JoinResponse builder
+        // threw, names no entry for a session the adapter admitted. Only a failed land does that.
+        if flags.admittedHere, !flags.flipped, !join.namesAnEntry {
+            list[index].pendingAnswer = list[index].landFailedAnswer(closed: flags.closed)
+            return []
         }
         var flippedEntry: Epoch?
         if case let .inserted(generation, admitted) = join {
@@ -476,17 +516,29 @@ package struct AdapterAttempts: Sendable {
     // MARK: The land's end
 
     /// The land's permanent end, or its failure, whichever the adapter learns first (#1746
-    /// §5.3.1, O5): every unanswered attempt is answered `landClosed`, and every record drops
+    /// §5.3.1, O5): every unanswered attempt is answered, and every record drops
     /// without waiting for its replies, which then count as late. `flipped`: the attempts, by start
     /// key, whose join flipped before its answer, with what they are told. Those clients have their
     /// JoinResponse, so they are answered the success it told them, not a second, other answer.
-    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:]) -> [AttemptEffect] {
+    /// `failedAdmissions`: the start keys of the joins a land that FAILED had admitted, not flipped
+    /// (#1775), and whether each one's connection had been closed; nil for a land that ended without
+    /// failing.
+    ///
+    /// The rest, in this order: a failed land's close, for a join it had admitted, also when another
+    /// answer was decided and still waits for the end's reply (by calls that answer waits for a leave
+    /// which the failed land ends only after its closes); the answer decided at J's reply; the reason the
+    /// join's waiter had failed with; `landClosed`.
+    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:], failedAdmissions: [UInt64: Bool]? = nil) -> [AttemptEffect] {
         guard !hasLandEnded else { return [] }
         hasLandEnded = true
         var effects: [AttemptEffect] = []
         for (sessionID, list) in records {
             for record in list where !record.answered {
-                effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? .landClosed))
+                let failedAdmission = failedAdmissions.flatMap { $0[record.startKey] ?? record.closedIfAdmitted }
+                let unflipped = failedAdmission.map { record.landFailedAnswer(closed: $0) }
+                    ?? record.pendingAnswer
+                    ?? record.admissionFailure.map { .admissionFailed($0) } ?? .landClosed
+                effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? unflipped))
             }
         }
         records = SortedMap()
