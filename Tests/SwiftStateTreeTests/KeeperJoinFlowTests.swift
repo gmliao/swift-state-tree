@@ -1154,7 +1154,7 @@ struct KeeperVoidWakeRowsTests {
     /// v6 (§R5.3, §R6.9): a takeover parked on the old entry's leave, its caller cancelled. The
     /// void alone ends the parked join's instance: no tick, input or leave end carries it. The
     /// caller gets `CancellationError`, the join holds nothing, and the old entry stays.
-    @Test("v6: a cancelled takeover parked on the leave is answered by its void alone", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v6: a cancelled takeover parked on the leave is answered by its void alone", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail, AttemptEndByMailTests \"an attempt's end voids its mailed join wherever it waits\", place takeover"), arguments: [false, true])
     func cancelledParkedTakeoverIsAnsweredByItsVoid(tick: Bool) async throws {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
         let leaveGate = JoinFlowGates.gate("\(landID):leave")
@@ -1213,7 +1213,7 @@ struct KeeperVoidWakeRowsTests {
     /// v2 (§R5.3, §R6.9): J1's void is taken by a mail step (`handleMail`); J2 is cancelled in
     /// the scan J1's void queued, after the flags were read. J2's void posts again and a later
     /// scan ends it. A `handleMail` that didn't re-arm would leave the bit set and post nothing.
-    @Test("v2: a void set after a mail step's scan read the flags is carried by its own mail", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v2: a void set after a mail step's scan read the flags is carried by its own mail", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail there is no shared flag and no scan, each end is its own guaranteed message: AttemptEndByMailTests \"G-Q3-1 on the keeper: 100 ends posted at once, each leaves its entry and is answered once\""), arguments: [false, true])
     func voidAfterMailStepScan(tick: Bool) async throws {
         let rig = try await VoidRig(tick: tick, players: 2)
         defer { rig.open() }
@@ -1229,7 +1229,7 @@ struct KeeperVoidWakeRowsTests {
     /// v1 (§R5.3, §R6.9): as v2, with a third join: J2's void is taken by an in-step take (the
     /// woken flow's step), and J3 is cancelled in the scan that void queued. M-V2 (only
     /// `handleMail` re-arms) leaves the bit set after the in-step take: J3's void posts nothing.
-    @Test("v1: a void set after an in-step take's scan read the flags is carried by its own mail", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v1: a void set after an in-step take's scan read the flags is carried by its own mail", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail there is no shared flag and no scan, each end is its own guaranteed message: AttemptEndByMailTests \"G-Q3-1 on the keeper: 100 ends posted at once, each leaves its entry and is answered once\""), arguments: [false, true])
     func voidAfterInStepTakeScan(tick: Bool) async throws {
         let rig = try await VoidRig(tick: tick, players: 3)
         defer { rig.open() }
@@ -1249,7 +1249,7 @@ struct KeeperVoidWakeRowsTests {
     /// v3 (§R5.3): J2 is cancelled after J1's consumer re-armed and cleared, before its scan's
     /// input runs. Its void posts (the bit is clear); the scan sees J2's flag too, so the extra
     /// mail's scan finds nothing: at most one extra wake.
-    @Test("v3: a void between the clear and the scan is seen by that scan, with at most one extra wake", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v3: a void between the clear and the scan is seen by that scan, with at most one extra wake", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail there is no shared flag and no scan, each end is its own guaranteed message: AttemptEndByMailTests \"G-Q3-1 on the keeper: 100 ends posted at once, each leaves its entry and is answered once\""), arguments: [false, true])
     func voidBetweenClearAndScan(tick: Bool) async throws {
         let rig = try await VoidRig(tick: tick, players: 2)
         defer { rig.open() }
@@ -1269,7 +1269,7 @@ struct KeeperVoidWakeRowsTests {
     /// queues sees J2's flag. Then J3 is cancelled at rest: its void must post. M-V1 (clear, a
     /// hold, then re-arm, in two critical sections) lets J2's setter find the bit clear and no
     /// credit there, set the bit and post nothing, so J3's void posts nothing either.
-    @Test("v4: a void before the re-arm is seen by the scan, and the next void still posts", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v4: a void before the re-arm is seen by the scan, and the next void still posts", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail there is no shared flag and no scan, each end is its own guaranteed message: AttemptEndByMailTests \"G-Q3-1 on the keeper: 100 ends posted at once, each leaves its entry and is answered once\""), arguments: [false, true])
     func voidBeforeRearm(tick: Bool) async throws {
         let rig = try await VoidRig(tick: tick, players: 3)
         defer { rig.open() }
@@ -1290,7 +1290,7 @@ struct KeeperVoidWakeRowsTests {
     /// v5 (§R5.3): the keeper's 8 ordinary slots full (every ordinary mail is a failure, held
     /// behind a held edge wake): a cancel's void still lands, in its credited slot. The land then
     /// fails with the held mail, and the cancelled join is answered either way.
-    @Test("v5: with the ordinary slots full, the void still lands in its credited slot", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); no mail counterpart"), arguments: [false, true])
+    @Test("v5: with the ordinary slots full, the void still lands in its credited slot", .callsOnly("the void's wake (wakeVoidedJoins, its credited slots), which 1d removes (census §3); by mail, GuaranteedMailTests \"gm2: ordinary mail is refused at its capacity, and only there, while guaranteed mail fills the queue\""), arguments: [false, true])
     func voidLandsWithOrdinarySlotsFull(tick: Bool) async throws {
         let rig = try await VoidRig(tick: tick, players: 1)
         defer { rig.open() }

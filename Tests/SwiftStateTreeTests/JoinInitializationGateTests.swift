@@ -251,6 +251,10 @@ struct JoinInitializationGateTests {
         #expect(replies.events.filter { $0.hasPrefix("1 ") } == ["1 accepted", "1 landClosed"])
         #expect(replies.events.contains("11 voided") && replies.events.contains("19 nothing"))
         #expect(await core.readModelForTesting { $0.joinsAwaitingIntake.count == 2 }, "the end took another join with it")
+        // Nothing of the ended join is left that the initialization's end could start: no flow, no attempt.
+        #expect(await core.readModelForTesting {
+            $0.flows.records.values.count(where: { $0.waitKey == .initialized }) == 2 && $0.membership.joinAttempts.isEmpty
+        }, "the ended join left its flow or an attempt")
 
         gate.open()
         #expect(await Self.answer(called) == "joined")
@@ -258,6 +262,7 @@ struct JoinInitializationGateTests {
         #expect(await replies.waitFor { $0.contains { $0.hasPrefix("2 inserted(") } })
         #expect(await keeper.currentState().log == ["init", "join p2 c2", "join p3 c3"])
         #expect(InitGateCanJoin.players(key) == ["p2", "p3"], "CanJoin was asked about the ended join")
+        #expect(await core.readModelForTesting { $0.players[PlayerID("p1")] == nil && $0.membership.joinAttempts.isEmpty }, "an attempt was left")
         #expect(await withinHangBound { await keeper.forceShutdown() })
     }
 

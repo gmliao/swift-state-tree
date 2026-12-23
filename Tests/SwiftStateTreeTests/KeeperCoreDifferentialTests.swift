@@ -1773,7 +1773,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players[PlayerID("p1")] == nil && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
-    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k3, j3: an end voids a join parked for its tick, before any tick\" (a join waiting for the initialization has no mail row of its own)"))
+    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)", .callsOnly("the caller's cancel exists only on the call; by mail, JoinInitializationGateTests \"k0, k1: a mailed join parked at the gate is the keeper's, and its end voids it alone\""))
     func joinCancelledBeforeItStepsIsVoid() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-queued", initializes: false)
         let joined = coreJoinTask(pair, "p1", "c1")
