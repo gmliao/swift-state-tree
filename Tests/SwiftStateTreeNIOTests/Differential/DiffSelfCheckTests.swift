@@ -210,15 +210,18 @@ extension DifferentialHarness {
         /// #1785: A2's join takes A's entry over, so the kicked entry's leave and A2's OnJoin run as
         /// two passes of one input drain, each with its own sync phase. The harness drains the
         /// writer between them (`.inputPass`), after the leave pass's phase planned its output and
-        /// before the OnJoin pass's did. Mutant: drop the `.turnRecord` drain; no drain is seen
-        /// between the two phases, and under load the OnJoin pass's phase is deferred.
+        /// before the OnJoin pass's did, and again after the OnJoin pass's. A witness B is joined
+        /// first, so the kicked leave's phase has a recipient and plans an output; without one it
+        /// would plan none, and a drain only after the OnJoin pass would read the same (Review on
+        /// #1789). Mutant: drop the `.turnRecord` drain; no drain is seen, and under load the
+        /// OnJoin pass's phase is deferred.
         @Test("The harness waits for the writer's sync-cycle drain between a takeover's two input passes (#1785)")
         func harnessDrainsTheWriterBetweenATakeoversPasses() async throws {
             let between = DrainEvents()
             let scenario = DiffScenario(
                 name: "self-check-takeover-drain",
                 cells: .all,
-                steps: [
+                steps: witnessJoins + [
                     .connect("A", session: "s-a"),
                     .join("A", player: "pa"),
                     .connect("A2", session: "s-a2"),
@@ -233,14 +236,18 @@ extension DifferentialHarness {
                     .join("A2", player: "pa"),
                     .liveCheckpoint,
                     .disconnect("A2"),
+                    .disconnect("B"),
                 ],
-                outcomes: ["join-A": .reply, "join-A2": .reply],
-                lifecycle: ["pa": [.join, .leave, .join, .leave]]
+                outcomes: ["join-B": .reply, "join-A": .reply, "join-A2": .reply],
+                lifecycle: ["pb": [.join, .leave], "pa": [.join, .leave, .join, .leave]]
             )
             let result = try await DiffRun.make(scenario, cell: DiffCell(sync: .inTurn, encoding: .json, land: .tickless)).execute()
-            // Outputs planned since A2's join began, at each drain between passes: one means the
-            // kicked leave's phase had planned its output and A2's OnJoin phase hadn't.
-            #expect(between.all.contains("1"), "no writer drain between the takeover's leave and OnJoin passes: \(between.all)")
+            // Outputs planned since A2's join began, at each drain after a pass: "1" after the
+            // kicked leave's pass (its phase planned B's output, A2's OnJoin phase hadn't run),
+            // then "2" after the OnJoin pass. A drain only after the OnJoin pass reads "2" alone.
+            let drains = between.all
+            let leave = drains.firstIndex(of: "1"), onJoin = drains.firstIndex(of: "2")
+            #expect(leave != nil && onJoin != nil && leave! < onJoin!, "no writer drain between the takeover's leave and OnJoin passes: \(drains)")
             #expect(result.diagnostics.syncPhasesDeferredByBackPressure == 0, "\(result.diagnostics.summary)")
         }
 
