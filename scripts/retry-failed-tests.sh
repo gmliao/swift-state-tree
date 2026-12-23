@@ -29,7 +29,9 @@
 # A filter is `<suite>/<function>\(`, escaped: Swift Testing matches it as a regular expression
 # against the test's ID (`Module.Suite/function()`), and the xunit file names the suite as
 # `Module.Suite`, so the filter names the innermost suite and the function. It may also select a
-# same-named test in another bundle; that one re-runs too, which is harmless.
+# same-named test in another bundle; that one re-runs too, which is harmless. A test outside any
+# suite has the ID `Module.function()`, and the xunit file names only its module (`Module`), so its
+# filter is `<module>\.<function>\(`, escaped the same way (#1792). `verify` matches both forms.
 #
 # What a retry hides: a test that fails in the full run and passes alone, from shared state, a
 # parallel neighbour, or a race the stall exposed. That is accepted because Linux and macOS run the
@@ -68,8 +70,11 @@ def cases(path, what):
 def failed(case):
     return case.find("failure") is not None or case.find("error") is not None
 
+# The end of the test's Swift Testing ID that a filter names: `Suite/function()`, or
+# `Module.function()` for a test outside any suite, whose classname is its module alone.
 def test_id(case):
-    return case.get("classname", "").rsplit(".", 1)[-1] + "/" + case.get("name", "")
+    module, dot, suite = case.get("classname", "").rpartition(".")
+    return suite + ("/" if dot else ".") + case.get("name", "")
 
 def log_text(path):
     try:
@@ -97,7 +102,7 @@ elif mode == "filters":
     if xctest:
         sys.exit("retry-failed-tests: an XCTest test failed (these results are Swift Testing's only): not retried")
     names = sorted({test_id(c).split("(", 1)[0] for c in all_cases if failed(c)})
-    names = [n for n in names if not n.startswith("/") and not n.endswith("/")]
+    names = [n for n in names if n[0] not in "/." and n[-1] not in "/."]
     if not names:
         sys.exit("retry-failed-tests: the results list no failed test (a crash or an XCTest failure): not retried")
     limit = int(os.environ["RETRY_MAX_FAILED"])
@@ -219,6 +224,58 @@ EOF
 EOF
   refuses "a retry where a case failed again" verify "$dir/retry-again.xml" "$dir/filters"
   refuses "a retry with no results" verify "$dir/missing.xml" "$dir/filters"
+
+  # A failed test outside any suite (its classname is its module alone), beside one in a suite.
+  cat > "$dir/suiteless.xml" <<'EOF'
+<testsuites><testsuite name="TestResults">
+  <testcase classname="SwiftStateTreeTests" name="testOnInitializeBeforeTick()" time="0.1"><failure message="x"/></testcase>
+  <testcase classname="SwiftStateTreeTests.LandDSLTests" name="onInitializeBeforeTick()" time="0.1"><failure message="x"/></testcase>
+</testsuite></testsuites>
+EOF
+  printf '%s\n' '✘ Test run with 2 tests in 1 suite failed after 1.0 seconds with 2 issues.' > "$dir/suiteless.log"
+  out=$(reader filters "$dir/suiteless.xml" "$dir/suiteless.log" 2> /dev/null) || true
+  if [ "$out" != $'LandDSLTests/onInitializeBeforeTick\\(\nSwiftStateTreeTests\\.testOnInitializeBeforeTick\\(' ]; then
+    echo "self-test: a failed test outside a suite, beside one in a suite: got [$out]"
+    status=1
+  fi
+  printf '%s\n' 'LandDSLTests/onInitializeBeforeTick\(' 'SwiftStateTreeTests\.testOnInitializeBeforeTick\(' > "$dir/suiteless.filters"
+  # Expects verify to refuse the results $2 and to say $3; $1 names the case.
+  refuses_saying() {
+    if out=$(reader verify "$2" "$dir/suiteless.filters" 2>&1); then
+      echo "self-test: $1 was accepted"
+      status=1
+    elif [[ "$out" != *"$3"* ]]; then
+      echo "self-test: $1 was refused for another reason: got [$out]"
+      status=1
+    fi
+  }
+  cat > "$dir/suiteless-pass.xml" <<'EOF'
+<testsuites><testsuite name="TestResults">
+  <testcase classname="SwiftStateTreeTests" name="testOnInitializeBeforeTick()" time="0.1"/>
+  <testcase classname="SwiftStateTreeTests.LandDSLTests" name="onInitializeBeforeTick()" time="0.1"/>
+</testsuite></testsuites>
+EOF
+  if ! reader verify "$dir/suiteless-pass.xml" "$dir/suiteless.filters" > /dev/null 2>&1; then
+    echo "self-test: a retry where the test outside a suite passed was refused"
+    status=1
+  fi
+  # Only the test in a suite re-ran. A same-named test in a suite isn't the one outside it.
+  cat > "$dir/suiteless-miss.xml" <<'EOF'
+<testsuites><testsuite name="TestResults">
+  <testcase classname="SwiftStateTreeTests.LandDSLTests" name="onInitializeBeforeTick()" time="0.1"/>
+  <testcase classname="SwiftStateTreeTests.LandDSLTests" name="testOnInitializeBeforeTick()" time="0.1"/>
+</testsuite></testsuites>
+EOF
+  refuses_saying "a retry that missed the test outside a suite" "$dir/suiteless-miss.xml" \
+    'the retry didn'"'"'t pass: SwiftStateTreeTests\.testOnInitializeBeforeTick\( matched no test in the retry'
+  cat > "$dir/suiteless-again.xml" <<'EOF'
+<testsuites><testsuite name="TestResults">
+  <testcase classname="SwiftStateTreeTests" name="testOnInitializeBeforeTick()" time="0.1"><failure message="x"/></testcase>
+  <testcase classname="SwiftStateTreeTests.LandDSLTests" name="onInitializeBeforeTick()" time="0.1"/>
+</testsuite></testsuites>
+EOF
+  refuses_saying "a retry where the test outside a suite failed again" "$dir/suiteless-again.xml" \
+    'the retry didn'"'"'t pass: SwiftStateTreeTests\.testOnInitializeBeforeTick\( failed again'
 
   [ "$status" = 0 ] && echo "retry-failed-tests: self-test passed"
   return "$status"
