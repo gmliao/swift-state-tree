@@ -192,12 +192,12 @@ extension KeeperModel {
     /// Probe `flow-reply <caller>`, once per send.
     func answerFlowHandoffs(
         _ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handoffs: [FlowHandoff], refusals: [FlowHandoff] = [],
-        _ send: (InputID, Result<KeeperReply, any Error>) -> Void
+        _ send: (KeeperFlowReply) -> Void
     ) {
         // A join drain's refusal (#954 5b-2b) already names the land's end (`landShuttingDown`).
         for refusal in refusals {
-            side.probe?("flow-reply \(refusal.caller)")
-            send(refusal.caller, Self.flowHandoffReply(refusal))
+            side.probe?("flow-reply \(refusal.target)")
+            send(Self.flowReply(of: refusal, closed: false))
         }
         guard !handoffs.isEmpty else { return }
         // No take here: the batch end in `applyInputs` took the mail right before (F5-0), and a
@@ -205,13 +205,30 @@ extension KeeperModel {
         let closed = side.failure != nil || side.sharedNotedFailure.failure != nil
             || behavior.reentrySentinel.reentryFailure != nil
         for handoff in handoffs {
-            side.probe?("flow-reply \(handoff.caller)")
-            send(handoff.caller, closed ? .failure(LandInputRejection.landClosed) : Self.flowHandoffReply(handoff))
+            side.probe?("flow-reply \(handoff.target)")
+            send(Self.flowReply(of: handoff, closed: closed))
         }
     }
 
-    static func noFlowReply(_ caller: InputID, _: Result<KeeperReply, any Error>) {
-        preconditionFailure("#954: a flow reply to \(caller) reached a driver with no turn (D37)")
+    /// `closed`: the turn ended the land, so nobody is told a success. A mailed join whose session
+    /// the transport had admitted is told which entry to undo.
+    static func flowReply(of handoff: FlowHandoff, closed: Bool) -> KeeperFlowReply {
+        switch handoff.target {
+        case let .caller(caller):
+            return .caller(caller, closed ? .failure(LandInputRejection.landClosed) : flowHandoffReply(handoff))
+        case let .conversation(token):
+            guard closed else { return .conversation(token: token, .join(joinReply(handoff.reply))) }
+            if case let .done(value) = handoff.reply, case let .committed(committed, admitted: true)? = value as? KeeperJoinFlowAnswer {
+                return .conversation(token: token, .join(.failedAfterAdmission(committed.entryGeneration, .join(.landShuttingDown))))
+            }
+            return .conversation(token: token, .join(.landClosed))
+        case .nobody:
+            preconditionFailure("FlowHandoff: a handoff answers somebody")
+        }
+    }
+
+    static func noFlowReply(_ reply: KeeperFlowReply) {
+        preconditionFailure("#954: a flow reply \(reply) reached a driver with no turn (D37)")
     }
 
     /// The flow items still waiting in `pendingItems`, taken out (MF-4: the end drops them).

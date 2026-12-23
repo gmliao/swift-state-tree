@@ -46,6 +46,12 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
         routerAttempt: UInt64?,
         answerWork: HostWork?
     ) -> KeeperJoinHandle
+    /// Posts a join attempt's join (#546 cut 1), and its end below: `reply` is registered under the
+    /// message's token, then the message is posted, never refused. No await, from any thread, so an
+    /// owed command calls it in its hand-off. Every post gets one reply through `reply`, an ended
+    /// keeper's included (`replierEnded`, at once), so there's nothing to return.
+    nonisolated func postAttemptJoin(_ join: KeeperAttemptJoin, reply: ReplyCredit<KeeperAttemptReply>)
+    nonisolated func postAttemptEnd(_ end: KeeperAttemptEnd, reply: ReplyCredit<KeeperAttemptReply>)
     /// A join's `attemptEnded` was set with no cancel of its task (the budget's expiry, #546
     /// B3-3d 1c): wakes the keeper, so a parked join re-reads its void flag.
     nonisolated func wakeVoidedJoins()

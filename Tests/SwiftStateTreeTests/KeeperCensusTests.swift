@@ -294,6 +294,7 @@ enum KeeperCensus {
             "model.endOfStepRuns": .model,
             "model.prologueFailedLand": .model,
             "model.recorderSubmissionCount": .model,
+            "model.membership.attemptRepliesEnded": .model,
             "model.membership.leavesInFlight": .model,
             // #954 5b-2b: the join flow's attempts.
             "model.membership.joinAttempts": .model,
@@ -624,8 +625,8 @@ struct KeeperCensusTests {
         // #1522: `.setTransport` split into `.attachTransport` and `.detachTransport`, 41 → 42.
         // #1622: the credited relist queues .listEntries, 42 → 43.
         #expect(routed.contains(.listEntries))
-        // #546 1b-3: an attempt's end, `.attemptEnded`, 43 → 44.
-        #expect(routed.count == 44 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #546 1b-3: an attempt's end, `.attemptEnded`, 43 → 44; 1b-4: its join, `.attemptRequested`, → 45.
+        #expect(routed.count == 45 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

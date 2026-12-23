@@ -38,7 +38,7 @@ package enum KeeperAttemptEndMatch: Sendable, Equatable {
     case entry(Epoch, orSessionIDs: Bool)
 }
 
-/// An attempt's end: what it ends, and the reply's token.
+/// An attempt's end: what it ends. The reply's token travels beside it (`KeeperAttemptMail`).
 @PlainData
 package struct KeeperAttemptEnd: Sendable {
     package let match: KeeperAttemptEndMatch
@@ -46,22 +46,55 @@ package struct KeeperAttemptEnd: Sendable {
     package let player: PlayerID
     package let clientID: ClientID
     package let sessionID: SessionID
-    package let token: UInt64
 
     package init(match: KeeperAttemptEndMatch, reason: KeeperAttemptEndReason, player: PlayerID, clientID: ClientID,
-                 sessionID: SessionID, token: UInt64) {
+                 sessionID: SessionID) {
         self.match = match
         self.reason = reason
         self.player = player
         self.clientID = clientID
         self.sessionID = sessionID
-        self.token = token
     }
 }
 
-/// The messages the keeper takes as guaranteed mail. The sender bounds them: one end per attempt.
+/// An attempt's join: who joins. Values only, except the opaque `services`
+/// the entry keeps. It carries no cancel flag and no callback: the attempt's end is a message.
+package struct KeeperAttemptJoin: Sendable {
+    package let attempt: KeeperAttemptID
+    package let session: PlayerSession
+    package let clientID: ClientID
+    package let services: LandServices
+    /// The transport admits the session in the insert's step.
+    package let admitThroughTransport: Bool
+    /// The router's attempt number, nil for an unnumbered join (#548).
+    package let routerAttempt: UInt64?
+
+    package init(attempt: KeeperAttemptID, session: PlayerSession, clientID: ClientID, services: LandServices,
+                 admitThroughTransport: Bool, routerAttempt: UInt64?) {
+        self.attempt = attempt
+        self.session = session
+        self.clientID = clientID
+        self.services = services
+        self.admitThroughTransport = admitThroughTransport
+        self.routerAttempt = routerAttempt
+    }
+
+    /// The same join as a call's, which the join flow begins with.
+    var call: KeeperJoinCall {
+        var call = KeeperJoinCall(session: session, clientID: clientID, sessionID: attempt.sessionID, services: services,
+                                  admitThroughTransport: admitThroughTransport)
+        call.routerAttempt = routerAttempt
+        call.attemptID = attempt
+        return call
+    }
+}
+
+/// The messages the keeper takes as guaranteed mail. The sender bounds them: one join and one end
+/// per attempt. `token` names the reply: the port takes it from the reply's credit (#1767), so a
+/// message can't name another one.
 package enum KeeperAttemptMail: Sendable {
-    case ended(KeeperAttemptEnd)
+    case requested(KeeperAttemptJoin, token: UInt64)
+    case ended(KeeperAttemptEnd, token: UInt64)
 }
 
 /// The keeper's replies about an attempt. One type for the join and for its end: a conversation has
@@ -69,7 +102,6 @@ package enum KeeperAttemptMail: Sendable {
 /// reply answers.
 @PlainData
 package enum KeeperAttemptReply: ConversationReply, Equatable {
-    /// Nothing sends one yet: a join arrives by call until 1b-4.
     case join(Join)
     case end(End)
     /// The keeper ended before it decided.
@@ -94,8 +126,9 @@ package enum KeeperAttemptReply: ConversationReply, Equatable {
     @PlainData
     package enum Refusal: Sendable, Equatable {
         case join(JoinError)
-        /// Cancelled before the insert.
-        case cancelled
+        /// A cancellation, bare or wrapped in a resolver's failure, with the error as text: the
+        /// client is told that text when no budget answers for the join.
+        case cancelled(String)
         /// Any other error, as text.
         case other(String)
     }
@@ -114,6 +147,52 @@ package enum KeeperAttemptReply: ConversationReply, Equatable {
     }
 }
 
+extension KeeperAttemptReply.Refusal {
+    init(_ error: any Error) {
+        switch error {
+        case let error as JoinError: self = .join(error)
+        // One reason for a land that is closing, whichever error its kind of land throws: a
+        // tickless land's is `landClosed`, a bare name the client isn't told by mail.
+        case LandInputRejection.landClosed: self = .join(.landShuttingDown)
+        case _ where ResolverExecutionError.isCancellation(error): self = .cancelled("\(error)")
+        default: self = .other("\(error)")
+        }
+    }
+}
+
+/// The land failed after the transport admitted the join's session: a mailed join's answer names
+/// the entry, so that the adapter undoes the admission. A caller gets the cause alone.
+struct KeeperJoinFailedAfterAdmission: Error {
+    let entry: Epoch
+    let refusal: KeeperAttemptReply.Refusal
+}
+
+/// A flow's answer in a batch, for whoever the flow answers.
+enum KeeperFlowReply {
+    case caller(InputID, Result<KeeperReply, any Error>)
+    case conversation(token: UInt64, KeeperAttemptReply)
+}
+
+extension Turn where M == KeeperModel {
+    mutating func send(_ reply: KeeperFlowReply) {
+        switch reply {
+        case let .caller(caller, result): self.reply(to: caller, result)
+        case let .conversation(token, reply): owe(.attemptReply(token: token, reply))
+        }
+    }
+}
+
+extension FlowHandoff {
+    /// `reply` for the same target.
+    func replying(_ reply: FlowExit<any FlowValue>) -> FlowHandoff {
+        switch target {
+        case let .caller(caller): FlowHandoff(caller: caller, reply: reply)
+        case let .conversation(token): FlowHandoff(conversation: token, reply: reply)
+        case .nobody: preconditionFailure("FlowHandoff: a handoff answers somebody")
+        }
+    }
+}
+
 /// What a keeper step owes its host.
 @PlainData
 enum KeeperOwed: Sendable {
@@ -126,7 +205,8 @@ enum KeeperOwed: Sendable {
 extension KeeperMail: TakesGuaranteedMail {
     init(guaranteed: KeeperAttemptMail) {
         switch guaranteed {
-        case let .ended(end): self = .attemptEnded(end)
+        case let .requested(join, token): self = .attemptRequested(join, token: token)
+        case let .ended(end, token): self = .attemptEnded(end, token: token)
         }
     }
 }
@@ -142,19 +222,37 @@ extension KeeperModel {
         .attemptReply(token: token, .replierEnded(end))
     }
 
+    /// The join's answer as its reply. A caller's errors map to the reasons the router tells apart.
+    static func joinReply(_ answer: FlowExit<any FlowValue>) -> KeeperAttemptReply.Join {
+        switch answer {
+        case let .done(value):
+            switch value as? KeeperJoinFlowAnswer {
+            case let .committed(committed, admitted)?: .inserted(committed.entryGeneration, admitted: admitted)
+            case let .denied(reason)?: .denied(reason: reason)
+            case .stale?: .stale
+            case nil: preconditionFailure("#546 1b-4: a join flow answers a KeeperJoinFlowAnswer")
+            }
+        case let .refused(error), let .failed(error):
+            switch error {
+            case let error as KeeperJoinFailedAfterAdmission: .failedAfterAdmission(error.entry, error.refusal)
+            // The drain exit, which an end of the attempt leaves through too.
+            case JoinError.landShuttingDown, LandInputRejection.landClosed: .landClosed
+            default: .refused(KeeperAttemptReply.Refusal(error))
+            }
+        }
+    }
+
     /// A flow's own exit, decided by the flow that ended (#1767). A leave's answer goes through
-    /// the host (`leaveFlowAnswers`), so only its refusals come here. The join answers no
-    /// conversation yet (a join arrives by call until 1b-4, which maps its answer here), so it
-    /// keeps the terminal reply. Any other name is a bug: an assert in debug, the terminal reply
-    /// in release.
+    /// the host (`leaveFlowAnswers`), so only its refusals come here. Any other name is a bug: an
+    /// assert in debug, the terminal reply in release.
     static func conversationAnswer(token: UInt64, flow: String, _ answer: FlowExit<any FlowValue>) -> KeeperOwed {
         switch flow {
+        case joinFlowName:
+            return .attemptReply(token: token, .join(joinReply(answer)))
         case leaveFlowName:
             if case let .refused(error) = answer, error as? LandInputRejection == .landClosed {
                 return .attemptReply(token: token, .end(.landClosed))
             }
-            return .attemptReply(token: token, .replierEnded(.failed))
-        case joinFlowName:
             return .attemptReply(token: token, .replierEnded(.failed))
         default:
             assertionFailure("KeeperModel: a conversation's answer from an unknown flow '\(flow)' (#1767)")
@@ -162,12 +260,18 @@ extension KeeperModel {
         }
     }
 
+    /// An attempt's join taken as mail: behind `.land`, as its end is.
+    mutating func attemptRequestTaken(_ join: KeeperAttemptJoin, token: UInt64, _ turn: inout MailTurn<KeeperModel>) {
+        guard !turn.queue(.attemptRequested(join, token: token), behind: .land) else { return }
+        turn.owe(.attemptReply(token: token, .join(.landClosed)))
+    }
+
     /// An attempt's end taken as mail. It steps behind `.land`, in the order it was taken, so
     /// behind the begin of a join taken before it. A land that ended has the departures. (The
     /// sender attached its transport first, which binds the core: an unbound core takes no end.)
-    mutating func attemptEndTaken(_ end: KeeperAttemptEnd, _ turn: inout MailTurn<KeeperModel>) {
-        guard !turn.queue(.attemptEnded(end), behind: .land) else { return }
-        turn.owe(.attemptReply(token: end.token, .end(.landClosed)))
+    mutating func attemptEndTaken(_ end: KeeperAttemptEnd, token: UInt64, _ turn: inout MailTurn<KeeperModel>) {
+        guard !turn.queue(.attemptEnded(end, token: token), behind: .land) else { return }
+        turn.owe(.attemptReply(token: token, .end(.landClosed)))
     }
 }
 
@@ -179,5 +283,24 @@ extension LiveLandTurns {
             case let .attemptRepliesEnd(keeping): keeperBehavior.flowReads?.attemptReplies.teardown(keeping: Set(keeping))
             }
         }
+    }
+}
+
+extension LandKeeper {
+    package nonisolated func postAttemptJoin(_ join: KeeperAttemptJoin, reply: ReplyCredit<KeeperAttemptReply>) {
+        postAttempt(.requested(join, token: reply.token), reply)
+    }
+
+    package nonisolated func postAttemptEnd(_ end: KeeperAttemptEnd, reply: ReplyCredit<KeeperAttemptReply>) {
+        postAttempt(.ended(end, token: reply.token), reply)
+    }
+
+    /// Registered before the post, so a message the core takes never lacks its credit.
+    private nonisolated func postAttempt(_ mail: KeeperAttemptMail, _ reply: ReplyCredit<KeeperAttemptReply>) {
+        guard let core = liveTurns, let replies = core.keeperBehavior.flowReads?.attemptReplies else {
+            preconditionFailure("#546: only a live keeper takes an attempt's messages")
+        }
+        replies.register(reply)
+        core.post(guaranteed: mail)
     }
 }

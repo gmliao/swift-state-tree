@@ -1,6 +1,6 @@
 # Cut 1, step 1c: the adapter sends an attempt's messages by mail, per land (#546)
 
-Status: open · revision 0.2 (Main: one rule for an end that comes before the admission, the expiry's and the router's removal alike, kept by Review; the last arrived attempt and who removes it; the call's segment refuses an expiring attempt; the stop's and the shutdown's removals carry the number; C6 answered; Code-1's reply type; the second model's report: the answer's branches as a table, a second end of an attempt, the settle's words, C2, what stays of the disconnect and of the start, A2's ends, a third record, rows, the split) · revision 0.1 (Review's first read: `JoinAttemptEnd` stays as the mailbox, the expiry before the admission, a success answered at J's reply, the mode in 1c-2, the adapter's settle, sessions bound without a start, the router's clean-up after a stale admission) · revision 0 (Code-2; for Review before any code) · read at main `3a389f48` (#1760 merged; #1764, 1c-0's budget step, in CI). Base documents: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9, and `2026-12-22-cut1-1b-keeper-side.md` (1b's keeper half). This plan holds only what 1c adds: how a land chooses its mode, the adapter's half, the pull requests and their rows. Where they differ, this one holds for 1c.
+Status: open · revision 0.2.3 (two rules for r1 from 1b-4's review) · revision 0.2.2 (what 1b-4's by-mail run showed: 1c-3's list, and r1's mapping of `landClosed`) · revision 0.2.1 (1c-3 takes the keeper's own join suites too, from 1b-4) · revision 0.2 (Main: one rule for an end that comes before the admission, the expiry's and the router's removal alike, kept by Review; the last arrived attempt and who removes it; the call's segment refuses an expiring attempt; the stop's and the shutdown's removals carry the number; C6 answered; Code-1's reply type; the second model's report: the answer's branches as a table, a second end of an attempt, the settle's words, C2, what stays of the disconnect and of the start, A2's ends, a third record, rows, the split) · revision 0.1 (Review's first read: `JoinAttemptEnd` stays as the mailbox, the expiry before the admission, a success answered at J's reply, the mode in 1c-2, the adapter's settle, sessions bound without a start, the router's clean-up after a stale admission) · revision 0 (Code-2; for Review before any code) · read at main `3a389f48` (#1760 merged; #1764, 1c-0's budget step, in CI). Base documents: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9, and `2026-12-22-cut1-1b-keeper-side.md` (1b's keeper half). This plan holds only what 1c adds: how a land chooses its mode, the adapter's half, the pull requests and their rows. Where they differ, this one holds for 1c.
 
 `T/` is `Sources/SwiftStateTreeTransport/`. "Assumption" names the row or the probe that settles it.
 
@@ -114,7 +114,19 @@ Each leaves the default (calls) behaviour unchanged. Each adds rows in mail mode
 |---|---|---|
 | 1c-1 | A1's record and A3's reply inputs as pure adapter-machine steps, driven directly the way 1b drives the keeper: the state table's adapter half. No mode yet: nothing selects these steps outside the rows (Review's should). | 1b-3 (E's reply type, the credit), and J's reply type (O2) |
 | 1c-2 | The mode (O1), with the path it selects: A2's posts, A4's router answer, A5's budget, O3's attempt name and its mark, A7's settle, B2 and B4 in mail mode. The smallest two-mode fixture its own rows need. #1763's mail rows (D1–D4, O5) come with it, so that no mail land exists without them. Mail mode is open to tests and opted-in lands. | 1b-4 (J by mail), 1c-1, #1764, #1765, census P1, P6 |
-| 1c-3 | The test fixtures run both modes (a parameter on the shared fixtures). The c1 rows, G1, G2, B6's held-reply row, Q3's real-path row and lint S1–S4 run in mail mode. | 1c-2 |
+| 1c-3 | The test fixtures run both modes (a parameter on the shared fixtures), and so do the keeper's own join suites, listed in the 1b plan (`2026-12-22-cut1-1b-keeper-side.md`, G8); 1c-flip waits until those ran green through both entrances. The c1 rows, G1, G2, B6's held-reply row, Q3's real-path row and lint S1–S4 run in mail mode. What a by-mail run turned red is below the table. | 1c-2 |
+
+**What 1c-3 meets in the join suites** (the 1b plan's P2: every facade join of both modules sent as mail once; 24 rows red in the keeper's, 16 in the transport's). The rows were sorted by their first failure's message, two of them by reading the test.
+- 23 rows pin the caller's cancel, which a mailed join doesn't have: its end is a message.
+- 16 pin the type of the error thrown, where the reply carries a reason.
+- 1 waits for an input named `join`.
+- `PrologueR2RowsTests` and `PrologueR3RowsTests` were left out: their helpers (`fireAndReadPruningStep`, `observeStep`) step the core outside an entry, so a mailed join's reply is never handed off and the next entry's check stops the process. The helpers need an entry first.
+- Not reached: `join(playerID:)`, and rows that send the core's input themselves.
+
+**1c-flip's gate.** It doesn't merge until each is settled, with the answer written here:
+- The keeper's own join suites ran green through both entrances (1c-3).
+- The type of the error a failed join throws changes for direct callers of the adapter's `performJoin` and `admitJoin`: a `JoinError`, a cancellation or text, instead of the error object. **Accepted, no changelog entry:** `TransportAdapter` is a `package actor`, so its `public` functions aren't reachable from outside the package. The one public way in is `TransportAdapterBenchmarkHandle.performJoin`, which is benchmark and test support, not an integration surface. Its comment ("throws `JoinFlipError` when the flip failed") stays true by mail, since the adapter makes that error itself; 1c-flip rereads it.
+- **Visible differences of mail mode, for 1c-flip's pull request.** One so far, approved by Review (2026-12-23): a client whose join is dropped with the land's pending inputs is told "Land is shutting down, retry the join" instead of the bare text `landClosed`, still under `JOIN_DENIED`, and the refusal no longer counts against its session's refused frames (`unlessServerCaused`). Calls mode keeps today's text. Row r1's `landClosed` case pins the text and the count, through the router, in mail mode (1c-2).
 
 1c-flip (the default becomes mail) and 1d (the old path's deletion) are their own pull requests (§5.9). §5.7's W1–W5 gate 1c-flip, not 1c (agreed by Review, since calls stay the default). #1746 §5.7 still says "before 1c merges" (`2026-12-22-authority-map-cut1.md:332`); that line changes to 1c-flip in the next pull request that edits that file (#1765 or a later one), not here, to keep this one free of the conflict on it.
 
@@ -123,7 +135,9 @@ Each leaves the default (calls) behaviour unchanged. Each adds rows in mail mode
 One mutant per rule; the mutant must turn the row red for its own reason. "Both" means the row runs in both modes.
 
 **1c-1, the record, driven directly (mail):**
-- r1: the no-E table. `inserted(g, true)` → bound, success, member's record; `inserted(g, false)` → E posted `refusedAtAnswer`, answer after E; `denied`/`stale`/`refused` → settled with the reason; `failedAfterAdmission` → the admission undone; `landClosed` → `landClosed`.
+- r1: the no-E table. `inserted(g, true)` → bound, success, member's record; `inserted(g, false)` → E posted `refusedAtAnswer`, answer after E; `denied`/`stale`/`refused` → settled with the reason; `failedAfterAdmission` → the admission undone; `landClosed` → `JoinError.landShuttingDown`, not `LandInputRejection.landClosed`: the drain exit throws `landShuttingDown` today, which tells the client to retry and isn't counted against its session's refused frames. The reply is one for both errors, so a join whose pending input the land's end dropped, today told the bare text `landClosed`, is told to retry too.
+  - `.join(.landClosed)` answers one client. A land's own `CanJoin` may throw it on a land that lives, so the adapter doesn't read it as the land's end.
+  - A J reply that names no entry can reach an attempt whose record is already admitted (the port re-entered during the admission, and its answer was lost). The adapter decides by its record, not by the reply's name, and undoes that entry.
   - Mutant: drop the record at J's reply, as today.
 - r2: the state table's rows 2 to 7, in both reply orders. One answer to the router, the record kept until both replies settle.
   - Mutant: answer at the first reply.
@@ -205,3 +219,9 @@ Probes: none — apart from P1 above, revision 0.2 is source reading at `3a389f4
 Probes: none — revision 0.1 folds Review's first read, from the source at `d48353483`'s base; its new claims (O3's mark, A4's cases, A6's split, A7's settle) are each pinned by a row with a mutant (C5, C6, C2, r6, r7), and P1 remains before 1c-2.
 
 Probes: none — revision 0 is a plan from source reading at `3a389f48` and the two base documents; its load-bearing assumptions (O4, A4's settle order) are named with the census or row that settles them before code.
+
+Probes: none — revision 0.2.3's two rules for r1 come from 1b-4's review: that a land's own `landClosed` reaches the reply was run there (row `theLandRefuses`), and the lost admission answer is source reading (`callOutReporting` drops it on a re-entry); r1 pins both in 1c-2.
+
+Probes: none — revision 0.2.2 reports the 1b plan's P2; r1's mapping is source reading (`LandRouter`'s failure branch, `AdapterErrorMapping.joinErrorResponse`).
+
+Probes: none — rev 0.2.1 moves a test obligation from 1b-4 to 1c-3; no new claim.

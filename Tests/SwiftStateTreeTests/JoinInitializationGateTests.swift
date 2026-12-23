@@ -196,6 +196,85 @@ struct JoinInitializationGateTests {
         core.core.machine.players[PlayerID(player)] = entry
     }
 
+    /// Posts a join by mail, answered under `token`, and returns once it waits at the gate.
+    private static func parkMailed(_ player: String, _ client: String, token: UInt64, replies: EventLog, on core: LiveLandTurns, behind waiting: Int) async throws {
+        core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(token, replies))
+        core.post(guaranteed: .requested(KeeperAttemptJoin(
+            attempt: KeeperAttemptID(sessionID: SessionID("s-\(client)"), startKey: token), session: PlayerSession(playerID: player, isVerified: true),
+            clientID: ClientID(client), services: LandServices(), admitThroughTransport: false, routerAttempt: nil), token: token))
+        let parked = await raceDeadline(.seconds(10), {
+            await core.waitForSettle { view in
+                view.machine.flows.records.values.count(where: { $0.waitKey == .initialized }) == waiting + 1 ? true : nil
+            }
+        })
+        guard case .finished(.success(true?)) = parked else { throw NotParked(who: "\(player) \(client)") }
+    }
+
+    private static func end(_ player: String, _ client: String, startKey: UInt64, token: UInt64, replies: EventLog, on core: LiveLandTurns) {
+        core.keeperBehavior.flowReads?.attemptReplies.register(RecordedCredit(token, replies))
+        core.post(guaranteed: .ended(KeeperAttemptEnd(
+            match: .attempt(KeeperAttemptID(sessionID: SessionID("s-\(client)"), startKey: startKey)), reason: .timedOut,
+            player: PlayerID(player), clientID: ClientID(client), sessionID: SessionID("s-\(client)")), token: token))
+    }
+
+    /// k0 and k1. One key holds two mailed joins, a called one and a plain initialization caller.
+    /// The first mailed join is ended there; the others keep their order and get their own answers.
+    /// Mutants: an end at the gate waits for the initialization; a parked join isn't accepted.
+    @Test("k0, k1: a mailed join parked at the gate is the keeper's, and its end voids it alone")
+    func endsOneOfSeveralWaiting() async throws {
+        let (keeper, core, gate) = try await Self.held()
+        defer { gate.open() }
+        let replies = EventLog()
+        try await Self.parkMailed("p1", "c1", token: 1, replies: replies, on: core, behind: 0)
+        try await Self.parkMailed("p2", "c2", token: 2, replies: replies, on: core, behind: 1)
+        let called = try await Self.park("p3", "c3", on: core, behind: 2)
+        let plain = Task { await keeper.awaitInitialization(); return "initialized" }
+        let waiting = await raceDeadline(.seconds(10), { await core.waitForWaitCountForTesting(.initialization, atLeast: 1, within: .seconds(10)) })
+        guard case .finished = waiting else { Issue.record("the plain caller never waited"); return }
+        #expect(replies.events == ["1 accepted", "2 accepted"])
+
+        Self.end("p1", "c1", startKey: 1, token: 11, replies: replies, on: core)
+        Self.end("p9", "c9", startKey: 9, token: 19, replies: replies, on: core)
+        #expect(await replies.waitFor { $0.count == 7 }, "\(replies.events)")
+        #expect(replies.events.filter { $0.hasPrefix("1 ") } == ["1 accepted", "1 landClosed"])
+        #expect(replies.events.contains("11 voided") && replies.events.contains("19 nothing"))
+        #expect(await core.readModelForTesting { $0.joinsAwaitingIntake.count == 2 }, "the end took another join with it")
+
+        gate.open()
+        #expect(await Self.answer(called) == "joined")
+        #expect(await Self.answer(plain) == "initialized")
+        #expect(await replies.waitFor { $0.contains { $0.hasPrefix("2 inserted(") } })
+        #expect(await keeper.currentState().log == ["init", "join p2 c2", "join p3 c3"])
+        #expect(await withinHangBound { await keeper.forceShutdown() })
+    }
+
+    @Test("k2: a failed initialization answers a waiting mailed join landClosed, once")
+    func failedInitializationByMail() async throws {
+        let (keeper, core, gate) = try await Self.held(fails: true)
+        defer { gate.open() }
+        let replies = EventLog()
+        try await Self.parkMailed("p1", "c1", token: 1, replies: replies, on: core, behind: 0)
+        gate.open()
+        #expect(await replies.waitFor("1 landClosed"))
+        #expect(await withinHangBound { await keeper.waitUntilDrained() })
+        #expect(replies.events == ["1 accepted", "1 landClosed"])
+        #expect(core.keeperBehavior.flowReads?.joinRowCount == 0)
+    }
+
+    @Test("a land failure posted during the initialization answers a waiting mailed join, once")
+    func failsDuringTheInitialization() async throws {
+        let (keeper, core, gate) = try await Self.held()
+        defer { gate.open() }
+        let replies = EventLog()
+        try await Self.parkMailed("p1", "c1", token: 1, replies: replies, on: core, behind: 0)
+        keeper.notePendingFailure(LandFailure(kind: .keeperReentry, detail: "the row's failure", position: LandFailurePosition(stage: .input)))
+        #expect(await replies.waitFor { $0.count == 2 }, "\(replies.events)")
+        #expect(await withinHangBound { await keeper.waitUntilDrained() })
+        #expect(replies.events == ["1 accepted", "1 replierEnded teardown"])
+        #expect(await !keeper.currentState().log.contains("join p1 c1"))
+        #expect(core.keeperBehavior.flowReads?.joinRowCount == 0)
+    }
+
     @Test("a failed initialization refuses the waiting joins landShuttingDown and leaves nothing")
     func failedInitialization() async throws {
         let (keeper, core, gate) = try await Self.held(fails: true)

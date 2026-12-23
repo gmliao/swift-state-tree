@@ -1,6 +1,6 @@
 # Cut 1, step 1b: the keeper takes an attempt's messages by mail (#546)
 
-Status: open · revision 0.4.1 (Review's round on 1b-3: the end's match is one value) · revision 0.4 (1b-3's pull request: the replies are one type, how a teardown runs, and what an end before the start meets, G8) · revision 0.3.1 (Review's round on 1b-2: the settle between two release batches; k0's shared key) · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
+Status: open · revision 0.5.2 (Review's round on 1b-4 with the second model's: the detach ends mailed joins, the port takes the token from the credit) · revision 0.5.1 (1b-4: the existing join suites sent through the mail once, P2; a cancellation keeps its text) · revision 0.5 (1b-4's pull request: what the mailed join needed) · revision 0.4.1 (Review's round on 1b-3: the end's match is one value) · revision 0.4 (1b-3's pull request: the replies are one type, how a teardown runs, and what an end before the start meets, G8) · revision 0.3.1 (Review's round on 1b-2: the settle between two release batches; k0's shared key) · revision 0.3 (1b-2's pull request: what an intake that runs later than the begin needs, G6) · revision 0.2 (1b-1's pull request: J's post decided by the maintainer; the core's end drops the pending inputs before it answers their waits, G4) · revision 0.1 (Review's first round: a wait whose record is in flight outlives the core's end; which credits a teardown takes; an end needs no initialization wait, and the holds stay with the calls) · read at main `d63669c38`. Base document: `2026-12-22-authority-map-cut1.md` (#1746), §5.3 to §5.9. This plan holds only what 1b adds to it: the gaps found by reading that document against the keeper, Review's rulings on them, the rows and the pull request split. Where the two differ, this one holds for 1b.
 
 `R/` is `Sources/SwiftStateTree/Runtime/`. "Verified" points to a probe below. "Assumption" names the row that settles it.
 
@@ -71,6 +71,34 @@ Status: open · revision 0.4.1 (Review's round on 1b-3: the end's match is one v
   - An end needs no case for a land that hasn't started: once the core is bound, the end steps and finds nothing. The adapter's attach binds it. An unbound core stops the process on such a mail (seen in a row that didn't bind).
 - The cycle is an **assumption** from the source. Row k11 has to be red first without the detach's teardown.
 
+- **1b-4, as built (rev 0.5).**
+  - J's message is its own type, `KeeperAttemptJoin`: values, and no closure. It has no cancel flag, because the attempt's end is a message.
+  - `accept()` counts a join parked at the initialization's gate (left open in G6).
+  - The adapter reaches both posts through its keeper port: `postAttemptJoin(_:reply:)` and `postAttemptEnd(_:reply:)`, nonisolated, with no await and nothing returned. The sender's deciding step makes the token and reserves the credit for it; the message has no token of its own, and the port takes the number from the credit when it builds the mail, so the two can't differ (rev 0.5.2).
+  - A land that fails after the transport admitted the session answers `failedAfterAdmission(g, reason)`; before the admission, `landClosed`. The same holds for a join that was decided earlier in the turn that then fails the land: it isn't told `inserted`.
+  - A join that ends by the drain exit answers `landClosed`, also when its own end voided it; the adapter ignores J's answer once E is posted (#1746 §5.3.1). A join whose pending input the land's end drops answers `replierEnded(.ended)`; one that waits when the land fails is answered by the table's teardown, `replierEnded(.teardown)` (1c's row D2 reads that one: the adapter has ended the attempt by then and counts the reply as late).
+  - **A detach ends the mailed joins that haven't inserted** (rev 0.5.2; the second model's F1, confirmed by a run). The table's teardown alone told such a join that the keeper had ended, and the join went on and inserted: a player with no session, who also keeps the land from emptying. The keeper lives on after `detachTransport()`, which is public, though nothing in Sources or Examples calls it on a live keeper. Those joins now answer `landClosed`; a mailed join that steps after the detach begins nothing, since the table has answered it. Joins by call go on, and an end's leave still runs.
+  - A re-entry during the admission loses the port's answer, so that reply names no entry although the session may be admitted. The adapter knows it from its own record (1c's r1).
+  - A land's own `CanJoin` may throw `landClosed` on a land that lives. The reply is `landClosed` then too: it answers that one client and says nothing about the land.
+  - No order is promised between a host's own join call and the adapter's mail: a call isn't queued behind `.land`, so it can pass a mailed join. A land's adapter uses one mode.
+  - The engine tells the host which flow answers (#1767): J and E share one reply type, and a land's `CanJoin` can throw the error a leave's drain answers with.
+
+- **The keeper's own join suites through both entrances: 1c-3's, and a gate of 1c-flip** (moved from 1b-4; Main, 2026-12-22). Until then they run through the call only. That is safe because nothing posts a mailed join in production before 1c-flip. **1c-flip doesn't merge until they ran green through both.** Its scope, and what a run by mail turned red (P2):
+  - To run both ways: `KeeperJoinFlowTests`, `RejoinHoldsPlaceTests`, `JoinReplacedDuringOnJoinTests`, `KeeperRouterAttemptTests`, `KeeperMembershipOrderTests`, `EmptyRoomTimerJoinInFlightTests`, `TakeoverHandoffTests`, `CanJoinContextTests`, `DestroyNeverJoinedTests`, the takeover rows of `KeeperLeaveFlowTests`, and `JoinInitializationGateTests`' called rows, less the rows in the next two classes.
+  - The caller's cancel, which a mailed join doesn't have (its end is a message): 13 rows in the keeper's suites and 10 in the transport's. 1b-3's k3, k4 and j3 are their counterparts by mail.
+  - The error a caller is thrown: 10 rows and 6. The reply carries a reason, not the error object, so a row that checks the object's type or identity stays with the call, or checks the reason. By type, with what the client is told through the router (by reading `LandRouter` and `AdapterErrorMapping`; the code is `JOIN_DENIED` in each):
+
+    | Thrown today | Rows | Reply | Client's message by mail |
+    |---|---|---|---|
+    | `LandInputRejection.landClosed` | 7, such as `KeeperTurnSkeletonTests`' "A re-entry at a join's report ends the land" | `landClosed`; `failedAfterAdmission` once admitted | "Land is shutting down, retry the join" instead of today's bare text `landClosed` (1c's r1) |
+    | `ResolverExecutionError` (a timeout, a failed resolver) | 6, such as `ResolverDeadlineTests`' "An OnJoin resolver stuck past the deadline" | `refused(.other(text))` | the same text |
+    | A land's or a test's own error, `DecodingError` included | 3, such as `JoinEndFailureTests`' "A CanJoin that throws its own error" | `refused(.other(text))` | the same text |
+
+    A cancellation keeps its text too (`refused(.cancelled(text))`), since a resolver's own cancellation is told to the client when no budget answers for the join. `JoinFlipError` is made in the adapter and never crosses the mail.
+  - The input's own name: `shutdownBatchThatFailsTheLand` waits for an input named `join`.
+  - Two helpers step the core outside an entry (`PrologueR2RowsTests.fireAndReadPruningStep`, `PrologueR3RowsTests.observeStep`), so a mailed join's reply is never handed off and the next entry stops the process. They need an entry before these suites run by mail.
+  - Not reached by P2: `join(playerID:)` (`LegacyJoinAdmissionTests`), and rows that send the core's input themselves.
+
 **Ending a join by identity.** E's step ends J's instance with `flowEnd(where:)` when J hasn't inserted. **Verified** (P1) at all three places a join can wait, each with no tick, no insert, and no attempt or place left behind:
 - parked for its tick (#1746's row j3 had this as an assumption);
 - in its resolvers: the late result only retires, and the keeper then settles;
@@ -111,11 +139,13 @@ Each leaves main's behaviour unchanged.
 | 1b-1 | The reply target in `KeeperContinuation` and the input-turn waits; "answers nobody" in `leaveDriveOrFlow`; `endCore`'s rule for the waits left; the side row keyed by the attempt number. Calls only, so today's suites are its rows, plus k13's first half with a caller | who a flow answers |
 | 1b-2 | The join flow's first gate for the initialization, and the marks and the refusal count at the begin. Calls only; the holds stay where they are | 1b-1 |
 | 1b-3 | E by mail: `KeeperMail`'s guaranteed message, the reply type, the credit table and its three teardowns, ending J by identity, the match rule. J still arrives by call here, so `KeeperJoinCall` gains the start key E matches on (it has `routerAttempt` only today), and the rows post E for a called join. Rows k3 to k9, k11, k13, k14; j4, j6, q3-5, q3-7 | #1754, 1b-2 |
-| 1b-4 | J by mail: its begin, its accept, its answers. Rows k0, k1, k2, k10, k12, q3-6, and the suites through both entrances | 1b-3 |
+| 1b-4 | J by mail: its begin, its accept, its answers. Rows k0, k1, k2, k10, k12, q3-6. (The join suites through both entrances moved to 1c-3, below.) | 1b-3 |
 
 1b-3 has E by mail beside J by call, which #1746's rule forbids for a land in use (an end can overtake its join there). It is allowed only because nothing posts E in production until 1c. 1b-3's body says so.
 
 ## Probes
+
+**P2, every facade join sent as mail** (revision 0.5.1): [`Notes/plans/probes/2026-12-22-cut1-1b-keeper-side/P2-joins-by-mail.py`](probes/2026-12-22-cut1-1b-keeper-side/P2-joins-by-mail.py) and [output](probes/2026-12-22-cut1-1b-keeper-side/P2-joins-by-mail.out), run on macOS, debug. `joinReportingAdmission` posted a `KeeperAttemptJoin` and mapped the reply back to an outcome or an error; the begin step used the caller's own `KeeperJoinCall`, so the harness's marks stayed. `SwiftStateTreeTests` without `PrologueR2RowsTests` and `PrologueR3RowsTests`: 1924 tests, 24 rows red. `SwiftStateTreeTransportTests`: 1576 tests, 16 rows red. Each red row was put in its class above by its first failure's message, and two by reading the test; none showed a join lost, answered twice, or in another order.
 
 - [`Notes/plans/probes/2026-12-22-cut1-1b-keeper-side/P1-keeper.md`](probes/2026-12-22-cut1-1b-keeper-side/P1-keeper.md) and [output](probes/2026-12-22-cut1-1b-keeper-side/P1-keeper.out), run once at `d63669c38` (macOS, debug). It shows:
   - ending a join by `flowEnd(where:)` at its three waits: verified, as §2 says;
@@ -134,3 +164,7 @@ Probes: none — revision 0.3.1's settle finding is 1b-2's row `notSettledBetwee
 Probes: none — revision 0.4's claims are 1b-3's rows (`AttemptEndByMailTests`), each with a mutant.
 
 Probes: none — revision 0.4.1's match finding is quoted in 1b-3's pull request, and the type rules it out; the drain check was a temporary print, run once over both suites.
+
+Probes: none — revision 0.5.2's detach finding was run on `1e1eaf23f` (both of its cases inserted the player after the terminal reply) and is pinned by row `detachEndsMailedJoins`, with a mutant for each half.
+
+Probes: none — revision 0.5's claims are 1b-4's rows (`AttemptJoinByMailTests`, `JoinInitializationGateTests`), each with a mutant.
