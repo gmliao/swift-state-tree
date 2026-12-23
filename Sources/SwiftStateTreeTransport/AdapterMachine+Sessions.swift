@@ -347,33 +347,41 @@ extension AdapterSessions {
     /// In mail mode, the land's end for the attempts, in the step that ends the land for the
     /// adapter: an abandoned land's keeper hangs, so no reply will come to answer them. Nothing on
     /// a calls-mode land, and nothing the second time. The session's own record of each attempt goes
-    /// with the ledger's: from here a late insert finds no attempt to admit.
+    /// with the ledger's: from here a late insert finds no attempt to admit. A join admitted and not
+    /// flipped is marked failed here, so nothing flips it after its answer.
     mutating func endAttemptsForLand() -> AttemptCommands {
         guard mailMembership, !attempts.hasLandEnded else { return AttemptCommands() }
         var flipped: [UInt64: Epoch] = [:]
         var binds: [AttemptBind] = []
+        var failedFlips: [FailedFlip] = []
         for session in joinAttempts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard let attempt = joinAttempts.removeValue(forKey: session) else { continue }
             _ = apply(.releaseSlotIfUnused(attempt.requestedPlayer, endingAttemptOf: nil))
-            guard let slot = attempt.flippedSlot, case .admitted(let generation) = attempt.state else { continue }
+            guard case .admitted(let generation) = attempt.state else { continue }
+            guard let slot = attempt.flippedSlot else {
+                guard let join = joining[session], !join.inTurn.failed else { continue }
+                joining[session]?.inTurn.failed = true
+                failedFlips.append(FailedFlip(session: session, ticket: join.ticket))
+                continue
+            }
             flipped[attempt.startKey] = generation
             binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: false))
         }
-        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), binds: binds)
+        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), binds: binds, failedFlips: failedFlips)
     }
 
     /// The keeper's reply to one of a mail-mode attempt's messages (A3, A4): the ledger decides
     /// the answer, from flags read here, and J's reply also makes the session's writes that
     /// `decideJoinAnswer` makes in calls mode.
     ///
-    /// `connectionEnded`: the transport says the attempt's connection has ended (part of C). OPEN,
-    /// the maintainer's: how this step learns it. Until then nobody passes it.
+    /// It doesn't ask whether the connection has ended meanwhile (the maintainer, 2026-12-23): a join
+    /// answered then is bound like any other, and its disconnect, which always arrives, ends the member.
     ///
     /// An admission that isn't bound is undone in this step (`AttemptUndo`, carried out by the
     /// machine), and an end posted here goes with it: whoever posts an end unbinds the session from
     /// that entry in the same step. So the keeper's notice that the entry went, or a later listing,
     /// finds no session of it to close, in whatever order they come.
-    mutating func attemptReplied(_ token: UInt64, _ reply: KeeperAttemptReply, connectionEnded: Bool = false)
+    mutating func attemptReplied(_ token: UInt64, _ reply: KeeperAttemptReply)
         -> (commands: AttemptCommands, attempt: (session: SessionID, plain: JoinAttemptProjection)?, undo: AttemptUndo) {
         // Another attempt's record, or none: its writes were made when it ended.
         guard let use = attempts.use(of: token), use.conversation == .join,
@@ -381,7 +389,7 @@ extension AdapterSessions {
             return (AttemptCommands(effects: attempts.replied(token, reply)), nil, .none)
         }
         let session = use.sessionID
-        let closed = attempt.closed || attempt.admissionFoundConnectionEnded || connectionEnded
+        let closed = attempt.closed || attempt.admissionFoundConnectionEnded
         let flags = AttemptAnswerFlags(ticketCurrent: admissionIsCurrent(session, attempt), closed: closed,
                                        left: attempt.left, flipped: attempt.flippedSlot != nil)
         let slot = attempt.flippedSlot ?? joining[session]?.playerSlot ?? 0

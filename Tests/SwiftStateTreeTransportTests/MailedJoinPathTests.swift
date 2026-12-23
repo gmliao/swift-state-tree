@@ -219,17 +219,18 @@ struct MailedJoinPathTests {
         await f.keeper.forceShutdown()
     }
 
-    /// The adapter's land ends, for good or abandoned (its keeper hangs), while the keeper still has
-    /// the join. The caller is answered at once, and the keeper's late reply finds nothing and
-    /// changes only its counter. Mutants: the abandoned form answers nobody; the record stays.
-    @Test("a join in flight when the land ends is answered once, in both forms, and leaves nothing", arguments: [true, false])
-    func landEndsWithAJoinInFlight(permanent: Bool) async throws {
+    /// The adapter's land ends, for good or abandoned (its keeper hangs), or fails, before its
+    /// teardown, while the keeper still has the join. The caller is answered at once, and the
+    /// keeper's late reply finds nothing and changes only its counter. Mutants: the abandoned form
+    /// answers nobody; the failure leaves the attempts to the teardown; the record stays.
+    @Test("D2: a join in flight when the land ends or fails is answered once, and leaves nothing", arguments: LandEnding.allCases)
+    func landEndsWithAJoinInFlight(ending: LandEnding) async throws {
         let gate = TestGate()
         defer { gate.open() }
         let f = await MailPath(channel: .mail, joinGate: gate)
         let answer = Task { await f.joinBounded("p1", session: "s1") }
         try #require(await gate.waitForArrivals(1))
-        await f.adapter.endSessionTicketsForTeardown(permanent: permanent)
+        await ending.end(f.adapter)
         #expect(await answer.value == "threw landShuttingDown")
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
         #expect(await f.adapter.joinHostTablesForTesting() == "")
@@ -246,11 +247,11 @@ struct MailedJoinPathTests {
 
     #if DEBUG
     /// The join is admitted, and its reply waits in the adapter's mailbox when the land ends. The
-    /// teardown's entry takes the mailbox first, so the reply steps before the land's end: a flipped
+    /// teardown's entry takes the mailbox first, the failure's too, so the reply steps before the land's end: a flipped
     /// join is answered its success. One whose waiter failed is undone and waits for its end's
     /// reply, so the land's end answers it. Neither leaves its admission behind.
-    @Test("a join whose reply waits in the mailbox when the land ends is answered once and leaves nothing", arguments: [true, false], [true, false])
-    func replyWaitsAtTheLandsEnd(permanent: Bool, flips: Bool) async throws {
+    @Test("a join whose reply waits in the mailbox when the land ends is answered once and leaves nothing", arguments: LandEnding.allCases, [true, false])
+    func replyWaitsAtTheLandsEnd(ending: LandEnding, flips: Bool) async throws {
         let wake = TestGate()
         defer { wake.open() }
         let f = await MailPath(channel: .mail, floods: flips ? [] : ["s1"])
@@ -258,7 +259,7 @@ struct MailedJoinPathTests {
         let answer = Task { await f.joinBounded("p1", session: "s1") }
         try #require(await wake.waitForArrivals(1))
         #expect(await f.leftovers == "attempts 1, joining \(flips ? 0 : 1), records [\"open\"]", "control: the reply has stepped")
-        await f.adapter.endSessionTicketsForTeardown(permanent: permanent)
+        await ending.end(f.adapter)
         wake.open()
         #expect(await answer.value.hasPrefix(flips ? "joined p1 s1" : "threw landShuttingDown"))
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
@@ -267,6 +268,21 @@ struct MailedJoinPathTests {
         await f.keeper.forceShutdown()
     }
     #endif
+
+    /// The hand-off of a join the land's end answered before its flip: its waiter goes, told why;
+    /// another admission's waiter stays. Driven by hand: the keeper replies in the segment that
+    /// admits, so no entry of the adapter meets such a join.
+    @Test("the land's end fails the waiter of an admitted join that hasn't flipped, by its ticket", arguments: [true, false])
+    func landsEndFailsAnUnflippedWaiter(own: Bool) async throws {
+        let f = await MailPath(channel: .mail)
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined p1 s1"))
+        #expect(await f.joinBounded("p2", session: "s2").hasPrefix("joined p2 s2"))
+        let ticket = try #require(await f.adapter.sessionTicketForTesting(SessionID(own ? "s1" : "s2")))
+        await f.adapter.runOwed([.attempts(AttemptCommands(failedFlips: [FailedFlip(session: SessionID("s1"), ticket: ticket)]), undone: nil)])
+        #expect(await f.adapter.joinHostTablesForTesting() == "waiters \(own ? 1 : 2), joining 2")
+        await f.keeper.forceShutdown()
+    }
 
     /// The keeper's notice that the entry went is lost, the end's reply settles the record, and only
     /// then does the listing find the entry gone. Nothing is bound to it, so nothing is closed: not
@@ -327,6 +343,20 @@ struct MailedJoinPathTests {
         }
         #expect(wires[.mail] == wires[.calls])
         #expect(wires[.mail]?.contains(ErrorCode.joinEventOverflow.rawValue) == true, "\(wires)")
+    }
+}
+
+/// How the adapter learns that its land ends.
+enum LandEnding: CaseIterable, Sendable {
+    case permanent, abandoned, failure
+
+    fileprivate func end(_ adapter: TransportAdapter) async {
+        switch self {
+        case .permanent: await adapter.endSessionTicketsForTeardown(permanent: true)
+        case .abandoned: await adapter.endSessionTicketsForTeardown(permanent: false)
+        case .failure:
+            await adapter.landDidFail(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
+        }
     }
 }
 

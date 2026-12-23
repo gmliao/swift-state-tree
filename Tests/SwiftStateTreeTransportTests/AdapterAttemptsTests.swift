@@ -461,6 +461,26 @@ struct AdapterAttemptsTests {
         #expect(done.commands.binds.isEmpty)
     }
 
+    /// The land's end meets a join admitted and not flipped, with no reply yet: one answer, and the
+    /// join is failed in the same step, so nothing flips it afterwards. A flipped one keeps its
+    /// success. Mutant: the end doesn't mark it.
+    @Test("the land's end answers an admitted join and fails its flip", arguments: [true, false])
+    func landsEndFailsAnUnflippedAdmission(flipped: Bool) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        let ticket = try admit(&sessions, startKey: 1)
+        if flipped {
+            _ = sessions.apply(.noteFlippedSlot(s1, 4))
+            _ = sessions.apply(.flip(s1))
+        }
+        let ended = sessions.endAttemptsForLand()
+        #expect(answers(ended.effects) == [flipped ? .success(g1) : .landClosed])
+        #expect(ended.failedFlips == (flipped ? [] : [FailedFlip(session: s1, ticket: ticket)]))
+        #expect(sessions.joining[s1]?.inTurn.failed == (flipped ? nil : true))
+        #expect(sessions.joinAttempts.isEmpty && sessions.attempts.records.isEmpty)
+        #expect(sessions.endAttemptsForLand() == AttemptCommands(), "a second end answers nothing")
+    }
+
     enum UndoCase: CaseIterable { case waiterFailed, closed, closedAfterAFailure, bindingGone, noEntryNamed }
 
     /// Cell 7: the keeper's admission found the connection ended and refused. J's reply reads the

@@ -779,14 +779,15 @@ package struct AdapterMachine: FlowHost {
             return .count(endInboundQueue(s))
         case .landFailedEndsMembership:
             endMembershipForLand(&turn)
+            // From here nothing waits for that keeper, a join in flight included (O5).
+            endAttemptsForLand(&turn)
             drainLanes(&turn)
             releaseSettledWaits(&turn)
             return .done
         case let .teardownEnds(failing, permanent):
             if permanent { endMembershipForLand(&turn) }
             // Both forms, before the tickets go: every attempt in flight is answered here.
-            let ended = sessions.endAttemptsForLand()
-            if !ended.effects.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
+            endAttemptsForLand(&turn)
             _ = sessions.apply(.endAllTickets)
             endMembershipEpoch(&turn)
             lag.removeAll()
@@ -913,6 +914,16 @@ package struct AdapterMachine: FlowHost {
 }
 
 extension AdapterMachine {
+    /// The land's end for the attempts in flight (`AdapterSessions.endAttemptsForLand`), with the
+    /// flip timers of the waiters it failed.
+    mutating func endAttemptsForLand(_ turn: inout Turn<AdapterMachine>) {
+        let ended = sessions.endAttemptsForLand()
+        for flip in ended.failedFlips {
+            if let arm = flipArms.removeValue(forKey: flip.session), turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
+        }
+        if !ended.effects.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
+    }
+
     /// The step of the keeper's reply to an attempt's message (#546 cut 1, 1c-2): the ledger's
     /// answer, the undo of an admission that isn't bound, and, at an end's reply, the clear of a
     /// player with no session left. Everything it reads is in the model.

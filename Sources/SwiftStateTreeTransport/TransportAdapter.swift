@@ -302,6 +302,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 }
             case let .attempts(commands, undone):
                 if let undone { finishUndoneAdmission(undone) }
+                if !commands.failedFlips.isEmpty { failFlips(commands.failedFlips) }
                 for effect in commands.effects { runAttemptEffect(effect, binds: commands.binds) }
             case .landFailureClose(let plan):
                 // On this actor, so it starts after the caller's segment: the canceled joins and
@@ -7977,6 +7978,26 @@ extension TransportAdapter {
         Task {
             if dropped > 0 { self.logJoiningEventDrop(dropped, total: total) }
             failed?()
+        }
+    }
+
+    /// The flip waiters of joins the land's end answered. Nobody awaits one: the caller gets the
+    /// answer. The notify and the log have a task, as `finishUndoneAdmission`'s.
+    fileprivate func failFlips(_ flips: [FailedFlip]) {
+        var failed: [(session: SessionID, notify: () -> Void)] = []
+        for flip in flips {
+            guard let waiter = joinWaiters[flip.session], waiter.ticket == flip.ticket,
+                  let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
+            joinWaiters.removeValue(forKey: flip.session)
+            inTurnJoinFailures[.landClosed, default: 0] += 1
+            failed.append((flip.session, delivery.notify))
+        }
+        guard !failed.isEmpty else { return }
+        Task {
+            for join in failed {
+                join.notify()
+                self.logFailedJoin(join.session, reason: .landClosed)
+            }
         }
     }
 

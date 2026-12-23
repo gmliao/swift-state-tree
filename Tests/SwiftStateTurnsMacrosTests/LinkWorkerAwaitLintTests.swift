@@ -677,7 +677,7 @@ extension LinkWorkerAwaitLint {
         CommandKey(path: adapterPath, command: "disconnectsEnded"):
             CommandTasks(tasks: [], why: "#546 B3-1c PR 4 (plan D6): answers the callers' slots in the handoff; no task"),
         CommandKey(path: adapterPath, command: "attempts"):
-            CommandTasks(tasks: [], why: "#546 cut 1, 1c-2: posts the attempts' ends and answers their callers in the handoff; no task"),
+            CommandTasks(tasks: [], why: "#546 cut 1, 1c-2: posts the attempts' ends and answers their callers in the handoff; no task of its own (its launchers below name theirs)"),
         CommandKey(path: adapterPath, command: "landFailureClose"):
             CommandTasks(tasks: [["self.closeFailedSessions"]],
                          why: "#1312 M3 step 2: the one port the command exists for, the transport's 4016 closes; no adapter state after its await"),
@@ -705,6 +705,8 @@ extension LinkWorkerAwaitLint {
             "#1703 launches the keeper synchronously before returning the join start completion",
         Launcher(path: adapterPath, command: "attempts", callee: "finishUndoneAdmission"):
             "#546 1c-2: the host clean-up runs in the handoff; its one task writes the log lines and resumes the failed waiter, outside the core (C5)",
+        Launcher(path: adapterPath, command: "attempts", callee: "failFlips"):
+            "#546 1c-2: drops the waiters of joins the land's end answered; its one task resumes and logs them, outside the core (C5)",
         Launcher(path: adapterPath, command: "attempts", callee: "runAttemptEffect"):
             "#546 1c-2: posts ends and resumes callers in the handoff; its one task asks for the sync turn that flips a bound join, and nothing waits for it",
         Launcher(path: adapterPath, command: "flipTimedOut", callee: "waiter.settle"):

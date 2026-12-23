@@ -126,16 +126,25 @@ package struct AttemptBind: Sendable, Equatable {
     let requestSync: Bool
 }
 
-/// What a step of the attempts owes its host: the ledger's effects, in order, and each answered
-/// success's result.
+/// An admitted join the land's end answered before its flip: the admission whose waiter goes.
+@PlainData
+package struct FailedFlip: Sendable, Equatable {
+    let session: SessionID
+    let ticket: SessionTicket
+}
+
+/// What a step of the attempts owes its host: the ledger's effects, in order, each answered
+/// success's result, and the flip waiters the land's end failed, which go before the answers.
 @PlainData
 package struct AttemptCommands: Sendable, Equatable {
     package var effects: [AttemptEffect] = []
     package var binds: [AttemptBind] = []
+    package var failedFlips: [FailedFlip] = []
 
-    package init(effects: [AttemptEffect] = [], binds: [AttemptBind] = []) {
+    package init(effects: [AttemptEffect] = [], binds: [AttemptBind] = [], failedFlips: [FailedFlip] = []) {
         self.effects = effects
         self.binds = binds
+        self.failedFlips = failedFlips
     }
 }
 
