@@ -154,34 +154,35 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
     }
 
     #if DEBUG
-    /// Each session's last attempt mail on its way through the hold points (#546 cut 1, 1c-3).
-    private var attemptMail: [SessionID: (id: UInt64, task: Task<Void, Never>)] = [:]
+    /// The last attempt mail on its way through the hold points (#546 cut 1, 1c-3).
+    private var attemptMail: (id: UInt64, task: Task<Void, Never>)?
     private var lastAttemptMail: UInt64 = 0
 
     /// Tests with a hook installed: `post`s an attempt's mail once the hold at `point` lets it go,
-    /// where the call it replaces would hold (`.join`, `.leave`); nil: no hold of its own. The
-    /// mail of one session keeps its order, so an end never overtakes its join; other sessions' goes
-    /// on. Each session's mail has its own task: while a hook is installed, for any point, two
-    /// sessions' joins may reach the keeper in another order than they were posted, so a row that
-    /// needs that order lets the first one arrive before it sends the second. False, with nothing done, when no hook is installed: the caller posts.
-    func holdAttemptMail(of session: SessionID, at point: LandKeeperHoldPoint?, _ post: @escaping @Sendable () -> Void) -> Bool {
+    /// where the call it replaces would hold (`.join`, `.leave`); nil: no hold of its own. All of a
+    /// keeper's attempt mail is one chain, in the order it was posted, as one mailbox takes it. So
+    /// everything posted behind a held mail waits with it: a row that wants another session to go on
+    /// while a leave runs holds OnLeave's resolver instead. A held mail isn't in the mailbox yet; for
+    /// one that is posted and not taken, a row holds the mailbox's wakes. False, with nothing done,
+    /// when no hook is installed: the caller posts.
+    func holdAttemptMail(at point: LandKeeperHoldPoint?, _ post: @escaping @Sendable () -> Void) -> Bool {
         lock.withLock {
-            let before = attemptMail[session]?.task
+            let before = attemptMail?.task
             guard before != nil || installed.load(ordering: .acquiring) else { return false }
             lastAttemptMail += 1
             let id = lastAttemptMail, holds = stored
-            attemptMail[session] = (id, Task {
+            attemptMail = (id, Task {
                 await before?.value
                 if let point { await holds.at(point) }
                 post()
-                self.attemptMailPosted(session, id)
+                self.attemptMailPosted(id)
             })
             return true
         }
     }
 
-    private func attemptMailPosted(_ session: SessionID, _ id: UInt64) {
-        lock.withLock { if attemptMail[session]?.id == id { attemptMail[session] = nil } }
+    private func attemptMailPosted(_ id: UInt64) {
+        lock.withLock { if attemptMail?.id == id { attemptMail = nil } }
     }
     #endif
 

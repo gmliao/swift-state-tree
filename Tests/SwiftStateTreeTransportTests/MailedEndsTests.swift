@@ -317,6 +317,27 @@ struct MailedEndsTests {
         await f.keeper.forceShutdown()
     }
 
+    /// Two sessions' joins, the first held. In production both are in one mailbox, in the order the
+    /// adapter posted them, so the second can't pass. Mutant: one chain per session; it reaches the hold.
+    @Test("mail posted behind a held join waits behind it, another session's too")
+    func heldMailKeepsThePostsOrder() async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate(), port = AdapterTestPort(adapter: f.adapter)
+        defer { gate.open() }
+        await f.keeper.installHolds(HoldRegistry.at(.join) { await gate.arrive() })
+        let first = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        let posted = await port.attemptRequestsMade
+        let second = Task { await f.joinBounded("p2", session: "s2") }
+        try #require(await pollUntil { await port.attemptRequestsMade == posted + 1 }) // wall-clock: the count has no event to wait on
+        #expect(await !gate.waitForArrivals(2, within: .milliseconds(200)), "the second join passed the first") // wall-clock: a slow machine can only miss the mutant, never fail the row
+        gate.open()
+        #expect(await first.value.hasPrefix("joined"))
+        #expect(await second.value.hasPrefix("joined"))
+        #expect(await f.log == ["join p1", "join p2"])
+        await f.keeper.forceShutdown()
+    }
+
     /// The end is posted while its join is held. Mutant: the end isn't kept behind it; it finds
     /// nothing, and the join then lets in a session that is gone.
     @Test("an end posted while its join is held stays behind it")

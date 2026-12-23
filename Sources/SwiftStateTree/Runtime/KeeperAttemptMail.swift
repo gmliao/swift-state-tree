@@ -302,8 +302,7 @@ extension LandKeeper {
         }
         replies.register(reply)
         #if DEBUG
-        let (session, point) = mail.heldAt
-        if core.keeperHolds.holdAttemptMail(of: session, at: point, { core.post(guaranteed: mail) }) { return }
+        if core.keeperHolds.holdAttemptMail(at: mail.heldAt, { core.post(guaranteed: mail) }) { return }
         #endif
         core.post(guaranteed: mail)
     }
@@ -311,15 +310,15 @@ extension LandKeeper {
 
 #if DEBUG
 extension KeeperAttemptMail {
-    /// Its session, and the facade's hold point the call it replaces passes: a join's `.join`, a
+    /// The facade's hold point the call it replaces passes: a join's `.join`, a
     /// member's leave's `.leave`. By calls no leave is made for an entry the keeper removed itself,
     /// nor for a join that isn't in yet, so those ends pass none.
-    var heldAt: (SessionID, LandKeeperHoldPoint?) {
+    var heldAt: LandKeeperHoldPoint? {
         switch self {
-        case let .requested(join, _): return (join.attempt.sessionID, .join)
+        case .requested: return .join
         case let .ended(end, _):
-            guard case .entry = end.match, end.reason != .superseded, end.reason != .removedByHost else { return (end.sessionID, nil) }
-            return (end.sessionID, .leave)
+            guard case .entry = end.match, end.reason != .superseded, end.reason != .removedByHost else { return nil }
+            return .leave
         }
     }
 }
