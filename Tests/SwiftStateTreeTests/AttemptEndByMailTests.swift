@@ -26,6 +26,21 @@ private struct EndLeaveResolver: ContextResolver {
     static func resolve(ctx: ResolverContext) async throws -> Int { await EndGates.pass("leave \(ctx.landID)"); return 0 }
 }
 
+/// The resolvers' failure once their gate opens (`LandShape.resolversThrow`).
+private struct EndResolverError: Error, CustomStringConvertible {
+    var description: String { "the held resolver threw" }
+}
+
+private struct EndThrowingJoinResolver: ContextResolver {
+    typealias Output = Int
+    static func resolve(ctx: ResolverContext) async throws -> Int { await EndGates.pass("join \(ctx.landID)"); throw EndResolverError() }
+}
+
+private struct EndThrowingLeaveResolver: ContextResolver {
+    typealias Output = Int
+    static func resolve(ctx: ResolverContext) async throws -> Int { await EndGates.pass("leave \(ctx.landID)"); throw EndResolverError() }
+}
+
 @StateNodeBuilder
 private struct EndState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
@@ -45,6 +60,8 @@ private struct LandShape: Sendable {
     var joinResolver = false
     var canJoin = CanJoinShape.none
     var maxPlayers: Int?
+    /// The join's and the leave's resolvers throw once their gate opens.
+    var resolversThrow = false
 }
 
 private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
@@ -64,7 +81,12 @@ private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
                     return session.playerID.hasSuffix("0") ? .deny(reason: "tenth") : .allow
                 }
             }
-            if shape.joinResolver {
+            if shape.joinResolver, shape.resolversThrow {
+                // CanJoin's resolver, as the calls rows' (KeeperCoreDifferentialTests' "a cancel
+                // wins over a CanJoin resolver's error").
+                CanJoin(resolvers: EndThrowingJoinResolver.self) { _, _, _, _ in .allow }
+                OnJoin { (state: inout EndState, ctx: LandContext) in state.log.append("join \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)") }
+            } else if shape.joinResolver {
                 OnJoin(resolvers: EndJoinResolver.self) { state, _, ctx in
                     state.log.append("join \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)")
                 }
@@ -74,7 +96,9 @@ private func makeEndLand(_ shape: LandShape) -> LandDefinition<EndState> {
             if shape.leave == .plain {
                 OnLeave { (state: inout EndState, ctx: LandContext) in state.log.append("leave \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)") }
             }
-            if shape.leave == .resolver {
+            if shape.leave == .resolver, shape.resolversThrow {
+                OnLeave(resolvers: EndThrowingLeaveResolver.self) { state, _, ctx in state.log.append("leave \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)") }
+            } else if shape.leave == .resolver {
                 OnLeave(resolvers: EndLeaveResolver.self) { state, _, ctx in state.log.append("leave \(ctx.playerID.rawValue) \(ctx.clientID.rawValue)") }
             }
         }
@@ -220,6 +244,49 @@ struct AttemptEndByMailTests {
         #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
         #expect(await f.log() == ["join p1 c1", "leave p1 c1"])
         #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.rejoinReservations.isEmpty && $0.membership.joinAttempts.isEmpty })
+        await f.keeper.forceShutdown()
+    }
+
+    /// The mail counterpart of the calls row "a cancel wins over a CanJoin resolver's error"
+    /// (KeeperCoreDifferentialTests, Review on the 1c-3 plan): the end voided the join while its
+    /// CanJoin resolver was held, and the resolver's later throw changes nothing. Mutant: the
+    /// resolver's failure answers the join.
+    @Test("k4: an end wins over CanJoin's resolver's error: the resolver throws after the end, and the join stays voided")
+    func anEndWinsOverTheResolversError() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(joinResolver: true, resolversThrow: true), gate: gate)
+        let join = f.beginJoin("p1", "c1", 1)
+        try #require(await gate.waitForArrivals(1))
+        f.end("p1", "c1", 1, token: 7)
+        #expect(await f.replies.waitFor("7 voided"))
+        gate.open()
+        #expect(await EndFixture.answer(join) == "\(JoinError.landShuttingDown)", "the resolver's error answered the ended join")
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        #expect(await f.log().isEmpty)
+        #expect(f.replies.events == ["7 accepted", "7 voided"])
+        #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.joinAttempts.isEmpty })
+        await f.keeper.forceShutdown()
+    }
+
+    /// The mail counterpart of "a cancel wins over the kick's error": the rejoin is ended while
+    /// the kick's OnLeave resolver is held, and that resolver then throws. The rejoin stays voided,
+    /// and the old entry still leaves once. Mutant: the kick's failure answers the rejoin.
+    @Test("k4: an end at the takeover gate wins over the kick's error: the OnLeave resolver throws after the end, and the rejoin stays voided")
+    func anEndWinsOverTheKicksError() async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let f = try await EndFixture(LandShape(leave: .resolver, resolversThrow: true), gate: gate)
+        try await f.join("p1", "c1", 1)
+        let rejoin = f.beginJoin("p1", "c2", 2)
+        try #require(await gate.waitForArrivals(1))
+        f.end("p1", "c2", 2, token: 7)
+        #expect(await f.replies.waitFor("7 voided"))
+        gate.open()
+        #expect(await EndFixture.answer(rejoin) == "\(JoinError.landShuttingDown)", "the kick's error answered the ended rejoin")
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+        #expect(await f.log() == ["join p1 c1", "leave p1 c1"], "the old entry's OnLeave applies with its resolver's failure (#1326)")
+        #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.rejoinReservations.isEmpty && $0.membership.joinAttempts.isEmpty }, "a place stayed reserved")
         await f.keeper.forceShutdown()
     }
 

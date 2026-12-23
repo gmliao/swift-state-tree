@@ -210,6 +210,11 @@ extension LiveLandTurns {
         let cancellation = KeeperCallerCancellation()
         var call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
         call.routerAttempt = routerAttempt
+        #if DEBUG
+        if KeeperJoinEntrance.testDefault, attemptEnded == nil, inserted == nil, intake?.answerWork == nil {
+            return try await joinByMail(call)
+        }
+        #endif
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -513,7 +518,7 @@ extension LiveLandTurns {
 
     /// A join that returns without its input being taken (a failed initialization, a refused
     /// send): an attached harness's marks are set here, where the keeper refuses it (#1154 D3).
-    private func markJoinRefusedBeforeIntake(_ sessionID: SessionID) {
+    func markJoinRefusedBeforeIntake(_ sessionID: SessionID) {
         guard let marks = KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID) else { return }
         marks.taken()
         marks.replied()
