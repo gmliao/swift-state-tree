@@ -159,9 +159,19 @@ final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
         await router.waitForDisconnectForwardsForTesting()
     }
 
+    /// Every JoinResponse built from now on throws `error`.
+    func failJoinResponses(_ error: any Error) async {
+        await router.installJoinResponseEncoderForTesting { _ in throw error }
+    }
+
     /// The router's sessions step of a shutdown: every session's leave, then its close.
     func closeSessionsForShutdown(progress: ShutdownLeaveProgress) async {
         await router.closeSessionsForShutdown(progress: progress)
+    }
+
+    /// The router's sessions step of a land's stop, each closed with `close`.
+    func closeSessions(boundTo epoch: Epoch, with close: SessionClose) async {
+        await router.closeSessions(boundTo: epoch) { close }
     }
 
     /// The land the router bound `session` to.
