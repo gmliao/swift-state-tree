@@ -277,8 +277,9 @@ struct LandRouterJoinAttemptTests {
     }
 
     /// R3, #1714. The builder marks this attempt before reporting failure.
-    /// Hold the close so it cannot hide a second answer by removing the session.
-    @Test("A failed join emits no router frame while the 4016 close is held")
+    /// The router closes the session itself, before the failure's own close, by design (#1775): that
+    /// one is held here until the router has answered, and must then close nothing a second time.
+    @Test("A failed join emits no router frame, and the router's 4016 is the only close")
     func failedJoinBeforeFailureClose() async throws {
         enum EncodeError: Error { case failed }
         let h = try await AttemptHarness.make()
@@ -295,7 +296,7 @@ struct LandRouterJoinAttemptTests {
         try #require(await withinHangBound { await admission.value })
         await h.adapter.waitForOutboundIdleForTesting()
         await h.transport.flushSessionQueues()
-        #expect(await connection.closeCodes.isEmpty)
+        #expect(await connection.closeCodes == [4016], "the router's own close")
         #expect(await connection.frames.isEmpty)
         let attempt = await h.router.lastJoinAttempt
         let retry = try h.joinFrame("retry-held", player: "p2")
@@ -304,8 +305,10 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.lastJoinAttempt == attempt)
         close.open()
         try #require(await connection.waitUntilClosed())
+        try #require(await withinHangBound { await h.keeper.waitUntilDrained() }, "the failure's own close never returned")
         #expect(await connection.closeCodes == [4016])
         #expect(await connection.errorCodes.isEmpty)
+        #expect(await connection.frames.isEmpty)
     }
 
     @Test("A second join during the first is answered JOIN_IN_PROGRESS; the first completes alone")
