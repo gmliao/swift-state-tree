@@ -61,12 +61,12 @@ struct MailPath {
     let landID: String
 
     init(channel: MembershipChannel, refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], leaveGate: TestGate? = nil,
-         joinGate: TestGate? = nil, resolvesJoins: Bool = false, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
+         joinGate: TestGate? = nil, resolvesJoins: Bool = false, encodingConfig: TransportEncodingConfig? = nil, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
         landID = "mail-path:\(UUID().uuidString)"
         if let leaveGate { LeaveGates.set(leaveGate, landID) }
         if let joinGate { LeaveGates.set(joinGate, "join \(landID)") }
         keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, resolvesJoins: resolvesJoins || joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID, joinsThroughRouter: false, membershipChannel: channel) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID, encodingConfig: encodingConfig, joinsThroughRouter: false, membershipChannel: channel) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
         _ = await keeper.attachTransport(adapter)
         await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
     }
@@ -205,6 +205,25 @@ struct MailedJoinPathTests {
             #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined p1 s1"))
         }
         await f.keeper.forceShutdown()
+    }
+
+    /// With events merged into the state frame, a failed join's targeted events are in two places:
+    /// held for its flip, and still pending. Both are dropped with it, and counted. Mutant: the undo
+    /// counts the held ones only.
+    @Test("4a: the events a failed join drops are counted as by calls, held and pending", arguments: [
+        TransportEncodingConfig.json, TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack),
+    ])
+    func droppedEventsAreCounted(encoding: TransportEncodingConfig) async throws {
+        var dropped: [MembershipChannel: Int] = [:]
+        for channel in [MembershipChannel.calls, .mail] {
+            let f = await MailPath(channel: channel, floods: ["s1"], encodingConfig: encoding)
+            #expect(await f.joinBounded("p1", session: "s1") == "threw eventOverflow")
+            #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+            dropped[channel] = await f.adapter.eventsDroppedForJoiningSessions
+            await f.keeper.forceShutdown()
+        }
+        #expect(dropped[.mail] == dropped[.calls])
+        #expect(dropped[.mail] == 3, "\(dropped)")
     }
 
     /// Cell 2: the session is superseded between its admission and its answer, here from its own

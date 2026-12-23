@@ -7,7 +7,7 @@ import Foundation
 import SwiftStateTreeTestSupport
 import Testing
 
-private extension MailPath {
+extension MailPath {
     /// Holds `session`'s OnLeave resolver, or its OnJoin's.
     func hold(leaveOf session: String) -> TestGate {
         let gate = TestGate()
@@ -102,7 +102,8 @@ struct MailedEndsTests {
     #if DEBUG
     /// 5a, as the keeper runs it: the end waits in its mailbox behind more mail than one entry takes
     /// when OnJoin's resolver returns. The step of that result takes the whole mailbox (for a
-    /// failure's note), so the end still steps before the insert, and voids the join. That an
+    /// failure's note), so the end still steps before the insert, and voids the join. So does a join with
+    /// no resolver, taken in one wake with 200 mails and its end behind it (tried once). That an
     /// admission refuses an ended attempt, whatever the order, is `noAdmissionAfterTheEnd`'s.
     @Test("1b: an end behind 200 mails still comes before the insert")
     func disconnectBehindMuchMail() async throws {
@@ -239,6 +240,70 @@ struct MailedEndsTests {
         #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
         _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.lateReplies } == 1)
+        await f.keeper.forceShutdown()
+    }
+
+    /// r8. The keeper decides: the second join waits there for the first entry's leave. Calls mode
+    /// makes it wait on the session's lane. Mutant: the adapter refuses a start while an end is out.
+    @Test("r8: a join sent while the session's old entry is leaving is admitted after the leave", arguments: [MembershipChannel.calls, .mail])
+    func joinsAgainDuringTheLeave(channel: MembershipChannel) async throws {
+        let f = await MailPath(channel: channel)
+        #expect(await f.joinBounded("p1", session: "s1", generation: 1).hasPrefix("joined"))
+        let gate = f.hold(leaveOf: "s1")
+        defer { gate.open() }
+        let ended = Task { await f.disconnectBounded("s1") }
+        try #require(await gate.waitForArrivals(1))
+        let again = Task { await f.joinBounded("p1", session: "s1", generation: 2) }
+        #expect(await f.log == ["join p1"])
+        gate.open()
+        #expect(await ended.value == "ran")
+        #expect(await again.value.hasPrefix("joined p1 s1"))
+        #expect(await f.log == ["join p1", "leave p1", "join p1"])
+        #expect(await f.adapter.isJoined(sessionID: SessionID("s1")))
+        await f.keeper.forceShutdown()
+    }
+
+    /// G-J and r7's load: more joins, then more ends, than one release batch (64) or one entry's
+    /// mail (8). Mutant: a post is dropped.
+    @Test("100 joins at once, then 100 disconnects at once: each is answered, each player joins and leaves once")
+    func manyAtOnce() async throws {
+        let f = await MailPath(channel: .mail)
+        let joined = await withTaskGroup(of: String.self) { group in
+            for n in 0 ..< 100 { group.addTask { await f.joinBounded("p\(n)", session: "s\(n)") } }
+            return await group.reduce(into: 0) { if $1.hasPrefix("joined") { $0 += 1 } }
+        }
+        #expect(joined == 100)
+        let ran = await withTaskGroup(of: String.self) { group in
+            for n in 0 ..< 100 { group.addTask { await f.disconnectBounded("s\(n)") } }
+            return await group.reduce(into: 0) { if $1 == "ran" { $0 += 1 } }
+        }
+        #expect(ran == 100)
+        let log = await f.log
+        #expect(log.count == 200)
+        #expect(Set(log).count == 200, "a player joined or left twice")
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        #expect(await f.adapter.openDisconnects == 0)
+        #expect(await f.adapter.sessionsRead { $0.attempts.counts.lateReplies } == 0)
+        await f.keeper.forceShutdown()
+    }
+
+    /// The land ends while the start is in its ledger read: no record exists yet, and none is made.
+    /// Mutant: the start doesn't ask whether the attempts ended with the land; it stops the process.
+    @Test("a start before its commit when the land ends or fails is answered once and posts nothing", arguments: LandEnding.allCases)
+    func landEndsBeforeTheStart(ending: LandEnding) async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.joinStartEntry) { await gate.arrive() })
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        await ending.end(f.adapter)
+        gate.open()
+        // A failed land's start keeps its lane and is told to retry; a teardown ends it in its step.
+        #expect(await join.value == (ending == .failure ? "threw landShuttingDown" : "nil"))
+        #expect(await f.isEmpty())
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 0)
+        #expect(await f.log == [])
         await f.keeper.forceShutdown()
     }
 

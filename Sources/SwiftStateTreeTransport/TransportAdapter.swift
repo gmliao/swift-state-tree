@@ -3452,16 +3452,17 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     ) async throws -> JoinResult? {
         var arrivedKey: UInt64?
         if membershipChannel == .mail {
-            // Before every check that can refuse (O3): an end that came first is read here, and one
-            // that comes later finds the start's key.
+            // Before every check that can refuse (O3). The key first: an end that comes later finds
+            // it, also one that comes after this admission took its mark and was refused, or that
+            // end would write a mark nobody reads. Then an end that came first.
             await holds.at(.admitJoinEntry)
+            nextJoinStartKey += 1
+            arrivedKey = nextJoinStartKey
+            attemptEnd?.recordMembershipItemKey(nextJoinStartKey)
             if let joinAttempt, case .took(false)? = sessionsQuery("admitJoin", .admissionArrived(sessionID, attempt: joinAttempt)) {
                 staleJoinAttemptsRefused += 1
                 return nil
             }
-            nextJoinStartKey += 1
-            arrivedKey = nextJoinStartKey
-            attemptEnd?.recordMembershipItemKey(nextJoinStartKey)
         }
         // No member under the framework's own IDs (#1062), whatever built the session: the wire
         // paths checked the request already; a host's guest factory or a prebuilt session is

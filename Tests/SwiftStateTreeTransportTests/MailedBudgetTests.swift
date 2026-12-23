@@ -147,6 +147,24 @@ struct MailedBudgetTests {
         await f.keeper.forceShutdown()
     }
 
+    /// The budget's mark refused the admission, and the router removes the session before it has
+    /// handled that answer (Review). Mutant: the admission records its key only when it is let in;
+    /// the removal's mark stays for the land's life.
+    @Test("C5: an end after a marked admission was refused leaves no mark")
+    func removalAfterTheMarkedAdmission() async throws {
+        let f = await MailPath(channel: .mail)
+        let end = JoinAttemptEnd(), session = SessionID("s1"), client = ClientID("c-s1")
+        #expect(await f.adapter.answerJoinBudget(session, finalFrame: nil, attemptEnd: end, admissionInFlight: 3) == .ended)
+        let refused = try await f.adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p1", isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+            connectionGeneration: nil, joinResponse: testJoinResponseBuilder(landID: "mail-path"), joinAttempt: 3, joinDeadline: nil, attemptEnd: end)
+        #expect(refused == nil)
+        await f.adapter.onDisconnect(sessionID: session, clientID: client, generation: nil, endedAdmission: EndedAdmission(attempt: 3, end: end))
+        #expect(await f.adapter.sessionsRead { $0.endedBeforeAdmission.isEmpty })
+        #expect(await f.log == [])
+        await f.keeper.forceShutdown()
+    }
+
     /// C4b. The timer fires while the admitted join's answer is on its way to the router. Mutant: the
     /// expiry ends an admitted attempt.
     @Test("C4b: an admitted join isn't the budget's to end", arguments: [MembershipChannel.calls, .mail])
