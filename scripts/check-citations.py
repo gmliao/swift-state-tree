@@ -281,6 +281,7 @@ def self_test() -> bool:
             "    }\n"
             "}\n", encoding="utf-8")
         (root / "Tests/MT/FlowTests.swift").write_text("struct FlowCommitTests {}\n", encoding="utf-8")
+        # ci-prose: fixtures begin
         doc = root / "Notes/design/index.md"
         head = MARKER + "\n- **Flow** `Sources/M/Flow.swift`\n\n"
 
@@ -289,7 +290,6 @@ def self_test() -> bool:
             subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
             return check(root)
 
-        # ci-prose: fixtures begin
         expect("unique token", run("| F1 | Flow: `for command in owes` | `FlowCommitTests` |\n"), [])
         expect("scoped token", run("Flow: `settle` › `dropStaging()`\n"), [])
         expect("path citation", run("`Sources/M/Flow.swift`: `a link body's writes`\n"), [])
