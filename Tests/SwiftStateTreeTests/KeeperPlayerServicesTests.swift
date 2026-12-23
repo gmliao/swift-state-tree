@@ -216,14 +216,12 @@ struct KeeperPlayerServicesTests {
     func sessionJoinRollback() async throws {
         let land = try await makeHarness("ps-session-rollback")
         // The resolver's own error, so a join that fails before its insert doesn't pass.
-        let error = await #expect(throws: (any Error).self) {
+        let error = await joinFailure {
             _ = try await land.join(player.rawValue, client: "c1", verified: true, services: services("fail"))
         }
-        guard case let .resolverFailed(_, underlying)? = error as? ResolverExecutionError else {
-            Issue.record("expected the OnJoin resolver's failure, got \(String(describing: error))")
-            return
-        }
-        #expect(underlying is PlayerServicesJoinRefused)
+        expectJoinEnded(error, .refused(containing: "failed: \(PlayerServicesJoinRefused())", byCalls: {
+            if case let .resolverFailed(_, underlying)? = $0 as? ResolverExecutionError { underlying is PlayerServicesJoinRefused } else { false }
+        }))
         let generations = await land.keeper.playerServiceGenerationsForTesting()
         #expect(generations.players.isEmpty)
         #expect(generations.services == generations.players)

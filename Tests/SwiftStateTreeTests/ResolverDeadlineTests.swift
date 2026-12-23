@@ -276,10 +276,13 @@ private let generous = Duration.seconds(30)
 /// The deadline for operations stuck on purpose.
 private let short = Duration.milliseconds(20)
 
-/// Whether `error` is a resolver timeout naming `resolver`.
+/// Whether `error` is a resolver timeout naming `resolver` alone: by calls the error itself, by mail its
+/// text, which a mailed join's reply carries in its place (#546 cut 1, 1c-3).
 private func isTimeout(_ error: any Error, naming resolver: String) -> Bool {
-    guard case .timedOut(let names, _)? = error as? ResolverExecutionError else { return false }
-    return names == [resolver]
+    let end = ExpectedJoinEnd.refused(containing: "Resolvers timed out after", byCalls: {
+        if case .timedOut(let names, _)? = $0 as? ResolverExecutionError { names == [resolver] } else { false }
+    })
+    return joinEndMismatch(error, end) == nil && "\(error)".hasSuffix(" seconds: \(resolver)")
 }
 
 @Suite("Resolver deadline", .timeLimit(.minutes(2)))
@@ -345,8 +348,8 @@ struct ResolverDeadlineTests {
     func timedOutResolverIsCancelled() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
-        _ = await withDeadline(short, metrics: metrics) {
-            await #expect(throws: ResolverExecutionError.self) { try await join(keeper, "sleep-2") }
+        await withDeadline(short, metrics: metrics) {
+            expectJoinEnded(await joinFailure { try await join(keeper, "sleep-2") }, .refused(containing: "Resolvers timed out after", byCalls: { $0 is ResolverExecutionError }))
         }
         try await expectAbandoned(keeper, .onJoin, 0)
         #expect(metrics.snapshot.abandoned == 0)
@@ -369,21 +372,17 @@ struct ResolverDeadlineTests {
         let transport = DestroyRecorder()
         let clock = HeldTurnClock()
         let keeper = onHeldClock(clock) { makeKeeper(destroyWhenEmpty: true, transport: transport) }
-        try await withDeadline(.zero, metrics: ResolverDeadlineMetrics()) {
-            do {
+        await withDeadline(.zero, metrics: ResolverDeadlineMetrics()) {
+            let error = await joinFailure {
                 if throughSession {
                     try await joinThroughSession(keeper, "fail-4")
                 } else {
                     try await join(keeper, "fail-4")
                 }
-                Issue.record("Expected the resolver's error")
-            } catch {
-                guard case .resolverFailed(let name, _)? = error as? ResolverExecutionError else {
-                    Issue.record("Unexpected error: \(error)")
-                    return
-                }
-                #expect(name == "DeadlineJoinResolver")
             }
+            expectJoinEnded(error, .refused(containing: "Resolver 'DeadlineJoinResolver' failed", byCalls: {
+                if case .resolverFailed(let name, _)? = $0 as? ResolverExecutionError { name == "DeadlineJoinResolver" } else { false }
+            }))
         }
         #expect(await keeper.playerCount() == 0, "the inserted player is removed")
         // Fire the deadline the failed attempt left behind.
@@ -426,7 +425,7 @@ struct ResolverDeadlineTests {
         #expect(await keeper.playerCount() == 1)
     }
 
-    @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang")
+    @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k3, j3: an end voids a join parked for its tick, before any tick\""))
     func callerCancelledBeforeTheRace() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()

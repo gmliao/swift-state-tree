@@ -290,6 +290,28 @@ jobs:
         scripts/check-test-run.sh "$log" "Tests, per-player sync tables off"
       timeout-minutes: 40
 
+    # The keeper's suites once more with the keeper's own joins by mail (#546 cut 1, 1c-3): a row that
+    # holds only by calls says so with `.callsOnly(reason)`. The pin row is skipped in a run by calls,
+    # so the step fails when the run had no tests or wasn't by mail.
+    - name: Tests, the keeper's joins by mail
+      id: keeper_mail
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash
+      env:
+        SST_MEMBERSHIP_CHANNEL: "mail"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/keeper-by-mail.log"
+        swift test --skip-build --filter 'SwiftStateTreeTests\.' 2>&1 | tee "$log" \
+          || { echo "::error title=Tests, the keeper's joins by mail::the tests failed"; exit 1; }
+        pin="this process runs by mail"
+        if ! grep -qF "✔ Test \"$pin" "$log"; then
+          echo "::error title=Tests, the keeper's joins by mail::the test \"$pin\" did not pass: the run wasn't by mail"
+          exit 1
+        fi
+        scripts/check-test-run.sh "$log" "Tests, the keeper's joins by mail"
+      timeout-minutes: 20
+
     # The wall-clock tests, each in a process of its own: beside the parallel suite, CPU-heavy
     # neighbours can starve them. The cadence smoke runs once (it runs both sync paths itself,
     # `inTurn: [true, false]`); the turn core's stop tests run their four paths (#1076) and the
@@ -356,6 +378,7 @@ jobs:
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
         TABLES_OFF_OUTCOME: ${{ steps.sync_tables_off.outcome }}
         PER_PLAYER_OFF_OUTCOME: ${{ steps.per_player_off.outcome }}
+        KEEPER_MAIL_OUTCOME: ${{ steps.keeper_mail.outcome }}
         DETERMINISM_TRACE_OUTCOME: ${{ steps.determinism_trace.outcome }}
       run: |
         row() {
@@ -383,6 +406,7 @@ jobs:
           row "Tests" "$TESTS_OUTCOME" tests
           row "Tests, sync tables off" "$TABLES_OFF_OUTCOME" sync-tables-off
           row "Tests, per-player sync tables off" "$PER_PLAYER_OFF_OUTCOME" per-player-sync-tables-off
+          row "Tests, the keeper's joins by mail" "$KEEPER_MAIL_OUTCOME" keeper-by-mail
           row "Run wall-clock tests: cadence smoke" "$(invocation wall-clock)" wall-clock
           row "Run wall-clock tests: turn core stops (#1076)" "$(invocation wall-clock-fairness)" wall-clock-fairness
           row "Run wall-clock tests: worker chain stop (#1074)" "$(invocation wall-clock-launch-yield)" wall-clock-launch-yield
