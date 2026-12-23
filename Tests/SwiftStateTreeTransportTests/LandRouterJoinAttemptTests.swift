@@ -247,26 +247,6 @@ private struct AttemptHarness {
 
 @Suite("LandRouter: one join attempt at a time, no ghost join (#97, #99)", .joinBudgetOff)
 struct LandRouterJoinAttemptTests {
-    /// PROBE (C6 of the S0 grouping, Review): a join through the router whose first view
-    /// doesn't encode, in either mode. Prints every frame and the close codes: does a "Land is
-    /// shutting down, retry" answer come before the 4016? Not a row: one cloud run in each mode.
-    @Test("PROBE C6: a routed join whose first view doesn't encode: every frame and the close")
-    func probeUnencodableFirstViewThroughTheRouter() async throws {
-        let h = try await AttemptHarness.make()
-        let session = SessionID("c6-probe")
-        let connection = await h.connect(session)
-        await h.adapter.setSyncEncodeFaultForTesting { $0 == PlayerID("p1") }
-        await h.router.onMessage(try h.joinFrame("c6", player: "p1"), from: session)
-        let closed = await connection.waitUntilClosed()
-        await h.adapter.waitForOutboundIdleForTesting()
-        await h.transport.flushSessionQueues()
-        let mode = MembershipChannel.environmentDefault
-        print("PROBE C6 mode=\(mode) closed=\(closed) closeCodes=\(await connection.closeCodes) errorCodes=\(await connection.errorCodes) failure=\(String(describing: h.keeper.failure?.kind))")
-        for (index, frame) in await connection.frames.enumerated() {
-            print("PROBE C6 mode=\(mode) frame[\(index)] \(String(decoding: frame, as: UTF8.self).prefix(400))")
-        }
-    }
-
     @Test("A throwing JoinResponse builder fails the land before OnJoin and never falls back")
     func throwingJoinResponse() async throws {
         enum EncodeError: Error { case failed }
