@@ -1300,7 +1300,7 @@ struct DisconnectPermanentEndTests {
     /// was queued behind the held leave keeps its place, and its budget can run out there. The
     /// router ends the attempts of the sessions it took (`removeSession`) before it closes them:
     /// their expiry finds nothing to do. A live attempt's expiry ends the start, once.
-    @Test("a join budget that runs out between the failure's notice and the destroy: nothing for an attempt the router ended; a live one ends once", arguments: [true, false])
+    @Test("a join budget that runs out between the failure's notice and the destroy: nothing for an attempt the router ended; a live one ends once", .callsOnly("a start queued behind its session's leave, which by mail holds no lane; by mail, MailedEndsTests \"a budget that runs out between the land's failure and its destroy ends the start, once\" (a live attempt; the router doesn't ask for a session it removed)"), arguments: [true, false])
     func budgetExpiresAfterTheLandFailed(routerEnded: Bool) async throws {
         let f = await RegisterSessionFixture()
         let (leave, disconnect) = try await heldLeave(f)
