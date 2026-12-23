@@ -78,6 +78,7 @@ private final class LoopBlocker: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
 
     init(_ loop: EventLoop) {
+        // blocking-wait: own thread (the NIO test event loop's queue)
         loop.execute { [semaphore] in semaphore.wait() }
     }
 

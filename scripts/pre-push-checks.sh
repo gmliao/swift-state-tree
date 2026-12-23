@@ -27,6 +27,14 @@
 #   timelimit-hangbound  scripts/check-timelimit-hangbound.py --self-test, then Tests: every
 #               `.timeLimit` is longer than the largest hang bound (60 s, read from its source), so a
 #               wait's named failure doesn't race "Time limit was exceeded" (#1105)
+#   citations   scripts/check-citations.py --self-test, then the checked documents: each citation's
+#               token occurs once in its file or scope, and no line numbers (#1720) (CI: lints ›
+#               Citations; plan-index.yml › citations)
+#   blocking-waits  scripts/check-blocking-waits.py --self-test, then Tests: no semaphore wait,
+#               usleep or Thread.sleep outside a `blocking-wait:` marker (an exit-test child, a
+#               thread the test owns) or scripts/blocking-waits-baseline.txt, which only shrinks:
+#               a blocked pool thread can starve the work it waits for (#1721) (CI: lints ›
+#               Blocking waits)
 #   turns-doc-blocks  scripts/check-turns-doc-blocks.py --self-test, then the repository: every
 #               Swift block of the Turns docs appears in a tested file, the comparison
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
@@ -432,6 +440,8 @@ run keeper-entry keeper_entry
 run order-proxies bash -c 'python3 -I scripts/check-order-proxies.py --self-test && python3 -I scripts/check-order-proxies.py'
 run debug-only-uses bash -c 'python3 -I scripts/check-debug-only-uses.py --self-test && python3 -I scripts/check-debug-only-uses.py'
 run timelimit-hangbound bash -c 'python3 -I scripts/check-timelimit-hangbound.py --self-test && python3 -I scripts/check-timelimit-hangbound.py'
+run citations bash -c 'python3 -I scripts/check-citations.py --self-test && python3 -I scripts/check-citations.py'
+run blocking-waits bash -c 'python3 -I scripts/check-blocking-waits.py --self-test && python3 -I scripts/check-blocking-waits.py'
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
 run unordered-iteration bash -c 'python3 -I scripts/check-unordered-iteration.py --self-test && python3 -I scripts/check-unordered-iteration.py'

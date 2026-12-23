@@ -10,6 +10,8 @@
 # trigger, so a lessons-only change runs it too. These scripts read prose (Notes/**) and say so with
 # `ci-prose: workflow plan-index.yml`: this workflow isn't heavy and isn't filtered by
 # scripts/ci-prose-paths.txt (check-prose-readers.py checks both).
+# The citations job runs scripts/check-citations.py: a change to Notes/design/engine-contracts.md
+# alone is prose, which Swift Build & Test skips, so its citations are checked here (#1720).
 name: Plan index
 
 on:
@@ -25,6 +27,8 @@ on:
       - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
+      - "Notes/design/**"
+      - "scripts/check-citations.py"
       - ".github/workflows/plan-index.yml"
   pull_request:
     branches: [ "main", "exp/**" ]
@@ -38,6 +42,8 @@ on:
       - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
+      - "Notes/design/**"
+      - "scripts/check-citations.py"
       - ".github/workflows/plan-index.yml"
 
 # As in the push workflows: a new push to a pull request cancels its run still in progress, and
@@ -60,6 +66,18 @@ jobs:
         scripts/check-plan-index.sh --self-test
         scripts/check-plan-index.sh
         python3 -I scripts/plans-index.py --self-test
+
+  # A checked document's citations (#1720). A source change runs the same check in Swift Build &
+  # Test's lints; a change to the document alone is prose, which that workflow skips.
+  citations:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    - name: Each citation's token occurs once in its file
+      run: |
+        python3 -I scripts/check-citations.py --self-test
+        python3 -I scripts/check-citations.py
 
   solutions-index:
     runs-on: ubuntu-22.04

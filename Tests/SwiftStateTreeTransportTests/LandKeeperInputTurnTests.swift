@@ -186,13 +186,21 @@ private actor InputTurnTransport: Transport {
     }
 }
 
-/// Blocks the calling thread until `condition` holds or `timeout` passes (inside a probe).
-private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () -> Bool) {
+/// Blocks the calling thread until `condition` holds or `timeout` passes (inside a probe); false
+/// when the bound was hit, which the caller fails the row on.
+///
+/// It blocks the keeper's cooperative-pool thread while it waits for a Task, which needs a
+/// second pool thread: with one (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`) the bound is hit and
+/// the row fails instead of going on without the input it needs (#1721; listed in
+/// scripts/blocking-waits-baseline.txt). The keeper has no synchronous input post a probe could
+/// use instead.
+private func blockUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) -> Bool {
     let deadline = ContinuousClock.now + timeout
     // wall-clock: a keeper probe blocks its own thread; the late intake is logged only after the turn (#1304), so no event exists to wait on yet
     while !condition() && ContinuousClock.now < deadline {
         usleep(100)
     }
+    return condition()
 }
 
 /// An ordered, thread-safe log.
@@ -425,6 +433,7 @@ struct LandKeeperInputTurnTests {
         let spawned = InputTurnSwitch()
         let started = InputTurnSwitch()
         let late = InputTurnSwitch()
+        let gaveUp = InputTurnSwitch()
         let log = f.log
         await f.keeper.setInTurnProbeForTesting { label in
             log.append(label)
@@ -435,8 +444,11 @@ struct LandKeeperInputTurnTests {
                 _ = try? await f.add(99)
                 late.set(true)
             }
-            // The task enqueues its job while this turn runs.
-            blockUntil { started.isOn }
+            // The task enqueues its job while this turn runs. Its arrival in the keeper's queue
+            // can't be seen from here (an actor's job queue has no read), so the 5 ms after its
+            // start stays, the row's one timing assumption: an input that arrives after the drain
+            // fails "one drain", but one that arrives between its turns passes unnoticed.
+            if !blockUntil({ started.isOn }) { gaveUp.set(true) }
             usleep(5_000)
         }
         let before = f.log.snapshot.count
@@ -451,6 +463,7 @@ struct LandKeeperInputTurnTests {
             // wall-clock: the late intake has no off-keeper event to wait on (#1304); bounded by 400 rounds
             try await safeTaskSleep(for: .milliseconds(5))
         }
+        #expect(!gaveUp.isOn, "the late input's task never started while the turn ran: it needs a second pool thread (#1721)")
         #expect(started.isOn && late.isOn)
         let entries = Array(f.log.snapshot.dropFirst(before))
         let sizes = entries.compactMap { $0.hasPrefix("input-batch-") ? Int($0.dropFirst("input-batch-".count)) : nil }
