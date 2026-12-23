@@ -1035,7 +1035,7 @@ struct LandFailureCloseHeldLeaveTests {
         try await awaitDestroy(land.keeper, land.log)
         #expect(await withinHangBound { await leaving.value }, "the leaver's disconnect never returned; while held: \(whileHeld)")
         #expect(await withinHangBound { await land.router.waitForDisconnectForwardsForTesting() }, "a forwarded disconnect never returned; while held: \(whileHeld)")
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "a leave's owed work never ended; while held: \(whileHeld)")
+        #expect(await withinHangBound { await port.waitForEndsAnswered() }, "a leave's owed work never ended; while held: \(whileHeld)")
         #expect(await !port.answers(of: slots).contains("pending"), "the leaver's caller has no answer; while held: \(whileHeld)")
         #expect(await port.disconnectAnswers.isEmpty, "a disconnect's caller is still waiting; while held: \(whileHeld)")
         #expect(await land.adapter.membershipLanesForTesting().allFree)

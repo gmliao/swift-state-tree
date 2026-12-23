@@ -1227,7 +1227,7 @@ struct DisconnectPermanentEndTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree, "an owner or a queue outlived the permanent end")
         #expect(await port.leaveWork == 1, "A's task ended before its leave returned")
         leave.open()
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "A's owed work never ended")
+        #expect(await withinHangBound { await port.waitForEndsAnswered() }, "A's owed work never ended")
         #expect(await f.adapter.membershipLanesForTesting().allFree, "A's late completion took or granted a lane")
         #expect(await port.disconnectsDecided == 1)
     }
@@ -1260,7 +1260,7 @@ struct DisconnectPermanentEndTests {
         #expect(atEnd.sessions.isEmpty && atEnd.land.isFree, "a lane entry outlived the permanent end: \(atEnd)")
         #expect(await port.disconnectsDecided == 1, "B's disconnect decided after the permanent end")
         leave.open()
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await f.keeper.currentState().joins == joinsBefore, "the start reached the keeper")
         #expect(await port.disconnectsDecided == 1)
         let afterLeave = await f.adapter.membershipLanesForTesting()
@@ -1314,7 +1314,7 @@ struct DisconnectPermanentEndTests {
         #expect(await f.adapter.membershipLanesForTesting().sessions.isEmpty, "a lane entry outlived the land")
         #expect(await port.membershipEndSteps == 1)
         leave.open()
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
     }
 
     @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing")
@@ -1338,7 +1338,7 @@ struct DisconnectPermanentEndTests {
         #expect(await port.disconnectsDecided == decided)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
         leave.open()
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
     }
 
     @Test("D18e: at the permanent end with .leaving owning .membership, the queued disconnect returns once and the late completion grants nothing")
@@ -1354,7 +1354,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await queued.value }, "B's caller didn't return at the permanent end")
         #expect(await withinHangBound { await disconnect.value })
         leave.open()
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await port.disconnectsDecided == 1, "the late completion granted B's disconnect")
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
@@ -1373,7 +1373,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await disconnect.value }, "A's caller never returned")
         #expect(await withinHangBound { await port.waitForDisconnectsDecided(2) }, "B didn't run after A's leave")
         #expect(await withinHangBound { await queued.value }, "B's caller never returned")
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await f.keeper.currentState().leaves == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
@@ -1386,7 +1386,7 @@ struct DisconnectPermanentEndTests {
         await f.adapter.onLandDestroyed()
         #expect(await port.membershipEnded)
         #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }, "the late disconnect's caller didn't return")
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await !f.adapter.isJoined(sessionID: s1), "the late disconnect left the session joined")
         #expect(await f.adapter.membershipSessionIDs(for: p1).isEmpty, "the late disconnect left the player's session map")
         #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the late disconnect left the player's state (#1740 s1)")
@@ -1445,7 +1445,7 @@ struct DisconnectPermanentEndTests {
         await f.adapter.onLandDestroyed()
         entry.open()
         #expect(await withinHangBound { await disconnect.value })
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(flipEnds.all == ["failure(disconnected)"], "the prepared failure wasn't notified once: \(flipEnds.all)")
         #expect(await f.adapter.inTurnJoinFailures == [.disconnected: 1])
     }
@@ -1495,17 +1495,17 @@ struct DisconnectPermanentEndTests {
         let port = AdapterTestPort(adapter: f.adapter)
         try await f.libraryJoin(s1, c1, as: p1)
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "the joined disconnect's work never ended")
+        #expect(await withinHangBound { await port.waitForEndsAnswered() }, "the joined disconnect's work never ended")
         #expect(await port.disconnectsDecided == 1)
         #expect(await f.keeper.currentState().leaves == 1)
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
         await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() }, "the playerless disconnect's work never ended")
+        #expect(await withinHangBound { await port.waitForEndsAnswered() }, "the playerless disconnect's work never ended")
         #expect(await port.disconnectsDecided == 2)
         #expect(await f.keeper.currentState().leaves == 1, "a playerless disconnect ran OnLeave")
         // A second disconnect of the ended session: the older connection's (no client left).
         await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 }
@@ -1588,7 +1588,7 @@ struct DisconnectFlowRowsTests {
         let port = AdapterTestPort(adapter: f.adapter)
         try await f.libraryJoin(session, c1, as: p1)
         #expect(await withinHangBound { await f.adapter.onDisconnect(sessionID: session, clientID: c1) }, "the caller never returned")
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await f.keeper.currentState().leaves == 1, "OnLeave didn't apply once with its resolver's failure")
         #expect(await f.adapter.membershipLanesForTesting().allFree, "a failed leave kept its lanes")
         #expect(await f.adapter.getPlayerSlot(for: p1) == nil, "the failed leave's clear didn't run")
@@ -1621,7 +1621,7 @@ struct DisconnectFlowRowsTests {
         leave.open()
         try #require(await withinHangBound { _ = await disconnect.value }, "the cancelled caller never returned")
         #expect(await disconnect.value == 1, "the cancelled caller returned before the completion")
-        #expect(await withinHangBound { await port.waitForLeaveWorkDone() })
+        #expect(await withinHangBound { await port.waitForEndsAnswered() })
         #expect(await f.keeper.currentState().leaves == 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }

@@ -327,6 +327,9 @@ package struct AdapterAttempts: Sendable {
         records[sessionID]?.contains { $0.startKey == startKey && $0.endToken != nil } ?? false
     }
 
+    /// Whether any session has an E out (#546 1c-3, `AdapterTestPort.waitForEndsAnswered`).
+    package var hasEndOut: Bool { records.values.contains { $0.contains { $0.endOut } } }
+
     /// The ends a disconnect of `sessionID` waits for: every E out on the session's records.
     package func endTokens(of sessionID: SessionID) -> [UInt64] {
         (records[sessionID] ?? []).compactMap { $0.endOut ? $0.endToken : nil }

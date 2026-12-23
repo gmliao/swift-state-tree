@@ -22,11 +22,28 @@ private func makeAdapter() -> TransportAdapter {
 
 @Suite("#546 1c-2: the membership channel", .timeLimit(.minutes(2)))
 struct MembershipChannelTests {
-    @Test("an adapter is in calls mode unless its creator's task asks for mail")
-    func defaultIsCalls() {
-        #expect(makeAdapter().membershipChannel == .calls)
-        let mail = MembershipChannel.$testDefault.withValue(.mail) { makeAdapter() }
-        #expect(mail.membershipChannel == .mail)
-        #expect(makeAdapter().membershipChannel == .calls, "the task's mode leaked past its scope")
+    @Test("an adapter has the process's mode unless its creator's task picks one")
+    func defaultIsTheProcesss() {
+        let process = MembershipChannel.environmentDefault
+        let other: MembershipChannel = process == .calls ? .mail : .calls
+        #expect(makeAdapter().membershipChannel == process)
+        let picked = MembershipChannel.$testDefault.withValue(other) { makeAdapter() }
+        #expect(picked.membershipChannel == other)
+        #expect(makeAdapter().membershipChannel == process, "the task's mode leaked past its scope")
+    }
+
+    /// The pin of the mail-mode CI step (#546 1c-3): the step fails when this row didn't run.
+    @Test("the process's mode (SST_MEMBERSHIP_CHANNEL) reaches a direct adapter, a LandManager's and one made in a detached task")
+    func processModeReachesEveryAdapter() async {
+        let process = MembershipChannel.environmentDefault
+        #expect(makeAdapter().membershipChannel == process, "a direct adapter")
+        let manager = LandManager<ChannelState>(
+            landFactory: { id in Land(id.stringValue, using: ChannelState.self) { Rules {} } },
+            initialStateFactory: { _ in ChannelState() }
+        )
+        let managers = await manager.membershipChannel
+        #expect(managers == process, "a LandManager")
+        let detached = await Task.detached { makeAdapter().membershipChannel }.value
+        #expect(detached == process, "an adapter made in a detached task")
     }
 }

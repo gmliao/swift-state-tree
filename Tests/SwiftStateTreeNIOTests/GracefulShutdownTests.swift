@@ -2289,7 +2289,7 @@ struct FailedLandHeldLeaveTests {
         gate.open()
         try #require(await bounded { await waitForLateFlowResults(core) } != nil, "the late result was never taken")
         // The adapter's own work for the leave ends on another path than the keeper's worker.
-        try #require(await bounded { await port.waitForLeaveWorkDone() } != nil, "the adapter's work for the leave never ended")
+        try #require(await bounded { await port.waitForEndsAnswered() } != nil, "the adapter's work for the leave never ended")
         #expect(await keeper.testPort.flowLateTables().lateUnmatched == 0)
         #expect(events.all == ["finalize"], "the late leave ran a handler")
         #expect(await keeper.currentState().players == players, "the late leave wrote the state")
