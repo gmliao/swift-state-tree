@@ -125,6 +125,35 @@ struct FailedLandJoinCloseTests {
         #expect(await f.adapter.joinHostTablesForTesting() == "")
     }
 
+    /// The join was answered, its flip held, when a final frame closed the session; the writer still has
+    /// that frame. Then the land fails and is abandoned, which ends the flip. Mutant: the session's ended
+    /// mark isn't read where the teardown fails the flip; the router's 4016 comes before the frame.
+    @Test("closed by a final frame before the flip, then the failed land is abandoned: the frame and its close, no 4016",
+          arguments: [MembershipChannel.calls, .mail])
+    func closedBeforeTheFlip(channel: MembershipChannel) async throws {
+        let f = try await Fixture(channel)
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let call = try await f.join()
+        try #require(await withinHangBound { await call.value })
+        #expect(await f.client.events == [], "control: the join flipped")
+        let writer = TestGate(), close = TestGate()
+        defer { writer.open(); close.open() }
+        AdapterTestPort.holdWriter(await f.adapter.outboundWriter) { await writer.arrive() }
+        try #require(await writer.waitForArrivals(1))
+        await f.adapter.sendFinalFrameAndClose(Data("last".utf8), kind: .text, to: SessionID("s1"))
+        await f.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
+        await f.fail()
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        await f.adapter.endSessionTicketsForTeardown(permanent: false)
+        _ = try await f.harness.reply(of: call, session: "s1")
+        #expect(await f.client.events == [], "a close overtook the frame in the writer")
+        writer.open()
+        #expect(await f.client.waitUntilClosed(), "never closed")
+        close.open()
+        await f.ended()
+        #expect(await f.client.events == ["state", "close 1000"])
+    }
+
     /// Not admitted yet: it isn't this land's session, and may join the next one. Mutant: the mark is
     /// set for every join in flight.
     @Test("still in OnJoin's resolver when the land fails: told to retry, not closed", arguments: [MembershipChannel.calls, .mail])
