@@ -956,10 +956,11 @@ extension AdapterMachine {
             switch undo {
             case .none: break
             case .unbind:
+                let before = sessions.membershipFacts(session)
                 sessions.unbindAdmission(session, plain)
                 let dropped = endInboundQueue(session)
                 lag.removeValue(forKey: session)
-                undone = UndoneAdmission(session: session, startKey: plain.startKey, undo: undo, facts: nil, inboundDropped: dropped)
+                undone = UndoneAdmission(session: session, startKey: plain.startKey, undo: undo, facts: before, inboundDropped: dropped)
             case .wholeSession:
                 var facts = sessions.endSession(session, generation: nil, marksAttemptLeft: false, clearsInboundClosed: true)
                 facts?.inboundDropped = endInboundQueue(session)

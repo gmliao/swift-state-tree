@@ -22,7 +22,7 @@ package struct JoinEndedByBudget: Error, Sendable, Equatable {}
 /// The caller's answer for a mail-mode attempt.
 package enum MailedJoinAnswer: Equatable {
     /// Bound, or flipped: the bind's own result (the session's `JoinResult`), which the hand-off makes.
-    case bind(Epoch)
+    case bind(AttemptSuccess)
     /// No answer (`nil`): a deny, a stale attempt, a refused admission.
     case none
     case failure(MailedJoinError)
@@ -39,7 +39,7 @@ package enum MailedJoinAnswer: Equatable {
     /// every attempt in flight, so no reply's step finds one unanswered on it.
     package static func of(_ answer: AttemptAnswer) -> MailedJoinAnswer {
         switch answer {
-        case let .success(generation): return .bind(generation)
+        case let .success(told): return .bind(told)
         case .denied: return .none
         case .stale: return .none
         case .timedOut: return .failure(.timedOut)

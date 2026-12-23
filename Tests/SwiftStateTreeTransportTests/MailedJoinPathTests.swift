@@ -136,7 +136,7 @@ struct MailedJoinPathTests {
     /// reply's step posts no answer; the caller waits forever.
     @Test("j1: a join is inserted, bound, flipped and answered once, as by calls")
     func joins() async throws {
-        var answers: [MembershipChannel: [String]] = [:]
+        var answers: [MembershipChannel: [String]] = [:], tables: [MembershipChannel: String] = [:]
         for channel in [MembershipChannel.calls, .mail] {
             let f = await MailPath(channel: channel)
             #expect(f.adapter.membershipChannel == channel)
@@ -147,9 +147,12 @@ struct MailedJoinPathTests {
             #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
             #expect(await f.leftovers == "attempts 0, joining 0, records \(channel == .mail ? ["member", "member"] : [])")
             #expect(await f.adapter.isJoined(sessionID: SessionID("s1")))
+            tables[channel] = await f.adapter.joinHostTablesForTesting()
             await f.keeper.forceShutdown()
         }
         #expect(answers[.mail] == answers[.calls])
+        // A direct join that flipped keeps its resolved waiter for `awaitJoined`, in both modes.
+        #expect(tables[.mail] == tables[.calls], "\(tables)")
     }
 
     @Test("a refused join is answered once and leaves nothing", arguments: [MembershipChannel.calls, .mail])
@@ -271,7 +274,7 @@ struct MailedJoinPathTests {
         wake.open()
         #expect(await answer.value.hasPrefix(flips ? "joined p1 s1" : "threw landShuttingDown"))
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
-        // A flipped join's resolved waiter is its router's to forget; this row has none.
+        // A flipped join's resolved waiter stays for `awaitJoined`, as by calls (j1).
         #expect(await f.adapter.joinHostTablesForTesting() == (flips ? "waiters 1" : ""))
         await f.keeper.forceShutdown()
     }

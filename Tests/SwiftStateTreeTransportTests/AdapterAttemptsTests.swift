@@ -34,6 +34,10 @@ private extension AdapterAttempts {
     var recordCount: Int { records[s1]?.count ?? 0 }
 }
 
+private func told(_ entry: Epoch, slot: Int32 = 0) -> AttemptSuccess {
+    AttemptSuccess(entry: entry, player: p1, slot: slot, requestSync: false)
+}
+
 private func answers(_ effects: [AttemptEffect]) -> [AttemptAnswer] {
     effects.compactMap { if case let .answer(_, _, answer) = $0 { answer } else { nil } }
 }
@@ -59,7 +63,7 @@ struct AdapterAttemptsTests {
         var ledger = AdapterAttempts()
         let j = ledger.start(1)
         let effects = ledger.replied(j, .join(.inserted(g1, admitted: true)))
-        #expect(effects == [.bound(s1, g1), .answer(s1, startKey: 1, .success(g1))])
+        #expect(effects == [.bound(s1, g1), .answer(s1, startKey: 1, .success(told(g1)))])
         #expect(ledger.records[s1]?.map(\.member) == [true], "the member's record wasn't kept")
     }
 
@@ -99,9 +103,9 @@ struct AdapterAttemptsTests {
         // The answer, and whether it waits for the reply to the E this step posts.
         let expected: (AttemptAnswer, afterEnd: Bool)
         switch cell {
-        case .bound: expected = (.success(g1), false)
-        case .retired: flags.ticketCurrent = false; expected = flipped ? (.success(g1), false) : (.stale, true)
-        case .terminalAdmitted: flags.closed = true; expected = flipped ? (.success(g1), false) : (.stale, true)
+        case .bound: expected = (.success(told(g1)), false)
+        case .retired: flags.ticketCurrent = false; expected = flipped ? (.success(told(g1)), false) : (.stale, true)
+        case .terminalAdmitted: flags.closed = true; expected = flipped ? (.success(told(g1)), false) : (.stale, true)
         case .waiterFailed: failure = .timeout; expected = (.admissionFailed(.timeout), true)
         case .detached: admitted = false; flags.left = true; expected = (.stale, true)
         case .terminalUnadmitted: admitted = false; flags.closed = true; expected = (.denied(reason: nil), true)
@@ -149,7 +153,7 @@ struct AdapterAttemptsTests {
         let j = ledger.start(1)
         let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .sessionEnded)).first)
         let effects = ledger.replied(j, .join(.inserted(g1, admitted: true)), flags: AttemptAnswerFlags(ticketCurrent: false, flipped: true))
-        #expect(answers(effects) == [.success(g1)])
+        #expect(answers(effects) == [.success(told(g1))])
         #expect(ledger.recordCount == 1)
         #expect(ledger.replied(end.token, .end(.leftEntry(g1))) == [])
         #expect(ledger.recordCount == 0)
@@ -185,7 +189,7 @@ struct AdapterAttemptsTests {
             }
             var admitted = false
             if case .inserted(_, admitted: true) = join { admitted = true }
-            let expected: AttemptAnswer = flags.flipped && admitted ? .success(g1) : failure.map { .admissionFailed($0) } ?? .stale
+            let expected: AttemptAnswer = flags.flipped && admitted ? .success(told(g1)) : failure.map { .admissionFailed($0) } ?? .stale
             #expect(answers(first + second) == [expected], "\(join), \(flags)")
             #expect(ends(first + second) == [], "a second E")
             #expect(ledger.recordCount == 0)
@@ -344,8 +348,7 @@ struct AdapterAttemptsTests {
         let s2 = SessionID("s2")
         _ = sessions.attempts.started(s2, startKey: 2, player: PlayerID("p2"), clientID: ClientID("c2"))
         #expect(sessions.endAttemptsForLand() == AttemptCommands(
-            effects: [.answer(s1, startKey: 1, .success(g1)), .answer(s2, startKey: 2, .landClosed)],
-            binds: [AttemptBind(startKey: 1, player: p1, slot: 0, requestSync: false)]))
+            effects: [.answer(s1, startKey: 1, .success(told(g1))), .answer(s2, startKey: 2, .landClosed)]))
         #expect(sessions.endAttemptsForLand() == AttemptCommands())
         #expect(sessions.attempts.records.isEmpty)
     }
@@ -368,7 +371,7 @@ struct AdapterAttemptsTests {
         }
         guard case .slot = sessions.apply(.allocatePlayerSlot(accountKey: "p1", p1)) else { Issue.record("no slot"); return }
         let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
-        #expect(answers(sessions.endAttemptsForLand().effects) == [state == "flipped" ? .success(g1) : .landClosed])
+        #expect(answers(sessions.endAttemptsForLand().effects) == [state == "flipped" ? .success(told(g1)) : .landClosed])
         #expect(sessions.joinAttempts.isEmpty && sessions.attempts.records.isEmpty)
         #expect(sessions.playerToSlot[p1] == nil, "the player's slot stayed")
         let late = sessions.attemptReplied(token, .join(.inserted(g1, admitted: true)))
@@ -458,7 +461,6 @@ struct AdapterAttemptsTests {
         #expect(done.attempt?.session == s1)
         // The same step posts the end of every inserted entry it doesn't bind.
         #expect(ends(done.commands.effects).count == (undo == .noEntryNamed ? 0 : 1))
-        #expect(done.commands.binds.isEmpty)
     }
 
     /// The keeper removed an entry whose join has no reply yet, or whose session has a second join in
@@ -541,7 +543,7 @@ struct AdapterAttemptsTests {
             _ = sessions.apply(.flip(s1))
         }
         let ended = sessions.endAttemptsForLand()
-        #expect(answers(ended.effects) == [flipped ? .success(g1) : .landClosed])
+        #expect(answers(ended.effects) == [flipped ? .success(told(g1, slot: 4)) : .landClosed])
         #expect(ended.failedFlips == (flipped ? [] : [FailedFlip(session: s1, ticket: ticket)]))
         #expect(sessions.joining[s1]?.inTurn.failed == (flipped ? nil : true))
         #expect(sessions.joinAttempts.isEmpty && sessions.attempts.records.isEmpty)

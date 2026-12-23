@@ -327,7 +327,7 @@ struct MailedEndsTests {
             let parked = Task { await f.joinBounded("p1", session: "s2") }
             try #require(await gate.waitForArrivals(1))
             await f.adapter.close(SessionID("s2"), by: close)
-            answers[channel] = await parked.value
+            answers[channel] = "\(await parked.value), counted stale \(await f.adapter.staleJoinAttemptsRefused)"
             #expect(await f.log == ["join p1"], "control: the join didn't wait for the leave")
             if channel == .mail { #expect(await f.leftovers == "attempts 0, joining 0, records []") }
             gate.open()
@@ -336,7 +336,7 @@ struct MailedEndsTests {
             await f.keeper.forceShutdown()
         }
         #expect(answers[.mail] == answers[.calls])
-        #expect(answers[.mail] != "never answered")
+        #expect(answers[.mail]?.hasPrefix("never") == false)
     }
 
     /// Mutant: the close posts an end for a member too.

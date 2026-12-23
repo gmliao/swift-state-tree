@@ -359,8 +359,7 @@ extension AdapterSessions {
     mutating func endAttemptsForLand() -> AttemptCommands {
         guard mailMembership, !attempts.hasLandEnded else { return AttemptCommands() }
         endedBeforeAdmission.removeAll()
-        var flipped: [UInt64: Epoch] = [:]
-        var binds: [AttemptBind] = []
+        var flipped: [UInt64: AttemptSuccess] = [:]
         var failedFlips: [FailedFlip] = []
         for session in joinAttempts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard let attempt = joinAttempts.removeValue(forKey: session) else { continue }
@@ -372,10 +371,9 @@ extension AdapterSessions {
                 failedFlips.append(FailedFlip(session: session, ticket: join.ticket))
                 continue
             }
-            flipped[attempt.startKey] = generation
-            binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: false))
+            flipped[attempt.startKey] = AttemptSuccess(entry: generation, player: attempt.requestedPlayer, slot: slot, requestSync: false)
         }
-        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), binds: binds, failedFlips: failedFlips)
+        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), failedFlips: failedFlips)
     }
 
     /// The keeper's reply to one of a mail-mode attempt's messages (A3, A4): the ledger decides
@@ -398,21 +396,16 @@ extension AdapterSessions {
         }
         let session = use.sessionID
         let closed = attempt.closed || attempt.admissionFoundConnectionEnded
-        let flags = AttemptAnswerFlags(ticketCurrent: admissionIsCurrent(session, attempt), closed: closed,
+        var flags = AttemptAnswerFlags(ticketCurrent: admissionIsCurrent(session, attempt), closed: closed,
                                        left: attempt.left, flipped: attempt.flippedSlot != nil)
-        let slot = attempt.flippedSlot ?? joining[session]?.playerSlot ?? 0
-        var commands = AttemptCommands(effects: attempts.replied(token, reply, flags: flags))
-        let bound = commands.effects.contains { if case .bound = $0 { true } else { false } }
-        if bound {
+        flags.slot = attempt.flippedSlot ?? joining[session]?.playerSlot ?? 0
+        flags.stillJoining = attempt.flippedSlot == nil && joining[session] != nil
+        let commands = AttemptCommands(effects: attempts.replied(token, reply, flags: flags))
+        if commands.effects.contains(where: { if case .bound = $0 { true } else { false } }) {
             // Registered: ready to flip once its OnJoin is consumed. One still joining asks for the
             // sync turn that flips it.
-            let stillJoining = attempt.flippedSlot == nil && joining[session] != nil
-            if stillJoining { joining[session]?.inTurn.transportRegistered = true }
-            commands.binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: stillJoining))
+            if flags.stillJoining { joining[session]?.inTurn.transportRegistered = true }
             return (commands, (session, attempt), .none)
-        }
-        if attempt.flippedSlot != nil {
-            commands.binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: false))
         }
         guard case .admitted(let generation) = attempt.state else {
             // The router's attempt number stays while the session, whose connection left, still has
@@ -429,6 +422,14 @@ extension AdapterSessions {
             return (commands, (session, attempt), .wholeSession(answeredByClose: attempt.closed && !hasReason))
         }
         return (commands, (session, attempt), .unbind)
+    }
+
+    /// The session's membership as it is now, for the counts of what its unbind drops (K2).
+    func membershipFacts(_ s: SessionID) -> SessionEndFacts {
+        let player = players[s]
+        return SessionEndFacts(player: player, closeGeneration: nil, clientID: clients[s], sessionVersion: versionBySession[s],
+                               playerVersion: player.flatMap { versionByPlayer[$0] }, memberEntry: nil, attemptInFlight: false,
+                               startedAttemptKey: nil, joining: joining[s], owedKey: nil)
     }
 
     /// The undo of an admission whose connection stays: the session is joined to nothing, and can

@@ -20,11 +20,22 @@ package enum AttemptConversation: Sendable, Equatable {
     case join, end
 }
 
+/// What a success's caller is told, and whether the join still waits for its flip: one value, made in
+/// the step that decides the answer.
+@PlainData
+package struct AttemptSuccess: Sendable, Equatable {
+    let entry: Epoch
+    let player: PlayerID
+    let slot: Int32
+    /// Still joining: the host asks the keeper for the sync turn that flips it.
+    let requestSync: Bool
+}
+
 /// The router's answer to an attempt, by kind (A4's table). 1c-2 maps it to the caller's result.
 @PlainData
 package enum AttemptAnswer: Sendable, Equatable {
     /// Bound, or flipped before its end: the client has its JoinResponse.
-    case success(Epoch)
+    case success(AttemptSuccess)
     /// The land's own `CanJoin` denied it, or (cell 7) the admission's ledger refused it.
     case denied(reason: String?)
     /// Superseded, or its connection left: today's stale answer.
@@ -58,6 +69,9 @@ package struct AttemptAnswerFlags: Sendable, Equatable {
     package var closed: Bool
     package var left: Bool
     package var flipped: Bool
+    /// For a success: the session's slot, and whether it still waits for its flip.
+    package var slot: Int32 = 0
+    package var stillJoining: Bool = false
 
     package init(ticketCurrent: Bool = true, closed: Bool = false, left: Bool = false, flipped: Bool = false) {
         self.ticketCurrent = ticketCurrent
@@ -118,16 +132,6 @@ package enum AttemptEffect: Sendable, Equatable {
     case bound(SessionID, Epoch)
 }
 
-/// What a success's caller is told besides its entry: read in the step that answers it.
-@PlainData
-package struct AttemptBind: Sendable, Equatable {
-    let startKey: UInt64
-    let player: PlayerID
-    let slot: Int32
-    /// Still joining: the host asks the keeper for the sync turn that flips it.
-    let requestSync: Bool
-}
-
 /// An admitted join the land's end answered before its flip: the admission whose waiter goes.
 @PlainData
 package struct FailedFlip: Sendable, Equatable {
@@ -135,17 +139,15 @@ package struct FailedFlip: Sendable, Equatable {
     let ticket: SessionTicket
 }
 
-/// What a step of the attempts owes its host: the ledger's effects, in order, each answered
-/// success's result, and the flip waiters the land's end failed, which go before the answers.
+/// What a step of the attempts owes its host: the ledger's effects, in order, and the flip
+/// waiters the land's end failed, which go before the answers.
 @PlainData
 package struct AttemptCommands: Sendable, Equatable {
     package var effects: [AttemptEffect] = []
-    package var binds: [AttemptBind] = []
     package var failedFlips: [FailedFlip] = []
 
-    package init(effects: [AttemptEffect] = [], binds: [AttemptBind] = [], failedFlips: [FailedFlip] = []) {
+    package init(effects: [AttemptEffect] = [], failedFlips: [FailedFlip] = []) {
         self.effects = effects
-        self.binds = binds
         self.failedFlips = failedFlips
     }
 }
@@ -169,7 +171,7 @@ package struct UndoneAdmission: Sendable {
     let session: SessionID
     let startKey: UInt64
     let undo: AttemptUndo
-    /// The ended session's facts (`.wholeSession`).
+    /// The ended session's facts (`.wholeSession`), or its membership before the unbind.
     let facts: SessionEndFacts?
     /// The frames its inbound queue held (`.unbind`; a whole session's are in its facts).
     let inboundDropped: Int
@@ -407,6 +409,10 @@ package struct AdapterAttempts: Sendable {
             list[index].pendingAnswer = .failedAfterAdmission(refusal)
             return []
         }
+        let player = list[index].player
+        func success(_ entry: Epoch, requestSync: Bool = false) -> AttemptAnswer {
+            .success(AttemptSuccess(entry: entry, player: player, slot: flags.slot, requestSync: requestSync))
+        }
         var flippedEntry: Epoch?
         if case let .inserted(generation, admitted) = join {
             list[index].generation = generation
@@ -419,7 +425,7 @@ package struct AdapterAttempts: Sendable {
         // A land that ends answers by `landEnded`.
         let failed = list[index].admissionFailure.map { AttemptAnswer.admissionFailed($0) }
         if endPostedBefore {
-            list[index].pendingAnswer = flippedEntry.map { .success($0) } ?? failed ?? (list[index].endReason == .timedOut ? .timedOut : .stale)
+            list[index].pendingAnswer = flippedEntry.map { success($0) } ?? failed ?? (list[index].endReason == .timedOut ? .timedOut : .stale)
             return []
         }
         switch join {
@@ -429,7 +435,7 @@ package struct AdapterAttempts: Sendable {
                 left: flags.left, failed: false, waiterFailed: failed != nil, landClosing: false))
             if cell == .bound {
                 list[index].member = true
-                list[index].pendingAnswer = .success(generation)
+                list[index].pendingAnswer = success(generation, requestSync: flags.stillJoining)
                 // The rejoin's takeover left the older member's entry: its record goes, unless its
                 // E is out, whose reply it waits for.
                 let startKey = list[index].startKey
@@ -438,7 +444,7 @@ package struct AdapterAttempts: Sendable {
             }
             list[index].pendingAnswer = switch cell {
             case .waiterFailed: failed ?? .stale
-            case .retired, .terminalAdmitted: flippedEntry.map { .success($0) } ?? failed ?? .stale
+            case .retired, .terminalAdmitted: flippedEntry.map { success($0) } ?? failed ?? .stale
             case .terminalUnadmitted: .denied(reason: nil)
             case .retryable: .notAttached
             case .bound, .detached, .notInserted, .failedAfterAdmission: .stale
@@ -469,9 +475,9 @@ package struct AdapterAttempts: Sendable {
     /// The land's permanent end, or its failure, whichever the adapter learns first (#1746
     /// §5.3.1, O5): every unanswered attempt is answered `landClosed`, and every record drops
     /// without waiting for its replies, which then count as late. `flipped`: the attempts, by start
-    /// key, whose join flipped before its answer, with their entries. Those clients have their
+    /// key, whose join flipped before its answer, with what they are told. Those clients have their
     /// JoinResponse, so they are answered the success it told them, not a second, other answer.
-    package mutating func landEnded(flipped: [UInt64: Epoch] = [:]) -> [AttemptEffect] {
+    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:]) -> [AttemptEffect] {
         guard !hasLandEnded else { return [] }
         hasLandEnded = true
         var effects: [AttemptEffect] = []
