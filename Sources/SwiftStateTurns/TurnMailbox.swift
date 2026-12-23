@@ -361,6 +361,16 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         return slots.count
     }
 
+    /// Tests: how many queued mails meet `predicate`, read under the lock (#546 cut 1, 1c-3: an
+    /// issuer's test hold asks whether a reply waits for its next entry).
+    package func queuedCountForTesting(_ predicate: (Mail) -> Bool) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var found = 0
+        for offset in 0 ..< count where slots[(head + offset) % slots.count].map({ predicate($0.mail) }) == true { found += 1 }
+        return found
+    }
+
     /// The mail the storage still holds: never more than `count`.
     package var heldMailForTesting: Int {
         lock.lock()

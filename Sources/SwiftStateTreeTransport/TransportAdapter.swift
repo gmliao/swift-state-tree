@@ -193,7 +193,48 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     func installHolds(_ hook: (@Sendable (TransportAdapterHoldPoint) async -> Void)?) {
         holds.install(hook)
         flowBehavior.holds.install(hook)
+        #if DEBUG
+        if membershipChannel == .mail { installJoinReplyWakeHolds(hook != nil) }
+        #endif
     }
+
+    #if DEBUG
+    private var joinReplyWakeHoldsInstalled = false
+
+    /// The calls path's answer holds on the mail path (#546 cut 1, 1c-3, S5/S6; Review on the S0
+    /// grouping). By calls the answer passes `.keeperJoinOutcomeBeforeReturn`, `.keeperJoinOutcome`
+    /// and `.joinAnswerStep` before the adapter acts on it. By mail it is the keeper's reply, which
+    /// waits in this core's mailbox until the core's next entry takes it, and the step that takes
+    /// it is synchronous. So the three holds are passed where production can wait: in the
+    /// mailbox's edge wake, before it takes the mail, once for each join reply waiting there. An
+    /// entry that comes meanwhile takes the reply first, as it will in production; no reply is
+    /// kept out of the mailbox or reordered. Installed with the hold hook; a row's own wake hold
+    /// installed later replaces it.
+    private func installJoinReplyWakeHolds(_ installed: Bool) {
+        guard installed, let mailbox else {
+            // Only its own: a row's wake hold stays.
+            if joinReplyWakeHoldsInstalled { core.hooks.onEdgeWakeHoldForTesting = nil }
+            joinReplyWakeHoldsInstalled = false
+            return
+        }
+        joinReplyWakeHoldsInstalled = true
+        let holds = holds
+        core.hooks.onEdgeWakeHoldForTesting = {
+            let replies = mailbox.queuedCountForTesting { mail in
+                if case .attemptReplied(_, .join) = mail { return true }
+                return false
+            }
+            guard replies > 0 else { return {} }
+            return {
+                for _ in 0 ..< replies {
+                    await holds.at(.keeperJoinOutcomeBeforeReturn)
+                    await holds.at(.keeperJoinOutcome)
+                    await holds.at(.joinAnswerStep)
+                }
+            }
+        }
+    }
+    #endif
 
     /// Whether a test forces the in-turn back-pressure check on.
     func writerBackPressureForcedForTesting() -> Bool {

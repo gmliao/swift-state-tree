@@ -365,6 +365,37 @@ struct MailedJoinPathTests {
         await f.keeper.forceShutdown()
     }
 
+    /// S5/S6 of the 1c-3 grouping: a hold at `.joinAnswerStep` holds the join's answer on either
+    /// path, under one name. By mail it is the reply's wake: the reply waits in the adapter's
+    /// mailbox, untaken, until the hold opens. Mutant: don't install the wake holds; by mail the
+    /// gate never sees the answer and the join is answered at once.
+    @Test("S5/S6: a hold at .joinAnswerStep holds the join's answer until it opens, on either path", arguments: [MembershipChannel.calls, .mail])
+    func joinAnswerStepOnEitherPath(channel: MembershipChannel) async throws {
+        let f = await MailPath(channel: channel)
+        let outcome = TestGate(), step = TestGate()
+        defer { outcome.open(); step.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome) { await outcome.arrive() }
+            .on(.joinAnswerStep) { await step.arrive() }.hook)
+        let answered = EventLog()
+        let join = Task {
+            let answer = await f.join("p1", session: "s1")
+            answered.append("answered")
+            return answer
+        }
+        #expect(await outcome.waitForArrivals(1, within: testHangBound), "the answer didn't pass .keeperJoinOutcome")
+        outcome.open()
+        #expect(await step.waitForArrivals(1, within: testHangBound), "the answer didn't pass .joinAnswerStep")
+        if channel == .mail {
+            let waiting = f.adapter.mailbox?.queuedCountForTesting { if case .attemptReplied(_, .join) = $0 { true } else { false } }
+            #expect(waiting == 1, "the reply isn't waiting in the mailbox while the hold is closed")
+        }
+        #expect(answered.events.isEmpty, "the caller was answered while the hold was closed")
+        step.open()
+        #expect(await join.value.hasPrefix("joined p1 s1"))
+        await f.keeper.forceShutdown()
+    }
+
     @Test("4a, routed: a second join sent before the answer is refused, and the first gets its one answer")
     func routedSecondJoinInTheWindow() async throws {
         var wires: [MembershipChannel: String] = [:]
