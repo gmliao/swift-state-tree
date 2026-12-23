@@ -864,6 +864,13 @@ struct LandRouterJoinTimeoutTests {
         #expect(await connection.frames.isEmpty, "the client was answered while the resolver was held")
         #expect(!(await connection.closed), "the session was closed while the resolver was held")
 
+        // PROBE (Review on S0, not the row's final form): does the join's handler return, and
+        // the client get its frame and close, while the resolver is still held? Expected by mail
+        // true with the frame and the close; by calls it runs into the bound.
+        let probeEnded: Bool
+        if case .finished = await raceDeadline(.seconds(3), { await join.value }) { probeEnded = true } else { probeEnded = false }
+        print("PROBE row1 mode=\(MembershipChannel.environmentDefault) handlerReturned=\(probeEnded) frames=\(await connection.frames.count) closed=\(await connection.closed)")
+
         // The resolver returns: the join's turn sees the void, and the client is answered.
         resolver.open()
         await join.value
