@@ -177,7 +177,9 @@ jobs:
     # The workflow run stays green when this job fails, but the job's own check still shows red.
     # Non-blocking only because the check is not required; keep it out of the required checks.
     continue-on-error: true
-    timeout-minutes: 60
+    # The steps' own limits add up to more than an hour, and the DemoServer build alone took 33
+    # minutes on #1778's run.
+    timeout-minutes: 80
     env:
       # One place for the toolchain version: the install step and the build cache key both read it, so a
       # bump cannot restore dependency builds made with the old compiler.
@@ -373,6 +375,7 @@ jobs:
       if: ${{ !cancelled() }}
       working-directory: Examples/Demo
       run: swift build --product DemoServer
+      timeout-minutes: 20
 
     # These steps run after a failed Tests step too (not after a cancel), so a flaky unit test does not
     # hide the E2E result; the failed step still fails the job. The E2E step itself needs the
