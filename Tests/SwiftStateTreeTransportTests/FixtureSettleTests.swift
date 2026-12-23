@@ -344,9 +344,27 @@ extension TurnDomain {
         delivery.drain(on: self)
     }
 
+    /// Queues as many empty batches as one drain runs, and returns how many. The last holds the
+    /// dequeue after it, which is the first of the next drain.
+    func enqueueFullDrainForTesting(thenHold hold: @escaping @Sendable () async -> Void) -> Int {
+        for _ in 1..<delivery.limit { delivery.append {} }
+        delivery.append { self.delivery.hold = hold }
+        return delivery.limit
+    }
+
     func enqueueForSettle(_ action: @escaping @Sendable () -> Void) {
         delivery.append { self.delivery.append(action) }
         delivery.drain(on: self)
+    }
+}
+#endif
+
+#if !DEBUG
+extension TransportAdapter {
+    /// Breaks the core's rule that a dead key has no open request: drops `key` and leaves its
+    /// requests open. False: the key wasn't live.
+    func dropKeyKeepingItsRequestsForTesting(_ key: AdapterMachine.Key) -> Bool {
+        core.rt.live.removeValue(forKey: key) != nil
     }
 }
 #endif
