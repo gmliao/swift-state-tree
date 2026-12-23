@@ -952,6 +952,7 @@ struct ActionJobLimitTests {
             let canceller = Thread {
                 ResolverDeadline.$afterRaceSettledForTesting.withValue({
                     settled.signal()
+                    // blocking-wait: own thread (the canceller Thread)
                     proceed.wait()
                 }) {
                     caller.cancel()

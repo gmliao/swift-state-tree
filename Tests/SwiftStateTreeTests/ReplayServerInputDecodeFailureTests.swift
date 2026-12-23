@@ -83,6 +83,7 @@ final class LargeStackTaskExecutor: TaskExecutor, @unchecked Sendable {
     private func run() {
         while true {
             condition.lock()
+            // blocking-wait: own thread (the custom executor's Thread)
             while jobs.isEmpty && !stopped { condition.wait() }
             if jobs.isEmpty { condition.unlock(); return }
             let job = jobs.removeFirst()
