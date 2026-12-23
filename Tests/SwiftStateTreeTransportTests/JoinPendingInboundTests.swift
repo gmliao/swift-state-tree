@@ -734,6 +734,11 @@ struct JoinPendingInboundTests {
             .components(separatedBy: "\n    }\n").first ?? ""
         #expect(detach.contains("sessions.endSession(item.session, generation: item.generation") && detach.contains("facts.inboundDropped = endInboundQueue(item.session)"),
                 "the disconnect's apply doesn't end the ticket and the inbound queue together")
+        // A mail-mode admission that isn't bound (#546 1c-2): both undos end the queue in the reply's step.
+        let undo = machine.components(separatedBy: "mutating func attemptReplied(").dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+        #expect(undo.contains("sessions.unbindAdmission(session, plain)\n                let dropped = endInboundQueue(session)")
+                    && undo.contains("sessions.endSession(session, generation: nil") && undo.contains("facts?.inboundDropped = endInboundQueue(session)"),
+                "a mailed join's undo doesn't end the ticket and the inbound queue together")
         #expect(bodies["abandonJoining"]?.contains("inboundDroppedForJoiningSessions += deferredDropped") == true, "the abandon doesn't discard the deferred frames")
     }
 

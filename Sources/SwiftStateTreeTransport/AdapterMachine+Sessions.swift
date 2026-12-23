@@ -62,6 +62,10 @@ package struct AdapterSessions: Sendable {
     /// Iterated with order-sensitive results (a sync plan's held frames can throw, the consume's
     /// `first(where:)`), so sorted.
     var joining: SortedMap<SessionID, JoiningDecision> = SortedMap()
+    /// The attempts' records in mail mode (#546 cut 1, A1): empty on a calls-mode land.
+    package var attempts: AdapterAttempts = AdapterAttempts()
+    /// The land's membership channel is mail (O1): set once, before the core's first step.
+    package var mailMembership: Bool = false
 
     package init() {}
 }
@@ -95,6 +99,9 @@ package struct JoinAttemptProjection: Sendable {
     var left: Bool = false
     /// The attempt's connection was closed by the server.
     var closed: Bool = false
+    /// The keeper's admission found that the mapped connection had ended, and refused (mail mode:
+    /// J's reply reads it here; in calls mode the answer reads the transport itself).
+    var admissionFoundConnectionEnded: Bool = false
     /// The inner nil denotes a ledgerless direct join.
     var startGeneration: UInt64?? = nil
     var startConnectionGeneration: UInt64? { startGeneration ?? nil }
@@ -242,16 +249,20 @@ package enum SessionsWrite: Sendable {
     case recordJoinAttempt(SessionID, JoinAttemptProjection, memberAttempt: UInt64?)
     /// The attempt's decision removed it: `.attempt` with what it held.
     case dropJoinAttempt(SessionID)
-    case admitJoinAttempt(SessionID, Epoch)
+    /// The keeper's admission, `.took(false)` when it is refused. In this order: in mail mode, the
+    /// attempt's end is out already, and the end answers; the connection has ended, noted for the
+    /// answer; else admitted. Calls mode asks both before the step, which then only admits.
+    case admitJoinAttempt(SessionID, Epoch, connectionEnded: Bool = false)
     case noteFlippedSlot(SessionID, Int32)
     case recordJoining(SessionID, JoiningDecision)
     case dropJoining(SessionID)
-    case markJoinFailed(SessionID)
+    /// The waiter failed with `reason` (nil: nobody to answer); mail mode records it on the attempt.
+    case markJoinFailed(SessionID, AttemptAdmissionFailure?)
     /// A host fail of a join (#546 B3-1c PR 1 commit 4d: a flip timeout, an inbound
     /// overflow): the failed mark only while the session's join still holds `ticket`, checked
     /// in the step. `.took`: marked.
-    case failJoin(SessionID, ticket: SessionTicket)
-    case markJoinsFailed([SessionID])
+    case failJoin(SessionID, ticket: SessionTicket, reason: AttemptAdmissionFailure? = nil)
+    case markJoinsFailed([SessionID], AttemptAdmissionFailure)
     /// The join whose input `sequence` the keeper consumed.
     case markJoinConsumed(sequence: Int64)
     /// The join end registered the session: only while `ticket`'s join is still joining (`.took`).
@@ -333,6 +344,111 @@ extension AdapterSessions {
         return CloseEndFacts(session: s, generation: generation, cancelKey: cancelKey, owedKey: owed)
     }
 
+    /// In mail mode, the land's end for the attempts, in the step that ends the land for the
+    /// adapter: an abandoned land's keeper hangs, so no reply will come to answer them. Nothing on
+    /// a calls-mode land, and nothing the second time. The session's own record of each attempt goes
+    /// with the ledger's: from here a late insert finds no attempt to admit.
+    mutating func endAttemptsForLand() -> AttemptCommands {
+        guard mailMembership, !attempts.hasLandEnded else { return AttemptCommands() }
+        var flipped: [UInt64: Epoch] = [:]
+        var binds: [AttemptBind] = []
+        for session in joinAttempts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+            guard let attempt = joinAttempts.removeValue(forKey: session) else { continue }
+            _ = apply(.releaseSlotIfUnused(attempt.requestedPlayer, endingAttemptOf: nil))
+            guard let slot = attempt.flippedSlot, case .admitted(let generation) = attempt.state else { continue }
+            flipped[attempt.startKey] = generation
+            binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: false))
+        }
+        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), binds: binds)
+    }
+
+    /// The keeper's reply to one of a mail-mode attempt's messages (A3, A4): the ledger decides
+    /// the answer, from flags read here, and J's reply also makes the session's writes that
+    /// `decideJoinAnswer` makes in calls mode.
+    ///
+    /// `connectionEnded`: the transport says the attempt's connection has ended (part of C). OPEN,
+    /// the maintainer's: how this step learns it. Until then nobody passes it.
+    ///
+    /// An admission that isn't bound is undone in this step (`AttemptUndo`, carried out by the
+    /// machine), and an end posted here goes with it: whoever posts an end unbinds the session from
+    /// that entry in the same step. So the keeper's notice that the entry went, or a later listing,
+    /// finds no session of it to close, in whatever order they come.
+    mutating func attemptReplied(_ token: UInt64, _ reply: KeeperAttemptReply, connectionEnded: Bool = false)
+        -> (commands: AttemptCommands, attempt: (session: SessionID, plain: JoinAttemptProjection)?, undo: AttemptUndo) {
+        // Another attempt's record, or none: its writes were made when it ended.
+        guard let use = attempts.use(of: token), use.conversation == .join,
+              let attempt = joinAttempts[use.sessionID], attempt.startKey == use.startKey else {
+            return (AttemptCommands(effects: attempts.replied(token, reply)), nil, .none)
+        }
+        let session = use.sessionID
+        let closed = attempt.closed || attempt.admissionFoundConnectionEnded || connectionEnded
+        let flags = AttemptAnswerFlags(ticketCurrent: admissionIsCurrent(session, attempt), closed: closed,
+                                       left: attempt.left, flipped: attempt.flippedSlot != nil)
+        let slot = attempt.flippedSlot ?? joining[session]?.playerSlot ?? 0
+        var commands = AttemptCommands(effects: attempts.replied(token, reply, flags: flags))
+        let bound = commands.effects.contains { if case .bound = $0 { true } else { false } }
+        if bound {
+            // Registered: ready to flip once its OnJoin is consumed. One still joining asks for the
+            // sync turn that flips it.
+            let stillJoining = attempt.flippedSlot == nil && joining[session] != nil
+            if stillJoining { joining[session]?.inTurn.transportRegistered = true }
+            commands.binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: stillJoining))
+            return (commands, (session, attempt), .none)
+        }
+        if attempt.flippedSlot != nil {
+            commands.binds.append(AttemptBind(startKey: attempt.startKey, player: attempt.requestedPlayer, slot: slot, requestSync: false))
+        }
+        guard case .admitted(let generation) = attempt.state else {
+            // The router's attempt number stays while the session, whose connection left, still has
+            // an older admission.
+            if attempt.isLive || (joining[session] == nil && players[session] == nil) { memberJoinAttempts.removeValue(forKey: session) }
+            return (commands, (session, attempt), .none)
+        }
+        memberJoinAttempts.removeValue(forKey: session)
+        // By the attempt's own record, not by the reply's name: a keeper that lost the admission's
+        // answer (a re-entry) replies as if it hadn't admitted the session.
+        guard admittedTickets[session] == .entry(generation) else { return (commands, (session, attempt), .none) }
+        if flags.ticketCurrent, closed {
+            let hasReason = attempt.flippedSlot != nil || attempts.failureWas(told: commands.effects, startKey: attempt.startKey)
+            return (commands, (session, attempt), .wholeSession(answeredByClose: attempt.closed && !hasReason))
+        }
+        return (commands, (session, attempt), .unbind)
+    }
+
+    /// The undo of an admission whose connection stays: the session is joined to nothing, and can
+    /// join again. The connection generation and the ended mark go back to what the admission
+    /// found (`undoBindInStep`'s writes). The router's owed answer stays: it has its own final frame
+    /// to send.
+    mutating func unbindAdmission(_ s: SessionID, _ attempt: JoinAttemptProjection) {
+        let ticket = joining[s]?.ticket ?? tickets.ticket(for: SessionLifeKey(s))
+        removeJoinedPlayer(s)
+        joining.removeValue(forKey: s)
+        if let ticket { _ = tickets.end(ticket) }
+        guard attempt.boundInStep else { return }
+        _ = apply(.undoBind(s, written: attempt.startGeneration ?? attempt.connectionGeneration,
+                            replaced: attempt.replacedConnectionGeneration, clearedEndedMark: attempt.clearedEndedMark))
+    }
+
+    /// T (§R6.3): the session's binding is still this admission's ticket, flipped or joining.
+    private func admissionIsCurrent(_ s: SessionID, _ attempt: JoinAttemptProjection) -> Bool {
+        guard case .admitted(let generation) = attempt.state, admittedTickets[s] == .entry(generation) else { return false }
+        if attempt.flippedSlot != nil { return tickets.ticket(for: SessionLifeKey(s)) != nil }
+        return joining[s].map { tickets.resolve($0.ticket) != nil } ?? false
+    }
+
+    /// In mail mode, why the flip waiter of `s`'s admitted join failed, on its attempt's record, in
+    /// the step that fails it: J's reply finds it there. Nil `reason`: nobody is left to answer (a
+    /// disconnect). Nothing once the join flipped (it left `joining`), and nothing for an attempt
+    /// not admitted yet: a rejoin's record isn't told the failure of the admission it replaces.
+    ///
+    /// Every write that fails a waiter calls this. A newer admission of the same session, which
+    /// resolves the older waiter (`startJoinWaiter`), needs none: a start is refused while the
+    /// session's earlier attempt has no answer to J (`validateStart`), so none is waiting.
+    private mutating func noteAdmissionFailed(_ s: SessionID, _ reason: AttemptAdmissionFailure?) {
+        guard mailMembership, let reason, joining[s] != nil, let attempt = joinAttempts[s], case .admitted = attempt.state else { return }
+        attempts.admissionFailed(s, startKey: attempt.startKey, reason)
+    }
+
     /// The ledger worker has finished. From this point through apply only plain inputs
     /// and session state participate in the decision.
     func validateStart(_ reads: StartReads) -> FlowVerdict<JoinStartProjection> {
@@ -340,6 +456,10 @@ extension AdapterSessions {
         let session = item.session
         guard !reads.attemptEnded, let key = item.key, let start = joinStarts[key],
               let player = item.playerID else { return .refuse(JoinStartRefusal.stale) }
+        // The attempts ended with the land while this start waited (a failed land's end keeps a
+        // start's place on its lane): no record can begin, and the caller is told what a start
+        // refused before its lanes is told (`JoinError.landShuttingDown`).
+        if attempts.hasLandEnded { return .refuse(JoinError.landShuttingDown) }
         let direct = start.joinAttempt == nil && item.generation == nil
         if reads.connectionLive == false || (direct && ended.contains(session)) {
             return .refuse(JoinStartRefusal.unmapped)
@@ -349,7 +469,9 @@ extension AdapterSessions {
         if let attempt = start.joinAttempt, staleJoinAttempt(attempt, session: session, player: player) {
             return .refuse(JoinStartRefusal.stale)
         }
-        guard joinAttempts[session] == nil else { return .refuse(JoinStartRefusal.stale) }
+        // Both records of an attempt in flight: the ledger makes one only for a session with none
+        // unanswered, so a start it would refuse is refused here.
+        guard joinAttempts[session] == nil, !attempts.hasUnansweredJoin(session) else { return .refuse(JoinStartRefusal.stale) }
         if let bound = players[session], bound != player {
             return .refuse(JoinStartRefusal.alreadyJoined(bound: bound))
         }
@@ -374,7 +496,15 @@ extension AdapterSessions {
         attempt.startGeneration = .some(reads.startGeneration)
         joinAttempts[session] = attempt
         if let number = start.joinAttempt { memberJoinAttempts[session] = number }
-        return StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)
+        var command = StartJoin(key: key, session: session, player: player, client: start.clientID, attempt: start.joinAttempt)
+        if mailMembership {
+            // A2: the start's commit posts J. Its record and its token are made here, in the step.
+            guard case let .postJoin(_, token)? = attempts.started(session, startKey: key, player: player, clientID: start.clientID)?.first else {
+                preconditionFailure("a validated mail-mode start found an attempt of its session with no reply (#546 1c-2)")
+            }
+            command.joinToken = token
+        }
+        return command
     }
 
     /// An older router attempt (#97, #1097 I1): the session ended, a member of the player
@@ -429,20 +559,33 @@ extension AdapterSessions {
             if let memberAttempt { memberJoinAttempts[s] = memberAttempt }
         case .dropJoinAttempt(let s):
             return .attempt(joinAttempts.removeValue(forKey: s))
-        case let .admitJoinAttempt(s, generation):
+        case let .admitJoinAttempt(s, generation, connectionEnded):
+            if mailMembership, let attempt = joinAttempts[s], attempts.isEnded(s, startKey: attempt.startKey) { return .took(false) }
+            if connectionEnded {
+                joinAttempts[s]?.admissionFoundConnectionEnded = true
+                return .took(false)
+            }
             joinAttempts[s]?.state = .admitted(generation)
+            return .took(true)
         case let .recordJoining(s, decision):
             joining[s] = decision
         case .dropJoining(let s):
             joining.removeValue(forKey: s)
-        case .markJoinFailed(let s), .failFlip(let s):
+        case let .markJoinFailed(s, reason):
+            noteAdmissionFailed(s, reason)
             joining[s]?.inTurn.failed = true
-        case let .failJoin(s, ticket):
+        case .failFlip(let s):
+            joining[s]?.inTurn.failed = true
+        case let .failJoin(s, ticket, reason):
             guard joining[s]?.ticket == ticket else { return .took(false) }
+            noteAdmissionFailed(s, reason)
             joining[s]?.inTurn.failed = true
             return .took(true)
-        case .markJoinsFailed(let ids):
-            for s in ids { joining[s]?.inTurn.failed = true }
+        case let .markJoinsFailed(ids, reason):
+            for s in ids {
+                noteAdmissionFailed(s, reason)
+                joining[s]?.inTurn.failed = true
+            }
         case .markJoinConsumed(let sequence):
             if let s = joining.first(where: { $0.value.inTurn.joinSequence == sequence })?.key {
                 joining[s]?.inTurn.consumed = true
@@ -673,7 +816,8 @@ extension AdapterSessions {
     /// the inbound-closed mark; a supersede or a host removal keeps it until the disconnect, as
     /// before (#1711 r1).
     package mutating func endSession(_ s: SessionID, generation: UInt64?, marksAttemptLeft: Bool,
-                                     entry: EntryGuard? = nil, clearsInboundClosed: Bool = true) -> SessionEndFacts? {
+                                     entry: EntryGuard? = nil, clearsInboundClosed: Bool = true,
+                                     failing reason: AttemptAdmissionFailure? = nil) -> SessionEndFacts? {
         if let entry {
             // The retirement's own pick, re-checked after the take: bound to the player under
             // the entry, and not a join whose own leave of the entry returned (its answer owns it).
@@ -681,6 +825,8 @@ extension AdapterSessions {
                   joining[s]?.inTurn.ownLeaveReturned != true else { return nil }
         }
         if marksAttemptLeft, isOlderConnection(s, generation: generation) { return nil }
+        // Before the join leaves `joining`, which says that it hasn't flipped.
+        noteAdmissionFailed(s, reason)
         let attempt = joinAttempts[s]
         var startedKey: UInt64?
         if marksAttemptLeft, var record = attempt, !record.left, record.matches(generation) {

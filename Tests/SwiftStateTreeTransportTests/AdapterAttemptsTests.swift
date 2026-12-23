@@ -94,7 +94,7 @@ struct AdapterAttemptsTests {
     /// and whether this step posts E. The two cells an insert can't give have the replies that do.
     @Test("A4: every cell's answer, its moment and its E", arguments: JoinAnswerCell.allCases, [false, true])
     func everyCell(cell: JoinAnswerCell, flipped: Bool) throws {
-        var flags = AttemptAnswerFlags(flipped: flipped), admitted = true
+        var flags = AttemptAnswerFlags(flipped: flipped), admitted = true, failure: AttemptAdmissionFailure?
         var join: KeeperAttemptReply.Join?
         // The answer, and whether it waits for the reply to the E this step posts.
         let expected: (AttemptAnswer, afterEnd: Bool)
@@ -102,7 +102,7 @@ struct AdapterAttemptsTests {
         case .bound: expected = (.success(g1), false)
         case .retired: flags.ticketCurrent = false; expected = flipped ? (.success(g1), false) : (.stale, true)
         case .terminalAdmitted: flags.closed = true; expected = flipped ? (.success(g1), false) : (.stale, true)
-        case .waiterFailed: flags.waiterFailed = true; expected = (.waiterFailed, true)
+        case .waiterFailed: failure = .timeout; expected = (.admissionFailed(.timeout), true)
         case .detached: admitted = false; flags.left = true; expected = (.stale, true)
         case .terminalUnadmitted: admitted = false; flags.closed = true; expected = (.denied(reason: nil), true)
         case .retryable: admitted = false; expected = (.notAttached, true)
@@ -111,6 +111,7 @@ struct AdapterAttemptsTests {
         }
         var ledger = AdapterAttempts()
         let j = ledger.start(1)
+        if let failure { ledger.admissionFailed(s1, startKey: 1, failure) }
         let atJoin = ledger.replied(j, .join(join ?? .inserted(g1, admitted: admitted)), flags: flags)
         let owesEnd = cell != .bound && cell != .notInserted && cell != .failedAfterAdmission
         #expect(answers(atJoin) == (expected.afterEnd ? [] : [expected.0]))
@@ -166,13 +167,14 @@ struct AdapterAttemptsTests {
     func endAnswersOnceOut(join: KeeperAttemptReply.Join, endRepliesFirst: Bool) throws {
         var inserted = false
         if case .inserted = join { inserted = true }
-        for flags in [AttemptAnswerFlags(), AttemptAnswerFlags(waiterFailed: true), AttemptAnswerFlags(ticketCurrent: false, flipped: true)] {
+        for (flags, failure) in [(AttemptAnswerFlags(), nil), (AttemptAnswerFlags(), AttemptAdmissionFailure.timeout), (AttemptAnswerFlags(ticketCurrent: false, flipped: true), nil)] {
             // A waiter, and a flip, come only with an admission.
-            if !inserted, flags != AttemptAnswerFlags() { continue }
+            if !inserted, failure != nil || flags.flipped { continue }
             var ledger = AdapterAttempts()
             let j = ledger.start(1)
             let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .superseded)).first)
             var first: [AttemptEffect] = [], second: [AttemptEffect] = []
+            if let failure { ledger.admissionFailed(s1, startKey: 1, failure) }
             let endReply = KeeperAttemptReply.end(inserted ? .leftEntry(g1) : .voided)
             if endRepliesFirst {
                 first = ledger.replied(end.token, endReply)
@@ -183,7 +185,7 @@ struct AdapterAttemptsTests {
             }
             var admitted = false
             if case .inserted(_, admitted: true) = join { admitted = true }
-            let expected: AttemptAnswer = flags.flipped && admitted ? .success(g1) : flags.waiterFailed ? .waiterFailed : .stale
+            let expected: AttemptAnswer = flags.flipped && admitted ? .success(g1) : failure.map { .admissionFailed($0) } ?? .stale
             #expect(answers(first + second) == [expected], "\(join), \(flags)")
             #expect(ends(first + second) == [], "a second E")
             #expect(ledger.recordCount == 0)
@@ -275,6 +277,235 @@ struct AdapterAttemptsTests {
         #expect(ledger.records.isEmpty)
     }
 
+    // MARK: the waiter's failure (Review, 12-23)
+
+    @Test("each reason recorded before J's reply comes back as the answer; the first one wins", arguments: [
+        AttemptAdmissionFailure.superseded, .landClosed, .timeout, .eventOverflow, .inboundOverflow, .removedByHost,
+    ])
+    func admissionFailureIsTheAnswer(reason: AttemptAdmissionFailure) throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        ledger.admissionFailed(s1, startKey: 1, reason)
+        ledger.admissionFailed(s1, startKey: 1, reason == .timeout ? .superseded : .timeout)
+        let first = ledger.replied(j, .join(.inserted(g1, admitted: true)))
+        let end = try #require(ends(first).first, "the failed admission's entry got no E")
+        #expect(answers(first) == [], "answered before E's reply")
+        #expect(answers(ledger.replied(end.token, .end(.leftEntry(g1)))) == [.admissionFailed(reason)])
+    }
+
+    @Test("a failure after the flip records nothing: the flipped success stays")
+    func failureAfterFlipIgnored() {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        _ = ledger.replied(j, .join(.inserted(g1, admitted: true)))
+        ledger.admissionFailed(s1, startKey: 1, .timeout)
+        #expect(ledger.records[s1]?.first?.admissionFailure == nil)
+    }
+
+    /// Each write that fails an admitted join's waiter leaves its reason on the attempt's record, in
+    /// its own step. Mutant: one site drops its reason; its row's answer is `stale`.
+    @Test("every site that fails a waiter records why, until the join flipped", arguments: WaiterFailureSite.allCases, [false, true])
+    func everySiteRecordsItsReason(site: WaiterFailureSite, flipped: Bool) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        let ticket = try admit(&sessions, startKey: 1)
+        if flipped { _ = sessions.apply(.flip(s1)) }
+        let reason = site.fail(&sessions, s1, ticket)
+        #expect(sessions.attempts.records[s1]?.map(\.admissionFailure) == [flipped ? nil : reason])
+    }
+
+    /// Mutant: the failure goes to the session's last unanswered record.
+    @Test("the failure of an older admission isn't told to the session's rejoin")
+    func failureIsNotTheRejoins() throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        let ticket = try admit(&sessions, startKey: 1)
+        // Its J is answered: bound, not flipped yet. The session's rejoin starts, not admitted.
+        let j = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        _ = sessions.attempts.replied(j, .join(.inserted(g1, admitted: true)))
+        _ = sessions.attempts.started(s1, startKey: 2, player: p1, clientID: c1)
+        sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: 2)
+        _ = WaiterFailureSite.flipTimeout.fail(&sessions, s1, ticket)
+        #expect(sessions.attempts.records[s1]?.map(\.startKey) == [1, 2])
+        #expect(sessions.attempts.records[s1]?.map(\.admissionFailure) == [nil, nil])
+    }
+
+    // MARK: the land's end, from the session state
+
+    /// Mutant: every unanswered attempt is told `landClosed`; the flipped one gets a refusal after
+    /// its JoinResponse.
+    @Test("the land's end answers each attempt in flight once: a flipped one its success, the others landClosed")
+    func landEndAnswersAttempts() throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = try admit(&sessions, startKey: 1)
+        _ = sessions.apply(.flip(s1))
+        _ = sessions.apply(.noteFlippedSlot(s1, 0))
+        let s2 = SessionID("s2")
+        _ = sessions.attempts.started(s2, startKey: 2, player: PlayerID("p2"), clientID: ClientID("c2"))
+        #expect(sessions.endAttemptsForLand() == AttemptCommands(
+            effects: [.answer(s1, startKey: 1, .success(g1)), .answer(s2, startKey: 2, .landClosed)],
+            binds: [AttemptBind(startKey: 1, player: p1, slot: 0, requestSync: false)]))
+        #expect(sessions.endAttemptsForLand() == AttemptCommands())
+        #expect(sessions.attempts.records.isEmpty)
+    }
+
+    /// The land's end takes both records of an attempt, whichever state it is in, so no later step
+    /// finds one without the other. Mutant: the session's own record stays.
+    @Test("the land's end drops the session's record with the ledger's, and frees the slot", arguments: ["started", "admitted", "flipped"])
+    func landEndDropsBothRecords(state: String) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        if state == "started" {
+            _ = sessions.attempts.started(s1, startKey: 1, player: p1, clientID: c1)
+            sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: 1)
+        } else {
+            _ = try admit(&sessions, startKey: 1)
+            if state == "flipped" {
+                _ = sessions.apply(.flip(s1))
+                _ = sessions.apply(.noteFlippedSlot(s1, 0))
+            }
+        }
+        guard case .slot = sessions.apply(.allocatePlayerSlot(accountKey: "p1", p1)) else { Issue.record("no slot"); return }
+        let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        #expect(answers(sessions.endAttemptsForLand().effects) == [state == "flipped" ? .success(g1) : .landClosed])
+        #expect(sessions.joinAttempts.isEmpty && sessions.attempts.records.isEmpty)
+        #expect(sessions.playerToSlot[p1] == nil, "the player's slot stayed")
+        let late = sessions.attemptReplied(token, .join(.inserted(g1, admitted: true)))
+        #expect(late.commands == AttemptCommands() && late.undo == .none && sessions.attempts.counts.lateReplies == 1)
+    }
+
+    /// A failed land's end leaves a start its place on the lane, so it can validate afterwards.
+    /// Mutant: the check is gone; the start's commit finds no record to make, and stops the process.
+    @Test("a start that validates after the land's end is refused as the land's", arguments: [false, true])
+    func startAfterTheLandsEnd(landEnded: Bool) {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        var item = MembershipItem(session: s1, joinStart: true)
+        item.key = 1
+        item.playerID = p1
+        sessions.joinStarts[1] = JoinStartProjection(sessionID: s1, clientID: c1, connectionGeneration: nil, joinAttempt: nil)
+        if landEnded { _ = sessions.endAttemptsForLand() }
+        let verdict = sessions.validateStart(StartReads(item: item, connectionLive: nil, attemptEnded: false))
+        switch verdict {
+        case .accept: #expect(!landEnded, "a start began on an ended land")
+        case .refuse(let error): #expect(landEnded && error as? JoinError == .landShuttingDown, "\(error)")
+        }
+    }
+
+    // MARK: the player's clear
+
+    /// Mutant: every reply to an end clears the player; a join that timed out before its insert
+    /// writes a clear into the land's record.
+    @Test("an end's reply says an entry is gone only for an attempt that had one")
+    func entryGoneOnlyWhenThereWasOne() throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .timedOut)).first)
+        #expect(ledger.entryGone(by: .end(.voided), to: end.token) == nil)
+        #expect(ledger.entryGone(by: .end(.nothing), to: end.token) == nil, "no entry is known yet")
+        #expect(ledger.entryGone(by: .end(.leftEntry(g1)), to: end.token)?.1 == p1, "the end found the entry J's reply hasn't named")
+        #expect(ledger.entryGone(by: .end(.landClosed), to: end.token) == nil)
+        #expect(ledger.entryGone(by: .replierEnded(.teardown), to: end.token) == nil)
+        #expect(ledger.entryGone(by: .join(.stale), to: j) == nil)
+        var bound = AdapterAttempts()
+        _ = bound.replied(bound.start(1), .join(.inserted(g1, admitted: true)))
+        let kicked = try #require(ends(bound.endAttempt(s1, startKey: 1, .superseded, entryGone: true)).first)
+        #expect(bound.entryGone(by: .end(.nothing), to: kicked.token)?.1 == p1)
+    }
+
+    /// Mutant: the start asks only its own record; the ledger refuses the commit and stops the process.
+    @Test("a start is refused while the ledger has the session's join unanswered")
+    func startAsksTheLedger() {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = sessions.attempts.started(s1, startKey: 1, player: p1, clientID: c1)
+        var item = MembershipItem(session: s1, joinStart: true)
+        item.key = 2
+        item.playerID = p1
+        sessions.joinStarts[2] = JoinStartProjection(sessionID: s1, clientID: c1, connectionGeneration: nil, joinAttempt: nil)
+        guard case .refuse(JoinStartRefusal.stale) = sessions.validateStart(StartReads(item: item, connectionLive: nil, attemptEnded: false)) else {
+            Issue.record("the start was accepted")
+            return
+        }
+    }
+
+    // MARK: the undo of an admission that isn't bound
+
+    /// What J's reply's step undoes, by who still has the session's binding. Mutants: a closed
+    /// connection's session is only unbound; a reply that names no entry leaves the admission.
+    @Test("an admission that isn't bound: whose binding it is decides the undo", arguments: UndoCase.allCases)
+    func undoOfAnAdmission(undo: UndoCase) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = try admit(&sessions, startKey: 1)
+        _ = sessions.registerPlayer(s1, p1, ticket: .entry(g1))
+        var join = KeeperAttemptReply.Join.inserted(g1, admitted: true)
+        let expected: AttemptUndo
+        switch undo {
+        case .waiterFailed: _ = sessions.apply(.markJoinFailed(s1, .timeout)); expected = .unbind
+        case .closed: sessions.joinAttempts[s1]?.closed = true; expected = .wholeSession(answeredByClose: true)
+        case .closedAfterAFailure:
+            _ = sessions.apply(.markJoinFailed(s1, .timeout))
+            sessions.joinAttempts[s1]?.closed = true
+            expected = .wholeSession(answeredByClose: false)
+        case .bindingGone: sessions.removeJoinedPlayer(s1); expected = .none
+        case .noEntryNamed: join = .landClosed; expected = .unbind
+        }
+        let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        let done = sessions.attemptReplied(token, .join(join))
+        #expect(done.undo == expected)
+        #expect(done.attempt?.session == s1)
+        // The same step posts the end of every inserted entry it doesn't bind.
+        #expect(ends(done.commands.effects).count == (undo == .noEntryNamed ? 0 : 1))
+        #expect(done.commands.binds.isEmpty)
+    }
+
+    enum UndoCase: CaseIterable { case waiterFailed, closed, closedAfterAFailure, bindingGone, noEntryNamed }
+
+    /// Cell 7: the keeper's admission found the connection ended and refused. J's reply reads the
+    /// note, not the transport. Mutant: the note is dropped; the caller is told `notAttached`.
+    @Test("an admission refused for its ended connection answers nothing to retry", arguments: [true, false])
+    func admissionFoundTheConnectionEnded(noted: Bool) throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = sessions.attempts.started(s1, startKey: 1, player: p1, clientID: c1)
+        sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: 1)
+        if noted { _ = sessions.apply(.admitJoinAttempt(s1, g1, connectionEnded: true)) }
+        let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        let done = sessions.attemptReplied(token, .join(.inserted(g1, admitted: false)))
+        #expect(done.undo == .none)
+        let end = try #require(ends(done.commands.effects).first)
+        #expect(answers(sessions.attemptReplied(end.token, .end(.leftEntry(g1))).commands.effects) == [noted ? .denied(reason: nil) : .notAttached])
+    }
+
+    /// The keeper may insert the join before it takes the end. Mutant: the admission doesn't ask the
+    /// record; a session whose disconnect ran would be bound again.
+    @Test("no admission once the attempt's end is out", arguments: [true, false])
+    func noAdmissionAfterTheEnd(ended: Bool) {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = sessions.attempts.started(s1, startKey: 1, player: p1, clientID: c1)
+        sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: 1)
+        if ended { _ = sessions.attempts.endAttempt(s1, startKey: 1, .superseded) }
+        guard case .took(let admitted) = sessions.apply(.admitJoinAttempt(s1, g1)) else { Issue.record("no .took"); return }
+        #expect(admitted == !ended)
+        #expect(sessions.joinAttempts[s1]?.state == (ended ? .started : .admitted(g1)))
+    }
+
+    /// The state an admission leaves before J's reply: a record, an admitted attempt, a join that
+    /// waits for its flip.
+    private func admit(_ sessions: inout AdapterSessions, startKey: UInt64) throws -> SessionTicket {
+        _ = sessions.attempts.started(s1, startKey: startKey, player: p1, clientID: c1)
+        sessions.joinAttempts[s1] = JoinAttemptProjection(attempt: nil, connectionGeneration: nil, requestedPlayer: p1, startKey: startKey, state: .admitted(g1))
+        guard case .ticket(let ticket) = sessions.apply(.issueTicket(s1)) else { throw NoTicket() }
+        _ = sessions.apply(.recordJoining(s1, JoiningDecision(playerID: p1, playerSlot: 0, ticket: ticket,
+                                                              inTurn: InTurnJoinDecision(joinSequence: nil, order: 0, joinResponse: Data(), consumed: false))))
+        return ticket
+    }
+
+    private struct NoTicket: Error {}
+
     // MARK: r8, the adapter's half
 
     @Test("r8: a new attempt while the older one's end is out posts J: the keeper decides")
@@ -328,5 +559,22 @@ struct AdapterAttemptsTests {
         let tokens = [j1, e1, j2, e2]
         #expect(Set(tokens).count == 4)
         #expect(tokens == tokens.sorted(), "the counter went down")
+    }
+}
+
+/// The writes that fail an admitted join's flip waiter.
+enum WaiterFailureSite: String, CaseIterable, Sendable {
+    case eventOverflow, inboundOverflow, flipTimeout, teardown, supersede, hostRemoval
+
+    /// Makes the site's write; the reason it has to leave.
+    func fail(_ sessions: inout AdapterSessions, _ s: SessionID, _ ticket: SessionTicket) -> AttemptAdmissionFailure {
+        switch self {
+        case .eventOverflow: _ = sessions.apply(.markJoinFailed(s, .eventOverflow)); return .eventOverflow
+        case .inboundOverflow: _ = sessions.apply(.failJoin(s, ticket: ticket, reason: .inboundOverflow)); return .inboundOverflow
+        case .flipTimeout: _ = sessions.apply(.failJoin(s, ticket: ticket, reason: .timeout)); return .timeout
+        case .teardown: _ = sessions.apply(.markJoinsFailed([s], .landClosed)); return .landClosed
+        case .supersede: _ = sessions.endSession(s, generation: nil, marksAttemptLeft: false, clearsInboundClosed: false, failing: .superseded); return .superseded
+        case .hostRemoval: _ = sessions.endSession(s, generation: nil, marksAttemptLeft: false, clearsInboundClosed: false, failing: .removedByHost); return .removedByHost
+        }
     }
 }

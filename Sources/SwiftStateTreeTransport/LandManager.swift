@@ -231,7 +231,10 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     /// Whether the lands' keepers start their tick and sync loops (the default). Off only
     /// through the `Diagnostics` init, for a benchmark that steps its lands itself.
     private let autoStartLoops: Bool
-    
+    /// How this manager's lands exchange a join attempt's messages (#546 cut 1, O1): read once,
+    /// when the manager is made, and handed to every adapter it creates.
+    package let membershipChannel: MembershipChannel = MembershipChannel.testDefault
+
     /// Initialize a LandManager.
     ///
     /// - Parameters:
@@ -645,7 +648,8 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
             clientEventHashes: clientEventHashes,
             logger: logger,
             // With a shared transport the router owns its delegate and every join.
-            joinsThroughRouter: sharedTransport != nil
+            joinsThroughRouter: sharedTransport != nil,
+            membershipChannel: membershipChannel
         )
         if let syncLagPolicy {
             await transportAdapter.setSyncLagPolicy(syncLagPolicy)
