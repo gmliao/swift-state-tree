@@ -258,6 +258,36 @@ public actor WebSocketTransport: Transport {
     /// yet; that callback must not notify the delegate a second time.
     private var serverClosedSessions: Set<SessionID> = []
 
+    /// A close `closeSession` has decided and not yet made (#1788): its session's queue is gone,
+    /// so `stop` no longer finds it there, while the delegate's disconnect work runs before the
+    /// close. `stop` makes the waiting ones itself, each with its own close, so a server's stop
+    /// leaves no connection unclosed behind it; one whose close is being made, it waits for.
+    private struct CloseOnItsWay {
+        let connection: WebSocketConnection
+        let close: SessionClose
+        /// `closeSession` is making the close: `stop` waits for it instead of closing again.
+        var sending = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// By the connection, not the ID alone: a newer connection under the same ID can decide its
+    /// own close while an older close is still being made (the client's disconnect frees the ID).
+    private struct CloseKey: Hashable {
+        let session: SessionID
+        let generation: UInt64
+    }
+
+    private var closesOnTheirWay: [CloseKey: CloseOnItsWay] = [:]
+
+    /// `close` sent to `connection`: `nil` or 1000 as the plain close, as `closeSession` sends it.
+    private static func send(_ close: SessionClose?, to connection: WebSocketConnection) async {
+        if let close, close != .normal {
+            try? await connection.close(with: close)
+        } else {
+            try? await connection.close()
+        }
+    }
+
     /// How long `closeSession` waits for the server's own disconnect callback before it logs
     /// the close as unconfirmed and forgets the session. A close with a grace waits that much
     /// longer (`serverCloseConfirmDeadline(for:)`).
@@ -381,16 +411,41 @@ public actor WebSocketTransport: Transport {
         serverClosedSessions.formUnion(queues.map(\.key))
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
+        // The closes `closeSession` decided and hasn't made (#1788), taken in this segment: this
+        // stop makes them, with their own code, and their `closeSession` then makes none. Their
+        // disconnects are that `closeSession`'s to deliver, not this stop's.
+        let onTheirWay = closesOnTheirWay.keys.sorted { ($0.session.rawValue, $0.generation) < ($1.session.rawValue, $1.generation) }
+        var waiting: [CloseOnItsWay] = []
+        var beingMade: [CloseKey] = []
+        for key in onTheirWay {
+            if closesOnTheirWay[key]?.sending == true {
+                beingMade.append(key)
+            } else if let entry = closesOnTheirWay.removeValue(forKey: key) {
+                waiting.append(entry)
+            }
+        }
         // Finish all continuations so drain tasks exit, then close connections
         for (_, queue) in queues {
             queue.continuation.finish()
             queue.drainTask.cancel()
             // A drain stuck in a send outlives its cancellation: release its flush waiters now.
             queue.flushWaiters.endAll()
-            if let close {
+            // A close already decided for the queue's marker (a 4017 behind its last frames)
+            // keeps its code: the first close decided for a connection is the one it gets.
+            if queue.closeMarkerYielded {
+                await Self.send(queue.markerClose, to: queue.connection)
+            } else if let close {
                 try? await queue.connection.close(with: close)
             } else {
                 try? await queue.connection.close()
+            }
+        }
+        for entry in waiting {
+            await Self.send(entry.close, to: entry.connection)
+        }
+        for key in beingMade {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                if closesOnTheirWay[key] == nil { done.resume() } else { closesOnTheirWay[key]?.waiters.append(done) }
             }
         }
         // After the closes: the delegate's cleanup (the adapter's leave, the router's unbind)
@@ -802,12 +857,17 @@ public actor WebSocketTransport: Transport {
     /// so (`ClosedAwaitingConnection`). A server shutdown's sessions step uses it (#351).
     package func closeSession(_ sessionID: SessionID, with close: SessionClose, awaitingClosed: Bool) async {
         guard let queue = sessionQueues[sessionID] else { return }
+        // On its way from here until it is made (#1788): a stop during the disconnect below no
+        // longer finds the queue, and makes this close instead.
+        let key = CloseKey(session: sessionID, generation: queue.generation)
+        closesOnTheirWay[key] = CloseOnItsWay(connection: queue.connection, close: close)
         serverClosedSessions.insert(sessionID)
         await handleDisconnection(sessionID: sessionID)
-        if close == .normal {
-            try? await queue.connection.close()
-        } else {
-            try? await queue.connection.close(with: close)
+        // Gone from the map: a stop made it while the disconnect ran, so not a second close.
+        if closesOnTheirWay[key] != nil {
+            closesOnTheirWay[key]?.sending = true
+            await Self.send(close, to: queue.connection)
+            closesOnTheirWay.removeValue(forKey: key)?.waiters.forEach { $0.resume() }
         }
         let deadline = serverCloseConfirmDeadline(for: close)
         if let schedule = scheduleServerCloseExpiry {
