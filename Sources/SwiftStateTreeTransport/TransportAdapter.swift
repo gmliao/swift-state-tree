@@ -8230,16 +8230,18 @@ extension TransportAdapter {
                 return
             }
             slot.resume(with: result)
-            if success?.requestSync == true { requestSyncForMailedJoin() }
+            if let success { runMailedJoinFollowUp(requestingSync: success.requestSync) }
         }
     }
 
-    /// The sync turn that flips a join its commit didn't (#1328): nothing waits for it.
-    /// It passes the calls path's follow-up holds at the same moments (#546 cut 1, 1c-3, S4): bound,
-    /// then registered and before the sync request. So a test's hold at `.joinFollowUpStarted` or
-    /// `.joinSyncRequested` serves both paths under one name, and the owed-idle wait
-    /// (`waitForJoinAnswerOwedIdleForTesting`) counts this task as it counts the calls follow-up.
-    private func requestSyncForMailedJoin() {
+    /// A bound mailed join's follow-up, as the calls path runs one for every bound join
+    /// (#546 cut 1, 1c-3, S4): it passes `.joinFollowUpStarted`, and, for a join its commit didn't
+    /// flip (#1328), `.joinSyncRequested` and then the sync turn that flips it, which nothing waits
+    /// for. So a test's hold at either point serves both paths under one name, at the same
+    /// moments, and the owed-idle wait (`waitForJoinAnswerOwedIdleForTesting`) counts this task
+    /// as it counts the calls follow-up. A join that flipped in its commit step passes the first
+    /// point only (rows that hold it there: JoinFlipBeforeCommitTests, JoinAnswerWindowLeakTests).
+    private func runMailedJoinFollowUp(requestingSync: Bool) {
         let holds = holds
         joinAnswerOwedInFlight += 1
         let work = beginHostWork(category: .joinFollowUp)
@@ -8247,8 +8249,10 @@ extension TransportAdapter {
             defer { self.endHostWork(work) }
             await JoinWorkContext.$current.withValue(work) {
                 await holds.at(.joinFollowUpStarted)
-                await holds.at(.joinSyncRequested)
-                await self.keeper.requestJoinSyncTurn()
+                if requestingSync {
+                    await holds.at(.joinSyncRequested)
+                    await self.keeper.requestJoinSyncTurn()
+                }
             }
             self.joinAnswerOwedEnded()
         }
