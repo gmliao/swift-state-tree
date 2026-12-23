@@ -357,16 +357,21 @@ extension AdapterSessions {
     /// a calls-mode land, and nothing the second time. The session's own record of each attempt goes
     /// with the ledger's: from here a late insert finds no attempt to admit. A join admitted and not
     /// flipped is marked failed here, so nothing flips it after its answer.
-    mutating func endAttemptsForLand() -> AttemptCommands {
+    ///
+    /// `failed`: the land failed, rather than ended (#1775): such a join is answered with the
+    /// failure's close, whether or not its waiter had failed before.
+    mutating func endAttemptsForLand(failed: Bool) -> AttemptCommands {
         guard mailMembership, !attempts.hasLandEnded else { return AttemptCommands() }
         endedBeforeAdmission.removeAll()
         var flipped: [UInt64: AttemptSuccess] = [:]
         var failedFlips: [FailedFlip] = []
+        var failedAdmissions: [UInt64: Bool] = [:]
         for session in joinAttempts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard let attempt = joinAttempts.removeValue(forKey: session) else { continue }
             _ = apply(.releaseSlotIfUnused(attempt.requestedPlayer, endingAttemptOf: nil))
             guard case .admitted(let generation) = attempt.state else { continue }
             guard let slot = attempt.flippedSlot else {
+                if failed { failedAdmissions[attempt.startKey] = attempt.closed }
                 guard let join = joining[session], !join.inTurn.failed else { continue }
                 joining[session]?.inTurn.failed = true
                 failedFlips.append(FailedFlip(session: session, ticket: join.ticket))
@@ -374,7 +379,7 @@ extension AdapterSessions {
             }
             flipped[attempt.startKey] = AttemptSuccess(entry: generation, player: attempt.requestedPlayer, slot: slot, requestSync: false)
         }
-        return AttemptCommands(effects: attempts.landEnded(flipped: flipped), failedFlips: failedFlips)
+        return AttemptCommands(effects: attempts.landEnded(flipped: flipped, failedAdmissions: failed ? failedAdmissions : nil), failedFlips: failedFlips)
     }
 
     /// The keeper's reply to one of a mail-mode attempt's messages (A3, A4): the ledger decides
@@ -401,6 +406,7 @@ extension AdapterSessions {
                                        left: attempt.left, flipped: attempt.flippedSlot != nil)
         flags.slot = attempt.flippedSlot ?? joining[session]?.playerSlot ?? 0
         flags.stillJoining = attempt.flippedSlot == nil && joining[session] != nil
+        if case .admitted = attempt.state { flags.admittedHere = true }
         let commands = AttemptCommands(effects: attempts.replied(token, reply, flags: flags))
         if commands.effects.contains(where: { if case .bound = $0 { true } else { false } }) {
             // Registered: ready to flip once its OnJoin is consumed. One still joining asks for the
@@ -414,6 +420,9 @@ extension AdapterSessions {
             if attempt.isLive || (joining[session] == nil && players[session] == nil) { memberJoinAttempts.removeValue(forKey: session) }
             return (commands, (session, attempt), .none)
         }
+        // Flipped, and then the land failed: the client is told its success, and the session stays for
+        // the failure's close to find.
+        if flags.flipped, case .join(.failedAfterAdmission) = reply { return (commands, (session, attempt), .none) }
         memberJoinAttempts.removeValue(forKey: session)
         // By the attempt's own record, not by the reply's name: a keeper that lost the admission's
         // answer (a re-entry) replies as if it hadn't admitted the session.
