@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/pre-push-checks.sh, each case in a throwaway clone of this checkout's HEAD
 # (with the working tree's pre-push-checks.sh, lint-text-encoding.py, check-plan-index.sh,
-# check-plan-probes.sh, plans-index.py, check-turns-doc-blocks.py and solutions-index.py copied in),
+# check-plan-probes.sh, plans-index.py, check-turns-doc-blocks.py, check-citations.py and
+# solutions-index.py copied in),
 # against that HEAD as the base.
 # Usage: scripts/test-pre-push-checks.sh [case-name-regex]   (default: every case)
 # The setup commands are strings eval'd in the clone, so their $variables are meant to stay
@@ -105,6 +106,7 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   cp "$root/scripts/lint-text-encoding.py" "$dir/scripts/lint-text-encoding.py"
   cp "$root/scripts/check-plan-index.sh" "$dir/scripts/check-plan-index.sh"
   cp "$root/scripts/check-turns-doc-blocks.py" "$dir/scripts/check-turns-doc-blocks.py"
+  cp "$root/scripts/check-citations.py" "$dir/scripts/check-citations.py"
   cp "$root/scripts/solutions-index.py" "$dir/scripts/solutions-index.py"
   cp "$root/scripts/check-plan-probes.sh" "$dir/scripts/check-plan-probes.sh"
   cp "$root/scripts/plans-index.py" "$dir/scripts/plans-index.py"
