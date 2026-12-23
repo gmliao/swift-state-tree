@@ -161,7 +161,9 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
     /// Tests with a hook installed: `post`s an attempt's mail once the hold at `point` lets it go,
     /// where the call it replaces would hold (`.join`, `.leave`); nil: no hold of its own. The
     /// mail of one session keeps its order, so an end never overtakes its join; other sessions' goes
-    /// on. False, with nothing done, when no hook is installed: the caller posts.
+    /// on. Each session's mail has its own task: while a hook is installed, for any point, two
+    /// sessions' joins may reach the keeper in another order than they were posted, so a row that
+    /// needs that order lets the first one arrive before it sends the second. False, with nothing done, when no hook is installed: the caller posts.
     func holdAttemptMail(of session: SessionID, at point: LandKeeperHoldPoint?, _ post: @escaping @Sendable () -> Void) -> Bool {
         lock.withLock {
             let before = attemptMail[session]?.task
