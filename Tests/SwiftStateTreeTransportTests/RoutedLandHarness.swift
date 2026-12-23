@@ -169,6 +169,11 @@ final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
         await router.closeSessionsForShutdown(progress: progress)
     }
 
+    /// The router's sessions step of a land's stop, each closed with `close`.
+    func closeSessions(boundTo epoch: Epoch, with close: SessionClose) async {
+        await router.closeSessions(boundTo: epoch) { close }
+    }
+
     /// The land the router bound `session` to.
     func boundLandID(for session: String) async -> LandID? {
         await router.getBoundLandID(for: SessionID(session))

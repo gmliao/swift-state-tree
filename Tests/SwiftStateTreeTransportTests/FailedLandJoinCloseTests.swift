@@ -179,6 +179,47 @@ struct FailedLandJoinCloseTests {
         #expect(await newer.events == ["close 4016"])
     }
 
+    /// Who took the session before the router acted on the join's answer.
+    enum Taker: CaseIterable, Sendable { case landStop, hostShutdown }
+
+    /// The answer carries the owed 4016, and the router holds it when a stop or a host shutdown takes
+    /// the session. Taking it ends the attempt in the router (`removeSession`), so the handler closes
+    /// nothing: the taker's code is the client's. The stop's is 4014 here, as for a close request
+    /// issued before the failure. Mutant (`landStop`): the router closes without asking whether the
+    /// attempt is current; its 4016 comes first. The shutdown has no hold between its take and its
+    /// close, so there the connection is closed already, and the row shows only that nothing follows.
+    @Test("a session a stop or a shutdown took first: its code alone, no 4016", arguments: Taker.allCases, [MembershipChannel.calls, .mail])
+    func takenFirst(taker: Taker, channel: MembershipChannel) async throws {
+        let f = try await Fixture(channel)
+        let close = TestGate(), handler = TestGate(), snapshot = TestGate()
+        defer { close.open(); handler.open(); snapshot.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
+        await f.harness.installRouterHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit) { await handler.arrive() }.on(.stopSnapshot) { await snapshot.arrive() }.hook)
+        await f.adapter.setSyncEncodeFaultForTesting { $0 == PlayerID("p1") }
+        let call = try await f.join()
+        try #require(await handler.waitForArrivals(1), "the join never had its answer")
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        let harness = f.harness, epoch = f.container.epoch
+        switch taker {
+        case .landStop:
+            let stop = Task { await harness.closeSessions(boundTo: epoch, with: .landStopped) }
+            try #require(await snapshot.waitForArrivals(1), "the stop never took the session")
+            handler.open()
+            try #require(await withinHangBound { await call.value }, "the handler never returned")
+            #expect(await f.client.events == [], "the router closed a session the stop had taken")
+            snapshot.open()
+            try #require(await withinHangBound { await stop.value }, "the stop never ended")
+        case .hostShutdown:
+            try #require(await withinHangBound { await harness.closeSessionsForShutdown(progress: ShutdownLeaveProgress()) }, "the shutdown never ended")
+            handler.open()
+            try #require(await withinHangBound { await call.value }, "the handler never returned")
+        }
+        close.open()
+        await f.ended()
+        #expect(await f.client.events == ["close \(taker == .landStop ? 4014 : 1001)"])
+    }
+
     /// By calls: superseded while its answer is on the way, then the land fails, then the answer. The
     /// 4017 and its frame are one writer element. Mutant: the waiter's reason isn't asked; the
     /// router's 4016 can come first.
