@@ -951,7 +951,12 @@ extension KeeperModel {
         case let .attemptRequested(join, token):
             // Behind a detach, the reply table has answered it: it begins nothing.
             if !membership.attemptRepliesEnded {
-                joinFlowBegin(behavior, store, &turn, join.call, answers: .conversation(token: token))
+                var call = join.call
+                #if DEBUG
+                // The keeper's own join sent as mail for a test: with its harness marks and its intake.
+                if let own = behavior.flowReads?.facadeJoins.withLock({ $0.take(token) }) { call = own }
+                #endif
+                joinFlowBegin(behavior, store, &turn, call, answers: .conversation(token: token))
             }
         case let .flowStep(step):
             let handoffs = withFlowFrameOnFailure(behavior, store, &turn, handsOff: true) { m, frame, turn in
