@@ -11,8 +11,24 @@ package enum MembershipChannel: Sendable, Equatable {
     /// default changes after that (1c-flip).
     case mail
 
-    /// The mode a land created in this task gets when its creator names none: `.calls`, unless a
-    /// test runs its body with `$testDefault.withValue(.mail)`. A `LandManager` reads it once, when it
-    /// is made, and hands it to every adapter it creates.
-    @TaskLocal package static var testDefault: MembershipChannel = .calls
+    /// The mode a land created in this task gets when its creator names none: the process's
+    /// (`environmentDefault`), unless a test runs its body with `$testDefault.withValue(_:)`. A
+    /// `LandManager` reads it once, when it is made, and hands it to every adapter it creates.
+    @TaskLocal package static var testDefault: MembershipChannel = environmentDefault
+
+    /// The test process's mode (#546 1c-3): `SST_MEMBERSHIP_CHANNEL=mail` runs every land of the
+    /// process by mail, a detached task's included, unless a row picks its own. Read once. Any
+    /// other value stops the process, so a misspelt run can't pass as calls. A release build
+    /// ignores it.
+    package static let environmentDefault: MembershipChannel = {
+        #if DEBUG
+        switch EnvHelpers.getEnvString(key: TransportEnvKeys.membershipChannel, defaultValue: "calls") {
+        case "calls": return .calls
+        case "mail": return .mail
+        case let other: preconditionFailure("\(TransportEnvKeys.membershipChannel) is `calls` or `mail`, not `\(other)`")
+        }
+        #else
+        return .calls
+        #endif
+    }()
 }
