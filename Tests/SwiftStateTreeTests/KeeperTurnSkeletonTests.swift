@@ -617,9 +617,9 @@ struct KeeperTurnSkeletonTests {
 
         // The join's OnJoin is applied by an input turn, whose phase returns the re-entering
         // factory.
-        await #expect(throws: LandInputRejection.landClosed) {
+        expectJoinEnded(await joinFailure {
             try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
-        }
+        }, .landClosed)
 
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect(await keeper.reentryViolationsForTesting == 1)
@@ -652,7 +652,7 @@ struct KeeperTurnSkeletonTests {
                 break
             }
             reentered.append(n)
-            #expect(rejection as? LandInputRejection == .landClosed, "call \(n): \(String(describing: rejection))")
+            expectJoinEnded(rejection, .landClosed, "call \(n)")
             #expect(keeper.failure?.kind == .keeperReentry, "call \(n)")
             #expect(await keeper.reentryViolationsForTesting == 1, "call \(n)")
             #expect(await keeper.lateReentriesAppliedForTesting == 0, "call \(n): applied by the backstop, not in the call")
@@ -759,7 +759,7 @@ struct KeeperTurnSkeletonTests {
             answer = error
         }
         #expect(transport.reenteredAtNth)
-        #expect(answer as? LandInputRejection == .landClosed, "the join's answer: \(String(describing: answer))")
+        expectJoinEnded(answer, .landClosed, "the join's answer")
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect(await keeper.reentryViolationsForTesting == 1)
         // The report follows the commit: OnJoin ran, and the failure's drain

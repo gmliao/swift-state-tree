@@ -170,6 +170,8 @@ struct PrologueR3RowsTests {
         probe: @escaping @Sendable (String) -> Void
     ) -> StepEnd {
         core.setInTurnProbeForTesting(probe)
+        // An entry of the step's own, whose end hands off what it owed: a mailed join's reply.
+        core.beginEntry()
         core.core.step(input, caller: nil)
         core.setInTurnProbeForTesting(nil)
         let end = StepEnd(
@@ -177,6 +179,8 @@ struct PrologueR3RowsTests {
             drainRequested: core.core.read { $0.drainRequested },
             destroyKeyLive: core.core.read { $0.destroyTimerDeadline != nil }
         )
+        core.runSegment()
+        core.endEntryIfOpen()
         // The teardown runs on the next control step, after the tested step's state was read.
         core.sendNoted(.requestJoinSyncTurn)
         return end
