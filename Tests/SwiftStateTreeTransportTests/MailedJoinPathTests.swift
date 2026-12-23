@@ -60,18 +60,18 @@ struct MailPath {
     /// flip waiter fails after the admission. `leaveGate` holds OnLeave's resolver.
     let landID: String
 
-    init(channel: MembershipChannel, refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], leaveGate: TestGate? = nil,
+    init(channel: MembershipChannel, refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], floodOf: Int = 3, leaveGate: TestGate? = nil,
          joinGate: TestGate? = nil, resolvesJoins: Bool = false, encodingConfig: TransportEncodingConfig? = nil, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
         landID = "mail-path:\(UUID().uuidString)"
         if let leaveGate { LeaveGates.set(leaveGate, landID) }
         if let joinGate { LeaveGates.set(joinGate, "join \(landID)") }
-        keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, resolvesJoins: resolvesJoins || joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
+        keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, floodOf: floodOf, resolvesJoins: resolvesJoins || joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
         adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID, encodingConfig: encodingConfig, joinsThroughRouter: false, membershipChannel: channel) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
         _ = await keeper.attachTransport(adapter)
         await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
     }
 
-    static func land(refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], resolvesJoins: Bool = false, onJoin: (@Sendable (LandContext) -> Void)? = nil) -> LandDefinition<MailPathState> {
+    static func land(refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], floodOf: Int = 3, resolvesJoins: Bool = false, onJoin: (@Sendable (LandContext) -> Void)? = nil) -> LandDefinition<MailPathState> {
         Land("mail-path", using: MailPathState.self) {
             ServerEvents { Register(PathEvent.self) }
             Rules {
@@ -86,7 +86,7 @@ struct MailPath {
                     state.log.append("join \(ctx.playerID.rawValue)")
                     onJoin?(ctx)
                     if floods.contains(ctx.sessionID.rawValue) {
-                        for n in 0 ..< 3 { ctx.emitEvent(PathEvent(n: n), to: .session(ctx.sessionID)) }
+                        for n in 0 ..< floodOf { ctx.emitEvent(PathEvent(n: n), to: .session(ctx.sessionID)) }
                     }
                 } }
                 OnLeave(resolvers: PathLeaveResolver.self) { (state: inout MailPathState, _: PathLoaded?, ctx: LandContext) in
@@ -216,14 +216,14 @@ struct MailedJoinPathTests {
     func droppedEventsAreCounted(encoding: TransportEncodingConfig) async throws {
         var dropped: [MembershipChannel: Int] = [:]
         for channel in [MembershipChannel.calls, .mail] {
-            let f = await MailPath(channel: channel, floods: ["s1"], encodingConfig: encoding)
+            let f = await MailPath(channel: channel, floods: ["s1"], floodOf: 6, encodingConfig: encoding)
             #expect(await f.joinBounded("p1", session: "s1") == "threw eventOverflow")
             #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
             dropped[channel] = await f.adapter.eventsDroppedForJoiningSessions
             await f.keeper.forceShutdown()
         }
         #expect(dropped[.mail] == dropped[.calls])
-        #expect(dropped[.mail] == 3, "\(dropped)")
+        #expect(dropped[.mail] == 6, "\(dropped)")
     }
 
     /// Cell 2: the session is superseded between its admission and its answer, here from its own

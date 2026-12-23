@@ -57,6 +57,13 @@ struct MailedBudgetTests {
 
         func open() { join.open(); timer.open() }
 
+        /// Lets the join go on, with the adapter's set of ended sessions empty: it is bounded, so it
+        /// may have evicted this one, and only the end's own mark may refuse the join.
+        func goOn() async {
+            await container.transportAdapter.setEndedSessionCapacityForTesting(16)
+            join.open()
+        }
+
         /// What the client was told, and what the land saw.
         func outcome() async -> String {
             let errors = await connection.messages.compactMap { if case .error(let error) = $0.payload { "\(error.code): \(error.message)" } else { nil } }
@@ -85,7 +92,7 @@ struct MailedBudgetTests {
             try #require(await f.timer.waitForArrivals(1))
             f.timer.open()
             try #require(await f.answered.waitForArrivals(1))
-            f.join.open()
+            await f.goOn()
             #expect(await withinHangBound { await call.value }, "\(channel): the handler never returned")
             #expect(await f.connection.waitUntilClosed(), "\(channel): the session wasn't closed")
             #expect(await f.container.keeper.testPort.settle(within: .seconds(10)) == .settled)
@@ -200,7 +207,7 @@ struct MailedBudgetTests {
             let shutdown = Task { await f.harness.closeSessionsForShutdown(progress: progress) }
             // A start before its commit holds its session's lane, and the disconnect waits for it.
             if window != .startQueued { #expect(await withinHangBound { await shutdown.value }, "\(channel): the removal never ended") }
-            f.join.open()
+            await f.goOn()
             #expect(await withinHangBound { await shutdown.value; await call.value }, "\(channel): never ended")
             #expect(await f.container.keeper.testPort.settle(within: .seconds(10)) == .settled)
             outcomes[channel] = "\(await f.outcome()) \(progress.snapshot)"
