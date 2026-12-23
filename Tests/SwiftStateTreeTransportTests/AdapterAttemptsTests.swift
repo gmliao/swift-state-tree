@@ -414,7 +414,14 @@ struct AdapterAttemptsTests {
         var bound = AdapterAttempts()
         _ = bound.replied(bound.start(1), .join(.inserted(g1, admitted: true)))
         let kicked = try #require(ends(bound.endAttempt(s1, startKey: 1, .superseded, entryGone: true)).first)
-        #expect(bound.entryGone(by: .end(.nothing), to: kicked.token)?.1 == p1)
+        // C2 of the 1c-3 grouping: the keeper removed this entry itself (a kick), and that removal
+        // cleared the player; the end's `nothing` clears nothing more (by mail the record had
+        // read [seed, clear, clear, seed]). An end of an entry the keeper didn't remove still does.
+        #expect(bound.entryGone(by: .end(.nothing), to: kicked.token) == nil, "a second clear for a removed entry")
+        var member = AdapterAttempts()
+        _ = member.replied(member.start(1), .join(.inserted(g1, admitted: true)))
+        let ended = try #require(ends(member.endAttempt(s1, startKey: 1, .sessionEnded)).first)
+        #expect(member.entryGone(by: .end(.nothing), to: ended.token)?.1 == p1)
     }
 
     /// Mutant: the start asks only its own record; the ledger refuses the commit and stops the process.

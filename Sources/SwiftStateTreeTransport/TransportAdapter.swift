@@ -3570,8 +3570,15 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 return nil
             }
             defer { answerSlots.removeValue(forKey: key) }
-            if let result = slot.result { return try result.get() }
-            return try await withCheckedThrowingContinuation { slot.waiter = $0 }
+            let bound: JoinResult?
+            if let result = slot.result { bound = try result.get() } else { bound = try await withCheckedThrowingContinuation { slot.waiter = $0 } }
+            // The calls path's bind log (`bindJoin`), which operators read (C4 of the 1c-3
+            // grouping). Here, on the caller's resume, outside the step that answered it. By mail a
+            // success also covers a join that flipped and then wasn't bound (its connection closed,
+            // or its land failed): `AttemptSuccess` doesn't tell them apart, so that one logs the
+            // line too, where calls logs only a bind (Review on 347cccb5d).
+            if let bound { logger.info("Session registered via Router: session=\(bound.sessionID.rawValue), player=\(bound.playerID.rawValue)") }
+            return bound
         }
         let started = flowBehavior.joinStartHosts.withLock { $0[key] }
         guard let completion = started?.completion else {
