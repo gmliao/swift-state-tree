@@ -95,12 +95,15 @@ struct FailedJoinResponseCloseTests {
         try #require(await withinHangBound { _ = await server.stopLand(landID: landID) })
         await transport.flushSessionQueues()
         #expect(container.keeper.failure?.kind == .responseEncode)
-        #expect(await connection.events == ["close 4016"])
+        // Read first: an #expect with the await inside doesn't print the list.
+        let received = await connection.events, otherReceived = await otherConnection.events
+        #expect(received == ["close 4016"])
         #expect(await transport.connectionGeneration(for: failing) == nil, "the connection is still listed")
         #expect(await container.transportAdapter.joinHostTablesForTesting() == "")
-        #expect(await otherConnection.events.filter { $0.hasPrefix("close") } == ["close 4016"])
-        #expect(await otherConnection.events.allSatisfy { !$0.contains("retry") })
+        #expect(otherReceived.filter { $0.hasPrefix("close") } == ["close 4016"], "\(otherReceived)")
+        #expect(otherReceived.allSatisfy { !$0.contains("retry") }, "\(otherReceived)")
         try await host.shutdown()
-        #expect(await connection.events == ["close 4016"], "closed a second time")
+        let afterShutdown = await connection.events
+        #expect(afterShutdown == ["close 4016"], "closed a second time")
     }
 }

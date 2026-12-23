@@ -11,6 +11,17 @@ import Testing
 
 private let retry = "\(ErrorCode.joinDenied.rawValue): Land is shutting down, retry the join"
 
+private extension ClientEventLog {
+    /// Expects the whole list to be `expected`. The list is read first, so a failure prints it: an
+    /// `#expect` with the await inside shows "<not evaluated>".
+    nonisolated func expectEvents(
+        _ expected: [String], _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let received = await events
+        #expect(received == expected, comment, sourceLocation: sourceLocation)
+    }
+}
+
 @Suite("#1775: a join that a failed land had admitted is closed with 4016, and hears nothing else", .timeLimit(.minutes(2)))
 struct FailedLandJoinCloseTests {
     private struct Fixture {
@@ -92,7 +103,7 @@ struct FailedLandJoinCloseTests {
         close.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
-        #expect(await f.client.events == ["close 4016"])
+        await f.client.expectEvents(["close 4016"])
         #expect(await f.adapter.joinHostTablesForTesting() == "")
         #expect(f.container.keeper.failure != nil)
     }
@@ -108,7 +119,7 @@ struct FailedLandJoinCloseTests {
         await f.adapter.setJoinFlipHeldForTesting(true)
         let call = try await f.join()
         try #require(await withinHangBound { await call.value })
-        #expect(await f.client.events == [], "control: the join flipped")
+        await f.client.expectEvents([], "control: the join flipped")
         let close = TestGate()
         defer { close.open() }
         await f.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
@@ -121,7 +132,7 @@ struct FailedLandJoinCloseTests {
         close.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
-        #expect(await f.client.events == ["close 4016"])
+        await f.client.expectEvents(["close 4016"])
         #expect(await f.adapter.joinHostTablesForTesting() == "")
     }
 
@@ -135,7 +146,7 @@ struct FailedLandJoinCloseTests {
         await f.adapter.setJoinFlipHeldForTesting(true)
         let call = try await f.join()
         try #require(await withinHangBound { await call.value })
-        #expect(await f.client.events == [], "control: the join flipped")
+        await f.client.expectEvents([], "control: the join flipped")
         let writer = TestGate(), close = TestGate()
         defer { writer.open(); close.open() }
         AdapterTestPort.holdWriter(await f.adapter.outboundWriter) { await writer.arrive() }
@@ -146,12 +157,12 @@ struct FailedLandJoinCloseTests {
         try #require(await close.waitForArrivals(1), "the land never failed")
         await f.adapter.endSessionTicketsForTeardown(permanent: false)
         _ = try await f.harness.reply(of: call, session: "s1")
-        #expect(await f.client.events == [], "a close overtook the frame in the writer")
+        await f.client.expectEvents([], "a close overtook the frame in the writer")
         writer.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         close.open()
         await f.ended()
-        #expect(await f.client.events == ["state", "close 1000"])
+        await f.client.expectEvents(["state", "close 1000"])
     }
 
     /// Not admitted yet: it isn't this land's session, and may join the next one. Mutant: the mark is
@@ -168,7 +179,7 @@ struct FailedLandJoinCloseTests {
         #expect(await withinHangBound { await call.value }, "the router never answered")
         gate.open()
         await f.ended()
-        #expect(await f.client.events == [retry])
+        await f.client.expectEvents([retry])
         #expect(await f.adapter.joinHostTablesForTesting() == "")
     }
 
@@ -184,7 +195,7 @@ struct FailedLandJoinCloseTests {
         if permanent { await f.container.keeper.forceShutdown() } else { await f.adapter.endSessionTicketsForTeardown(permanent: false) }
         _ = try await f.harness.reply(of: call, session: "s1")
         await f.adapter.waitForOutboundIdleForTesting()
-        #expect(await f.client.events == [retry])
+        await f.client.expectEvents([retry])
         if !permanent { await f.container.keeper.forceShutdown() }
     }
 
@@ -204,8 +215,9 @@ struct FailedLandJoinCloseTests {
         await f.fail()
         #expect(await newer.waitUntilClosed(), "the newer session was never closed")
         await f.ended()
-        #expect(await f.client.events.filter { $0.hasPrefix("close") } == ["close 4017"])
-        #expect(await newer.events == ["close 4016"])
+        let older = await f.client.events
+        #expect(older.filter { $0.hasPrefix("close") } == ["close 4017"], "\(older)")
+        await newer.expectEvents(["close 4016"])
     }
 
     /// Who took the session before the router acted on the join's answer.
@@ -236,7 +248,7 @@ struct FailedLandJoinCloseTests {
             try #require(await snapshot.waitForArrivals(1), "the stop never took the session")
             handler.open()
             try #require(await withinHangBound { await call.value }, "the handler never returned")
-            #expect(await f.client.events == [], "the router closed a session the stop had taken")
+            await f.client.expectEvents([], "the router closed a session the stop had taken")
             snapshot.open()
             try #require(await withinHangBound { await stop.value }, "the stop never ended")
         case .hostShutdown:
@@ -246,7 +258,7 @@ struct FailedLandJoinCloseTests {
         }
         close.open()
         await f.ended()
-        #expect(await f.client.events == ["close \(taker == .landStop ? 4014 : 1001)"])
+        await f.client.expectEvents(["close \(taker == .landStop ? 4014 : 1001)"])
     }
 
     /// What closed the session while its join's answer was on the way.
@@ -289,6 +301,6 @@ struct FailedLandJoinCloseTests {
         case .takeover: ["\(ErrorCode.joinDenied.rawValue): Join superseded by a newer join of the player", "close 4017"]
         case .finalFrame: ["state", "close 1000"]
         }
-        #expect(await f.client.events == expected)
+        await f.client.expectEvents(expected)
     }
 }

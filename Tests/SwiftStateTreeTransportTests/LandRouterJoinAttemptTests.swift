@@ -296,7 +296,8 @@ struct LandRouterJoinAttemptTests {
         try #require(await withinHangBound { await admission.value })
         await h.adapter.waitForOutboundIdleForTesting()
         await h.transport.flushSessionQueues()
-        #expect(await connection.closeCodes == [4016], "the router's own close")
+        let routerCloses = await connection.closeCodes
+        #expect(routerCloses == [4016], "the router's own close")
         #expect(await connection.frames.isEmpty)
         let attempt = await h.router.lastJoinAttempt
         let retry = try h.joinFrame("retry-held", player: "p2")
@@ -306,7 +307,8 @@ struct LandRouterJoinAttemptTests {
         close.open()
         try #require(await connection.waitUntilClosed())
         try #require(await withinHangBound { await h.keeper.waitUntilDrained() }, "the failure's own close never returned")
-        #expect(await connection.closeCodes == [4016])
+        let closeCodes = await connection.closeCodes
+        #expect(closeCodes == [4016])
         #expect(await connection.errorCodes.isEmpty)
         #expect(await connection.frames.isEmpty)
     }
