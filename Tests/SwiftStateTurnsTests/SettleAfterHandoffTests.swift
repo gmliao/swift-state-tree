@@ -13,7 +13,7 @@ import Testing
 // entry's end, a preempting entry's begin, a deferred batch's rerun). The quiescence check keeps
 // its place: a command can't change what it counts (0a C5).
 //
-// Mutants: drop the staged-owed return (red: the host-work rows, `heldHandOff`,
+// Mutants: drop the staged-owed return (red: the host-work rows, `handOffWithAWaiter`,
 // `cleanStepAfterOwingStep`); drop the hand-off mark (red: the two-command rows); use the
 // domain's shared `runningOwed` as the mark (red: `siblingCommandEndsWork`, at its hang bound);
 // drop the re-check in `handOffOwed` (red: every row whose waiter is answered only after a
@@ -117,8 +117,8 @@ struct SettleAfterHandoffTests {
 
     // MARK: The order, on each path that hands off
 
-    @Test("a held hand-off: the check runs after the commands, and its caller resumes after them")
-    func heldHandOff() async throws {
+    @Test("a hand-off with a waiter registered: the check runs after the commands, and its caller resumes after them")
+    func handOffWithAWaiter() async throws {
         let a = OwedActor()
         await a.openOnSettleRegistration()
         let fixture = a.fixture
@@ -131,11 +131,10 @@ struct SettleAfterHandoffTests {
             }
         }
         guard await fixture.reach("registered") else { return }
-        a.owedHold.arm()
-        let sent = Task { await a.send(.script([.owe("x")])) }
-        guard await fixture.reach("holding owed") else { a.owedHold.release(); return }
-        a.owedHold.release()
-        _ = await sent.value
+        // No hold: the settle's check and the hand-off both run on this actor, so their order is
+        // the core's, and the check reads it. A blocking hold in `runOwed` only parked a pool
+        // thread (#1721); on the code before #1755 this row is red without it.
+        await a.send(.script([.owe("x")]))
         #expect(await raceHangBound(settled) == .success("settled"))
         #expect(answeredBefore.withLock { $0 } == false, "the settle's check ran before the hand-off")
     }

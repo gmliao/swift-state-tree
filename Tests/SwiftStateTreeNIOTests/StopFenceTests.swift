@@ -40,6 +40,7 @@ struct StopFenceTests {
         Thread {
             fence.submit {
                 entered.signal()
+                // blocking-wait: own thread (the fence body runs on the Thread this row started)
                 release.wait()
                 bodyDone.add()
             }
@@ -72,6 +73,7 @@ struct StopFenceTests {
         Thread {
             fence.submit {
                 entered.signal()
+                // blocking-wait: own thread (the fence body runs on the Thread this row started)
                 release.wait()
             }
         }.start()
@@ -113,5 +115,6 @@ struct StopFenceTests {
 /// `DispatchSemaphore.wait` from a synchronous frame: the tests block only until a thread they
 /// started reaches its point.
 private func blockingWait(_ semaphore: DispatchSemaphore) {
+    // blocking-wait: own thread (released by a Thread the test started)
     semaphore.wait()
 }

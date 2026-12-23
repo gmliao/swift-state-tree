@@ -1,13 +1,17 @@
-# The plan status index (Notes/plans/README.md) merges with git's union driver (.gitattributes),
-# which keeps both versions of a row one side changed. scripts/check-plan-index.sh fails on that.
+# The plan status table (Notes/plans/README.md) holds the older plans; scripts/check-plan-index.sh
+# fails on a plan with two rows. New plans carry their status in their own file, which
+# scripts/plans-index.py lists and scripts/check-plan-probes.sh requires (#1772).
 # It runs here, not in Swift Build & Test: that workflow ignores Notes/** and *.md, and a plan-only
-# change is the usual way a row is added or changed. The plan-probes job runs
+# change is the usual case. The plan-probes job runs
 # scripts/check-plan-probes.sh: each plan changed in the push or pull request adds a Probes entry,
-# and a new plan has a Probes section and a Pull requests section (AGENTS.md, Documentation). The solutions-index job checks
-# that Notes/solutions/README.md's index matches the entries' front matter; it moved here from Swift
-# Build & Test (#1073), which Notes/** doesn't trigger, so a lessons-only change runs it too. These
-# scripts read prose (Notes/**) and say so with `ci-prose: workflow plan-index.yml`: this workflow
-# isn't heavy and isn't filtered by scripts/ci-prose-paths.txt (check-prose-readers.py checks both).
+# and a new plan has a Probes section, a Pull requests section and a Status line (AGENTS.md,
+# Documentation). The solutions-index job checks that each entry of Notes/solutions/ has
+# well-formed front matter; it moved here from Swift Build & Test (#1073), which Notes/** doesn't
+# trigger, so a lessons-only change runs it too. These scripts read prose (Notes/**) and say so with
+# `ci-prose: workflow plan-index.yml`: this workflow isn't heavy and isn't filtered by
+# scripts/ci-prose-paths.txt (check-prose-readers.py checks both).
+# The citations job runs scripts/check-citations.py: a change to Notes/design/engine-contracts.md
+# alone is prose, which Swift Build & Test skips, so its citations are checked here (#1720).
 name: Plan index
 
 on:
@@ -18,10 +22,13 @@ on:
       - "Notes/plans/*.md"
       - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
+      - "scripts/plans-index.py"
       - "scripts/check-plan-probes.sh"
       - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
+      - "Notes/design/**"
+      - "scripts/check-citations.py"
       - ".github/workflows/plan-index.yml"
   pull_request:
     branches: [ "main", "exp/**" ]
@@ -30,10 +37,13 @@ on:
       - "Notes/plans/*.md"
       - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
+      - "scripts/plans-index.py"
       - "scripts/check-plan-probes.sh"
       - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
+      - "Notes/design/**"
+      - "scripts/check-citations.py"
       - ".github/workflows/plan-index.yml"
 
 # As in the push workflows: a new push to a pull request cancels its run still in progress, and
@@ -55,15 +65,27 @@ jobs:
       run: |
         scripts/check-plan-index.sh --self-test
         scripts/check-plan-index.sh
+        python3 -I scripts/plans-index.py --self-test
+
+  # A checked document's citations (#1720). A source change runs the same check in Swift Build &
+  # Test's lints; a change to the document alone is prose, which that workflow skips.
+  citations:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    - name: Each citation's token occurs once in its file
+      run: |
+        python3 -I scripts/check-citations.py --self-test
+        python3 -I scripts/check-citations.py
 
   solutions-index:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
     - uses: actions/checkout@v4
-    # The index is generated from each entry's front matter; the self-test proves the check still
-    # finds a stale index and a malformed entry first.
-    - name: Check the solutions index
+    # The self-test proves the check still finds a malformed entry first.
+    - name: Check the solutions entries
       run: |
         python3 scripts/solutions-index.py --self-test
         python3 scripts/solutions-index.py --check

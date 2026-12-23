@@ -211,6 +211,7 @@ struct ClientFrameDepthTests {
         }
         thread.stackSize = 8 << 20
         thread.start()
+        // blocking-wait: own thread (released by the 8 MiB Thread it starts)
         box.done.wait()
         return box.value
     }
