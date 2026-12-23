@@ -496,6 +496,38 @@ struct AdapterAttemptsTests {
         #expect(sessions.attempts.records.isEmpty && sessions.players.isEmpty)
     }
 
+    // MARK: O3, an end that can come before its admission
+
+    /// Mutant: the mark stays after its admission.
+    @Test("O3: an end that comes before its admission is read once, by that admission")
+    func endBeforeTheAdmission() {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        sessions.endBeforeAdmission(s1, 5)
+        let letIn = sessions.admissionArrived(s1, 5), next = sessions.admissionArrived(s1, 6)
+        #expect(!letIn && next)
+        #expect(sessions.endedBeforeAdmission.isEmpty)
+        sessions.endBeforeAdmission(s1, 7)
+        _ = sessions.endAttemptsForLand()
+        #expect(sessions.endedBeforeAdmission.isEmpty)
+        sessions.endBeforeAdmission(s1, 8)
+        #expect(sessions.endedBeforeAdmission.isEmpty, "a mark nobody reads, on an ended land")
+    }
+
+    /// 4b: the keeper inserted the join before it took the budget's end. Mutant: the answer is the
+    /// stale one, which the router tells as a denial.
+    @Test("A5: an attempt the budget ended is answered the timeout, whatever the join's reply says", arguments: [
+        KeeperAttemptReply.Join.inserted(g1, admitted: false), .landClosed, .stale, .denied(reason: "full"),
+    ])
+    func budgetsEndIsTheTimeout(reply: KeeperAttemptReply.Join) throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        let end = try #require(ends(ledger.endAttempt(s1, startKey: 1, .timedOut)).first)
+        let early = ledger.replied(j, .join(reply))
+        #expect(early == [])
+        #expect(answers(ledger.replied(end.token, .end(.nothing))) == [.timedOut])
+    }
+
     /// The land's end meets a join admitted and not flipped, with no reply yet: one answer, and the
     /// join is failed in the same step, so nothing flips it afterwards. A flipped one keeps its
     /// success. Mutant: the end doesn't mark it.

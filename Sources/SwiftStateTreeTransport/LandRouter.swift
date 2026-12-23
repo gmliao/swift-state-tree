@@ -188,6 +188,16 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         /// Marked by the adapter when the budget's timeout ends the admission before it
         /// started, so the admission is refused when it runs (#242).
         var end = JoinAttemptEnd()
+        /// The router has called `admitJoin` and it hasn't returned (#546 cut 1, O3): an end of the
+        /// attempt meanwhile tells the adapter the attempt's number, because it can arrive first.
+        var admissionInFlight = false
+    }
+
+    /// What a removal of a session leaves to forward.
+    private struct RemovedSession {
+        let bound: BoundLand?
+        /// The attempt whose admission was on its way to the adapter.
+        let endedAdmission: EndedAdmission?
     }
 
     /// An in-turn join admitted to a land's adapter, waiting for its flip (#69).
@@ -386,18 +396,18 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // the last connect's under the ID, so this relies on the transport reporting a
         // connection's disconnect before the next connect on its ID.
         let generation = sessionToConnectionGeneration[sessionID]
-        let bound = removeSession(sessionID)
-        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID, generation: generation)
+        let removed = removeSession(sessionID)
+        await forwardDisconnect(removed, sessionID: sessionID, clientID: clientID, generation: generation)
     }
 
-    /// Tells the adapter of the instance `bound` names that the session is gone; a detached
+    /// Tells the adapter of the instance `removed.bound` names that the session is gone; a detached
     /// one included (#390). Call in the segment that removed the session.
     ///
     /// `generation` is the connection the session was removed for. The forward runs in a Task,
     /// so a transport that reuses the ID can connect and join again before it reaches the
     /// adapter; the adapter then leaves the newer connection's registration alone (#1159).
-    private func forwardDisconnect(_ bound: BoundLand?, sessionID: SessionID, clientID: ClientID, generation: UInt64?) async {
-        if let bound {
+    private func forwardDisconnect(_ removed: RemovedSession, sessionID: SessionID, clientID: ClientID, generation: UInt64?) async {
+        if let bound = removed.bound {
             let landID = bound.landID
             // Counted in the removal's segment, so a shutdown that snapshots the sessions after
             // it waits for this forward (`closeSessionsForShutdown`).
@@ -407,7 +417,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 let holds = self.holds
                 Task {
                     await holds.at(.disconnectForwarding)
-                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation, endedAdmission: removed.endedAdmission)
                     await holds.at(.disconnectForwarded)
                     await self.disconnectForwardEnded()
                     log.info("Client disconnected: session=\(sessionID.rawValue), landID=\(landID.rawValue)")
@@ -423,7 +433,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// Removes the session's state, in one synchronous segment, and returns the land instance it
     /// was bound to. A join's admission still on its way is refused when it runs (#242): the
     /// adapter's ended set alone can evict the session before the admission reaches the queue.
-    private func removeSession(_ sessionID: SessionID) -> BoundLand? {
+    /// On a mail-mode land the end reaches the adapter with the forward only, which names an
+    /// attempt whose admission is on its way (#546 cut 1, O3).
+    private func removeSession(_ sessionID: SessionID) -> RemovedSession {
         let bound = sessionToBound[sessionID]
         sessionToClient.removeValue(forKey: sessionID)
         sessionToConnectionGeneration.removeValue(forKey: sessionID)
@@ -431,9 +443,13 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         sessionToAuthInfo.removeValue(forKey: sessionID)
         sessionToBound.removeValue(forKey: sessionID)
         refusedHandshakeFrames.removeValue(forKey: sessionID)
-        if case .joining(let current) = sessionHandshakePhase[sessionID] { current.end.markEnded() }
+        var endedAdmission: EndedAdmission?
+        if case .joining(let current) = sessionHandshakePhase[sessionID] {
+            if current.boundAdapter?.membershipChannel != .mail { current.end.markEnded() }
+            if current.admissionInFlight { endedAdmission = EndedAdmission(attempt: current.number, end: current.end) }
+        }
         setPhase(nil, for: sessionID)  // Clean up handshake state (and a join's budget timer)
-        return bound
+        return RemovedSession(bound: bound, endedAdmission: endedAdmission)
     }
 
     // MARK: - Pending flip waits (tests, #555)
@@ -545,15 +561,15 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // The leaves below run as task-group children: their order is set by the group's scheduling,
         // and it reaches land state through OnLeave. The keeper records the order it applied, so
         // replay follows the recording; sorting this loop wouldn't make the order deterministic.
-        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) } // unordered: concurrent-order-not-observable
-        var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?)] = []
+        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, removed: removeSession($0.key)) } // unordered: concurrent-order-not-observable
+        var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?, endedAdmission: EndedAdmission?)] = []
         for session in sessions {
             var adapter: TransportAdapter?
-            if let bound = session.bound {
+            if let bound = session.removed.bound {
                 // The instance it joined, a detached one included (#390).
                 adapter = await liveAdapter(of: bound)
             }
-            leaves.append((session.sessionID, session.clientID, adapter))
+            leaves.append((session.sessionID, session.clientID, adapter, session.removed.endedAdmission))
         }
         progress.expect(leaves: leaves.filter { $0.adapter != nil }.count, sessions: leaves.count)
         let transport = self.transport
@@ -564,7 +580,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             for leave in leaves {
                 group.addTask {
                     await Self.leaveAndClose(
-                        sessionID: leave.sessionID, clientID: leave.clientID, adapter: leave.adapter,
+                        sessionID: leave.sessionID, clientID: leave.clientID, adapter: leave.adapter, endedAdmission: leave.endedAdmission,
                         close: { close }, transport: transport,
                         leaveFinished: { progress.leaveFinished() }, closed: { progress.sessionClosed() }
                     )
@@ -583,6 +599,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         sessionID: SessionID,
         clientID: ClientID,
         adapter: TransportAdapter?,
+        endedAdmission: EndedAdmission?,
         close: @Sendable () -> SessionClose,
         transport: WebSocketTransport,
         beforeLeave: @Sendable () async -> Void = {},
@@ -593,7 +610,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         if let adapter {
             await beforeLeave()
             // A leave the land's destruction cut returns too, answered `.ended`: not finished.
-            if await adapter.disconnectRanToResult(sessionID: sessionID, clientID: clientID) { leaveFinished() }
+            if await adapter.disconnectRanToResult(sessionID: sessionID, clientID: clientID, endedAdmission: endedAdmission) { leaveFinished() }
         }
         await afterLeave()
         await transport.closeSession(sessionID, with: close(), awaitingClosed: true)
@@ -626,18 +643,18 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     package func closeSessions(boundTo epoch: Epoch, close: @escaping @Sendable () -> SessionClose) async {
         closingEpochs.insert(epoch)
         let bound = sessionToBound.filter { $0.value.epoch == epoch }.map(\.key) // unordered: concurrent-order-not-observable
-        let sessions = bound.map { sessionID -> (sessionID: SessionID, clientID: ClientID?, bound: BoundLand?) in
+        let sessions = bound.map { sessionID -> (sessionID: SessionID, clientID: ClientID?, removed: RemovedSession) in
             (sessionID, sessionToClient[sessionID], removeSession(sessionID))
         }
         disconnectForwardsInFlight += sessions.count
         await holds.at(.stopSnapshot)
-        var leaves: [(sessionID: SessionID, clientID: ClientID?, adapter: TransportAdapter?)] = []
+        var leaves: [(sessionID: SessionID, clientID: ClientID?, adapter: TransportAdapter?, endedAdmission: EndedAdmission?)] = []
         for session in sessions {
             var adapter: TransportAdapter?
-            if let bound = session.bound, session.clientID != nil {
+            if let bound = session.removed.bound, session.clientID != nil {
                 adapter = await liveAdapter(of: bound)
             }
-            leaves.append((session.sessionID, session.clientID, adapter))
+            leaves.append((session.sessionID, session.clientID, adapter, session.removed.endedAdmission))
         }
         let transport = self.transport
         let holds = self.holds
@@ -646,7 +663,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 group.addTask {
                     await Self.leaveAndClose(
                         sessionID: leave.sessionID, clientID: leave.clientID ?? ClientID(""),
-                        adapter: leave.clientID == nil ? nil : leave.adapter,
+                        adapter: leave.clientID == nil ? nil : leave.adapter, endedAdmission: leave.endedAdmission,
                         close: close, transport: transport,
                         beforeLeave: { await holds.at(.stopLeave(leave.sessionID), isolation: nil) },
                         afterLeave: { await self.disconnectForwardEnded() }
@@ -1170,6 +1187,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // A stale attempt isn't admitted: its admission could supersede the player's newer
         // connection (another SessionID that joined meanwhile), which no cleanup undoes.
         guard isCurrent(sessionID, attempt: attempt) else { return }
+        // On a mail-mode land (#546 cut 1, O3) an expiry already on its way to the adapter found no
+        // admission to name, and answers the timeout: this handler stops. From here until
+        // `admitJoin` returns, any other end names the attempt.
+        guard beginAdmission(sessionID, byMail: adapter.membershipChannel == .mail) else { return }
 
         // Forward to TransportAdapter for CanJoin/OnJoin handling. `admitJoin` returns after the
         // admission. A join that completes in a turn (#69) is answered at its flip from the
@@ -1201,6 +1222,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         } catch {
             admission = .failure(error)
         }
+        endAdmission(sessionID, attempt: attempt)
         await holds.at(.afterAdmit)
 
         guard isCurrent(sessionID, attempt: attempt) else {
@@ -1305,7 +1327,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // As for no join: the budget's timeout, waiting for the adapter, answers it.
             let superseded: Bool
             if case .superseded? = error as? JoinError { superseded = true } else { superseded = false }
-            let voided = Self.cancelVoidedBeforeInsert(error, inserted: admissionEnd?.isInserted)
+            // By mail the adapter's answer says it: the budget's end was the join's.
+            let voided = error is JoinEndedByBudget || Self.cancelVoidedBeforeInsert(error, inserted: admissionEnd?.isInserted)
             if leaveAnswerToExpiry(sessionID, code: errorCode, message: errorMessage, superseded: superseded, voided: voided) {
                 logger.error("Join failed: session=\(sessionID.rawValue), error=\(error)")
                 return
@@ -1425,6 +1448,23 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         setPhase(.awaitingJoin, for: sessionID)
     }
 
+    /// The current attempt's admission is about to be called, in the segment that calls it. False,
+    /// on a mail-mode land, when its budget has run out and asked the adapter already.
+    private func beginAdmission(_ sessionID: SessionID, byMail: Bool) -> Bool {
+        guard case .joining(var current) = sessionHandshakePhase[sessionID] else { return false }
+        if byMail, current.expiring { return false }
+        current.admissionInFlight = true
+        sessionHandshakePhase[sessionID] = .joining(current)
+        return true
+    }
+
+    /// `attempt`'s admission returned: a later end needs no number.
+    private func endAdmission(_ sessionID: SessionID, attempt: UInt64) {
+        guard case .joining(var current) = sessionHandshakePhase[sessionID], current.number == attempt else { return }
+        current.admissionInFlight = false
+        sessionHandshakePhase[sessionID] = .joining(current)
+    }
+
     /// The current attempt's `JoinAttemptEnd` (#242), passed to its admission.
     private func attemptEnd(_ sessionID: SessionID) -> JoinAttemptEnd? {
         guard case .joining(let current) = sessionHandshakePhase[sessionID] else { return nil }
@@ -1485,7 +1525,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             sessionID,
             finalFrame: errorData(.admission).map { EncodedFrame(data: $0, kind: .text) },
             attemptEnd: current.end,
-            connectionGeneration: sessionToConnectionGeneration[sessionID]
+            connectionGeneration: sessionToConnectionGeneration[sessionID],
+            admissionInFlight: current.admissionInFlight ? attempt : nil
         )
         let ended = answer == .ended
         await holds.at(.joinBudgetAdmissionAnswered)
@@ -1796,9 +1837,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         refusedSessions.insert(sessionID)
         let generation = sessionToConnectionGeneration[sessionID]
         let clientID = sessionToClient[sessionID] ?? ClientID("")
-        let bound = removeSession(sessionID)
+        let removed = removeSession(sessionID)
         // Counted in flight in this segment, as `onDisconnect` does (`closeSessionsForShutdown`).
-        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID, generation: generation)
+        await forwardDisconnect(removed, sessionID: sessionID, clientID: clientID, generation: generation)
         if let errorData {
             await transport.sendSessionFrames([SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: generation, kind: kind)])
         }

@@ -29,6 +29,8 @@ package enum AttemptAnswer: Sendable, Equatable {
     case denied(reason: String?)
     /// Superseded, or its connection left: today's stale answer.
     case stale
+    /// The router's budget ended it: the timeout answers, wherever the join was.
+    case timedOut
     case refused(KeeperAttemptReply.Refusal)
     /// Cell 4b: the land failed after the admission.
     case failedAfterAdmission(KeeperAttemptReply.Refusal)
@@ -328,6 +330,12 @@ package struct AdapterAttempts: Sendable {
         (records[sessionID] ?? []).compactMap { $0.endOut ? $0.endToken : nil }
     }
 
+    /// The end out for the entry `generation`: its record names it, or, before J's reply, is the
+    /// attempt `admitted` under it (its start key).
+    func endToken(of sessionID: SessionID, entry generation: Epoch, admitted: UInt64?) -> UInt64? {
+        records[sessionID]?.first { ($0.generation == generation || $0.startKey == admitted) && $0.endOut }?.endToken
+    }
+
     /// Posts `record`'s E, once. What it matches: the attempt while J has no reply; the entry once
     /// the generation is known, with the session's own IDs as the fallback only for a member whose
     /// session has no newer record: a newer one's entry has the same IDs, also while it only waits
@@ -405,12 +413,13 @@ package struct AdapterAttempts: Sendable {
             if admitted, flags.flipped { flippedEntry = generation }
         }
         // The one rule for an attempt whose end is out: the end answers, whatever J says. The
-        // client of a flipped join has its JoinResponse; a waiter that failed has its reason.
+        // client of a flipped join has its JoinResponse; a waiter that failed has its reason; a
+        // join the budget ended has the timeout.
         // `landClosed` too: the keeper says it to a join its own end voided, on a land that lives.
         // A land that ends answers by `landEnded`.
         let failed = list[index].admissionFailure.map { AttemptAnswer.admissionFailed($0) }
         if endPostedBefore {
-            list[index].pendingAnswer = flippedEntry.map { .success($0) } ?? failed ?? .stale
+            list[index].pendingAnswer = flippedEntry.map { .success($0) } ?? failed ?? (list[index].endReason == .timedOut ? .timedOut : .stale)
             return []
         }
         switch join {

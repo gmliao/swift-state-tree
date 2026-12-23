@@ -160,6 +160,21 @@ struct MailedEndsTests {
     }
     #endif
 
+    /// The land's end answers the disconnect in both modes, before the keeper's `landClosed` can.
+    @Test("5c: a leave the closing land cuts is told so, as by calls", arguments: [MembershipChannel.calls, .mail])
+    func keeperClosesDuringTheLeave(channel: MembershipChannel) async throws {
+        let f = await MailPath(channel: channel)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        let gate = f.hold(leaveOf: "s1")
+        defer { gate.open() }
+        let ended = Task { await f.disconnectBounded("s1") }
+        try #require(await gate.waitForArrivals(1))
+        await f.keeper.forceShutdown()
+        #expect(await ended.value == "cut")
+        #expect(await f.adapter.openDisconnects == 0)
+        #expect(await f.adapter.sessionsRead { $0.playerSlot(for: PlayerID("p1")) } == nil)
+    }
+
     /// Its failure is the land's log line, not the disconnect's; the keeper has the player gone.
     @Test("a leave whose OnLeave resolver throws ran to its result, as by calls", arguments: [MembershipChannel.calls, .mail])
     func failingLeave(channel: MembershipChannel) async throws {
@@ -351,7 +366,7 @@ private extension TransportAdapter {
     }
 }
 
-private extension LandKeeper {
+extension LandKeeper {
     func holdMailboxWakes(_ gate: TestGate) async -> Bool {
         guard let core = liveTurns else { return false }
         await core.holdWakes(gate)

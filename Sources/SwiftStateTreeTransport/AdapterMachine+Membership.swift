@@ -160,6 +160,9 @@ package struct DisconnectTransfer: Sendable, Equatable {
     package var ends: [UInt64] = []
     /// One of them came back as the keeper's end, not as the leave's result.
     package var cut: Bool = false
+    /// The bound entry's own end among them, and whether it was the one cut.
+    package var memberEnd: UInt64? = nil
+    package var memberCut: Bool = false
 }
 
 /// A mail-mode disconnect whose ends' replies all came: its caller's answer (#546 cut 1, A2).
@@ -527,6 +530,32 @@ package struct JoinAnswer: Equatable, Sendable {
 }
 
 extension AdapterMachine {
+    /// The budget's expiry on a mail-mode land (#546 cut 1, A5, O3), by where the attempt is:
+    /// - its admission hasn't arrived (`startKey` nil): the timeout; one on its way is marked, and
+    ///   refused when it comes;
+    /// - its start is still queued: that start ends, the timeout;
+    /// - the keeper has the join, not admitted: its end is posted, and the join's own answer is the
+    ///   timeout;
+    /// - admitted, answered, refused at once, or ended already: left to its handler.
+    mutating func mailedJoinBudgetExpired(_ session: SessionID, startKey: UInt64?, admissionInFlight: UInt64?, _ turn: inout Turn<AdapterMachine>) -> JoinExpiryDecision {
+        guard let key = startKey else {
+            guard let attempt = admissionInFlight else { return .timedOut }
+            sessions.endBeforeAdmission(session, attempt)
+            return .timedOut
+        }
+        if let record = sessions.joinAttempts[session], record.startKey == key {
+            guard record.state == .started, record.isLive else { return .leftToHandler(ensureWake: false) }
+            let posts = sessions.attempts.endAttempt(session, startKey: key, .timedOut)
+            guard !posts.isEmpty else { return .leftToHandler(ensureWake: false) }
+            turn.owe(.attempts(AttemptCommands(effects: posts), undone: nil))
+            return .voided
+        }
+        guard let start = sessions.joinStarts[key], !start.started else { return .leftToHandler(ensureWake: false) }
+        endQueuedJoinStart(itemKey: key, &turn)
+        drainLanes(&turn)
+        return .timedOut
+    }
+
     /// The budget's expiry, one step (#1746 §5.9, 1c-0 B1; before it, actor code in
     /// `TransportAdapter.answerJoinBudget`): the records' checks, the attempt's locked decision
     /// (`JoinAttemptEnd.expire()`), and the end of its queued start, with no await between them.

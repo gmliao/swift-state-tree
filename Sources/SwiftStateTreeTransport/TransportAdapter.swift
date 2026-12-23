@@ -1828,14 +1828,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
     /// was cleared, or the chain ended first (the core's end). In mail mode (#546 cut 1, A6) it
     /// takes the session's lane only, and returns when the ends it waits for are answered.
-    /// Returns false when the land's permanent end answered the caller `.ended` (plan D6): its
+    /// Returns false when the land's end answered the caller `.ended` (plan D6; in mail mode an
+    /// abandoned land's too, and a leave the keeper answered with its own end): its
     /// leave was cut, not run to its result. A shutdown's progress counts only the others.
     @discardableResult
-    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async -> Bool {
+    func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil, endedAdmission: EndedAdmission? = nil) async -> Bool {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
         item.byMail = membershipChannel == .mail
+        // In the begin's segment (O3): an admission that arrives from here on finds the mark, and one
+        // that arrived has its start ahead of this item on the lane.
+        if item.byMail, let endedAdmission, endedAdmission.end.membershipItemKey == nil {
+            sessionsQuery("onDisconnect", .endBeforeAdmission(sessionID, attempt: endedAdmission.attempt))
+        }
         item.clientID = clientID
         item.generation = generation
         // The caller's key, before the item gets its lane ID (plan D5): the owed work answers
@@ -2478,12 +2484,18 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         _ sessionID: SessionID,
         finalFrame: EncodedFrame?,
         attemptEnd: JoinAttemptEnd,
-        connectionGeneration: UInt64? = nil
+        connectionGeneration: UInt64? = nil,
+        admissionInFlight: UInt64? = nil
     ) -> JoinBudgetAnswer {
         // The decision is the adapter's step (#1746 §5.9, 1c-0 B1): the records' checks, the
         // attempt's locked `expire()` and the queued start's end, in one step. What it decided is
         // carried out here, in the same segment, as before.
-        guard case .joinBudget(let decision)? = modelQuery("answerJoinBudget", .joinBudgetExpired(sessionID, attemptEnd)) else {
+        // In mail mode the step reads the adapter's records; of the shared end only its start key.
+        let byMail = membershipChannel == .mail
+        let expiry: AdapterMachine.Query = byMail
+            ? .mailedJoinBudgetExpired(sessionID, startKey: attemptEnd.membershipItemKey, admissionInFlight: admissionInFlight)
+            : .joinBudgetExpired(sessionID, attemptEnd)
+        guard case .joinBudget(let decision)? = modelQuery("answerJoinBudget", expiry) else {
             return .leftToHandler
         }
         switch decision {
@@ -2491,8 +2503,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             // Ended under the lock in the step, not through a cancel of the join's task: the
             // keeper reads the flag at each step before its insert, and the wake makes a parked
             // join read it. After the decision, as before. The handler still answers with the
-            // outcome; a pre-insert void reads as the timeout.
-            keeper.wakeVoidedJoins()
+            // outcome; a pre-insert void reads as the timeout. By mail the step posted the end.
+            if !byMail { keeper.wakeVoidedJoins() }
             return .cancelled
         case .leftToHandler(let ensureWake):
             // `admitted` or later, or not this expiry's: left to the handler. Already ended by
@@ -3438,6 +3450,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
     ) async throws -> JoinResult? {
+        var arrivedKey: UInt64?
+        if membershipChannel == .mail {
+            // Before every check that can refuse (O3): an end that came first is read here, and one
+            // that comes later finds the start's key.
+            await holds.at(.admitJoinEntry)
+            if let joinAttempt, case .took(false)? = sessionsQuery("admitJoin", .admissionArrived(sessionID, attempt: joinAttempt)) {
+                staleJoinAttemptsRefused += 1
+                return nil
+            }
+            nextJoinStartKey += 1
+            arrivedKey = nextJoinStartKey
+            attemptEnd?.recordMembershipItemKey(nextJoinStartKey)
+        }
         // No member under the framework's own IDs (#1062), whatever built the session: the wire
         // paths checked the request already; a host's guest factory or a prebuilt session is
         // checked here, before the keeper's join.
@@ -3455,11 +3480,11 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // `Int64`'s range); the begin stamps `now + budget`, saturating. A router join's start
         // gets none: its budget's expiry ends it (`answerJoinBudget`), one decider.
         let waitBudget: Int64? = attemptEnd == nil ? joinDeadline.map { Self.nanoseconds(max(.zero, $0 - .now)) } : nil
-        await holds.at(.admitJoinEntry)
+        if membershipChannel == .calls { await holds.at(.admitJoinEntry) }
         // Acquire the session lane for the ledger read and commit only. A join waiting
         // for a tick must let a disconnect through. The host retains the non-plain inputs.
-        nextJoinStartKey += 1
-        let key = nextJoinStartKey
+        if arrivedKey == nil { nextJoinStartKey += 1 }
+        let key = arrivedKey ?? nextJoinStartKey
         let host = JoinStartHost(
             playerSession: playerSession, authInfo: authInfo, joinResponse: joinResponse,
             joinDeadline: joinDeadline, attemptEnd: attemptEnd
@@ -8072,6 +8097,7 @@ extension TransportAdapter {
             case .failure(.join(let error)): result = .failure(error)
             case .failure(.flip(let error)): result = .failure(error)
             case .failure(.refused(let error)): result = .failure(error)
+            case .failure(.timedOut): result = .failure(JoinEndedByBudget())
             }
             // A refused attempt's failed flip waiter goes with its answer, whoever failed it: the
             // caller has the answer, and nobody else awaits it. A flipped one stays for the router.

@@ -44,7 +44,7 @@ enum SiteShapeLint {
     static let pinned: [String: Int] = [
         "_onMessageImpl": 3, // TransportAdapter.swift:3927
         "abandonJoining": 2, // TransportAdapter.swift:2983
-        "admitJoin": 2, // TransportAdapter.swift:3276
+        "admitJoin": 3, // TransportAdapter.swift:3276; by mail, the admission's arrival (#546 cut 1, O3), which decides alone
         "admitJoining": 7, // TransportAdapter.swift:2135
         "admitJoiningSessionIsolated": 5, // TransportAdapter.swift:2912
         "answerJoinBudget": 2, // TransportAdapter.swift:2326
@@ -65,7 +65,7 @@ enum SiteShapeLint {
         "lagWakeAfterStopForTesting": 3, // TransportAdapter.swift:5299
         "leaveForJoinAnswer": 2, // TransportAdapter.swift:3780
         "onLandDestroyed": 2, // TransportAdapter+LandKeeperTransport.swift:131
-        "performJoin": 2, // TransportAdapter.swift:3200
+        "performJoin": 3, // TransportAdapter.swift:3200, `admitJoin`'s
         "queueBehindDrain": 2, // TransportAdapter.swift:3984
         "runJoinAnswerOwed/Task@7": 2, // TransportAdapter.swift:3739
         "runSyncLagTimerPass": 2, // TransportAdapter.swift:5196

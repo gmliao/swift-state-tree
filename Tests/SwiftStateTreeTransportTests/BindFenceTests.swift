@@ -69,7 +69,7 @@ private struct BindFenceFixture {
     let session = SessionID("s1")
     let client = ClientID("c1")
 
-    init() async {
+    init(channel: MembershipChannel = .calls) async {
         let definition = Land("bind-fence", using: BindFenceState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
@@ -79,7 +79,7 @@ private struct BindFenceFixture {
         }
         await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
         keeper = LandKeeper(definition: definition, initialState: BindFenceState(), autoStartLoops: false) // keeper-entry: allow the adapter under test is built over this keeper and a real WebSocketTransport, as in AdapterLateRegistrationTests
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "bind-fence")
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "bind-fence", joinsThroughRouter: false, membershipChannel: channel)
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
     }
@@ -376,3 +376,93 @@ func expectFlippedJoinAnswer(
         Issue.record("\(message()): the end threw \(error)", sourceLocation: sourceLocation)
     }
 }
+
+#if DEBUG
+/// The rows above by mail (#546 cut 1, 1c-2; the maintainer, 2026-12-23): the reply's step doesn't
+/// ask whether the connection has ended. A join answered then is bound, and the disconnect, which
+/// always arrives, ends the member: one OnJoin, one OnLeave, nothing left.
+@Suite("#546 1c-2: by mail, a connection that ended before the join's answer is its disconnect's to end", .timeLimit(.minutes(2)))
+struct BindFenceMailTests {
+    enum Row: String, CaseIterable, Sendable {
+        /// Flipped before its answer; not flipped; with no accepted generation.
+        case r2, r2h, r2b
+    }
+
+    /// The disconnect is kept from the adapter until the join is answered, then delivered. Mutant:
+    /// the reply's step ends the session itself.
+    @Test("r2, r2h, r2b by mail: the join is bound, and its disconnect ends it", arguments: Row.allCases)
+    func endedBeforeTheReply(row: Row) async throws {
+        let f = await BindFenceFixture(channel: .mail)
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        if row == .r2h { await f.adapter.setJoinFlipHeldForTesting(true) }
+        let wake = TestGate()
+        defer { wake.open() }
+        await f.adapter.holdMailboxWakes(wake)
+        let join = f.join(generation: row == .r2b ? nil : 1)
+        try #require(await wake.waitForArrivals(1), "the keeper never replied")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        wake.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.result.get()?.playerID == f.player)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session], "control: the disconnect was here already")
+        #expect(await f.adapter.endedConnectionBindsRefused == 0)
+        try await expectEnded(f) { await delegate.forward() }
+    }
+
+    /// The connection ended before the keeper took the join: the admission's own read refuses it, the
+    /// answer is none, and the entry leaves by the reply's end.
+    @Test("r3 by mail: the admission refuses a connection that ended before it")
+    func endedBeforeTheAdmission() async throws {
+        let f = await BindFenceFixture(channel: .mail)
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        let wake = TestGate()
+        defer { wake.open() }
+        try #require(await f.keeper.holdMailboxWakes(wake))
+        let join = f.join(generation: 1)
+        try #require(await wake.waitForArrivals(1), "the join was never posted")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        wake.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.result.get() == nil)
+        #expect(await f.adapter.endedConnectionAdmissionsRefused == 1)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        try await expectEnded(f) { await delegate.forward() }
+    }
+
+    /// `stop` has removed the connection and awaits its close when the join is answered; it delivers
+    /// the disconnect itself after the close.
+    @Test("r1s by mail: a join answered while stop awaits its first close is ended by stop's disconnect")
+    func answeredDuringStop() async throws {
+        let f = await BindFenceFixture(channel: .mail)
+        let closeGate = TestGate(), wake = TestGate()
+        defer { closeGate.open(); wake.open() }
+        await f.connect(closeGate: closeGate)
+        await f.adapter.holdMailboxWakes(wake)
+        let join = f.join(generation: 1)
+        try #require(await wake.waitForArrivals(1), "the keeper never replied")
+        let stop = Task { await f.transport.stop(closingWith: nil) }
+        try #require(await closeGate.waitForArrivals(1), "stop never reached its first close")
+        wake.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
+        closeGate.open()
+        try await expectEnded(f) { await stop.value }
+    }
+
+    /// After the disconnect: one OnJoin, one OnLeave, nobody bound, no record, no slot.
+    private func expectEnded(_ f: BindFenceFixture, _ disconnect: @escaping @Sendable () async -> Void) async throws {
+        try #require(await withinHangBound { await disconnect() }, "the disconnect never ended")
+        let state = await f.keeper.currentState()
+        #expect(state.joins == 1 && state.leaves == 1, "joins \(state.joins), leaves \(state.leaves)")
+        #expect(await f.keeper.playerCount() == 0)
+        let player = f.player
+        #expect(await f.adapter.sessionsRead {
+            $0.players.isEmpty && $0.joinAttempts.isEmpty && $0.joining.isEmpty && $0.attempts.records.isEmpty && $0.playerSlot(for: player) == nil
+        })
+    }
+}
+#endif

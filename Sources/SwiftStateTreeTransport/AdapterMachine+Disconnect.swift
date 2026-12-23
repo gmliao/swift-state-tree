@@ -71,9 +71,10 @@ extension AdapterMachine {
         let (end, endingKeys) = detachApply(item)
         let posts = sessions.attempts.sessionEnded(item.session)
         let waits = sessions.attempts.endTokens(of: item.session)
+        let memberEnd = end.facts.memberEntry.flatMap { sessions.attempts.endToken(of: item.session, entry: $0, admitted: sessions.admittedAttempt(item.session, under: $0)) }
         if !waits.isEmpty {
             disconnectTransfers[item.id] = DisconnectTransfer(session: item.session, leaves: end.facts.player != nil, key: item.key,
-                                                              player: end.facts.player, acked: true, ends: waits)
+                                                              player: end.facts.player, acked: true, ends: waits, memberEnd: memberEnd)
         }
         return (MailedDetach(end: end, posts: AttemptCommands(effects: posts), waits: !waits.isEmpty), endingKeys)
     }
@@ -93,14 +94,13 @@ extension AdapterMachine {
     /// record.
     mutating func endRemovedEntry(_ session: SessionID, _ facts: SessionEndFacts, _ reason: KeeperAttemptEndReason, _ turn: inout Turn<AdapterMachine>) {
         guard sessions.mailMembership, let entry = facts.memberEntry else { return }
-        let attempt = sessions.joinAttempts[session]
-        let posts = sessions.attempts.entryRemoved(session, entry, admitted: attempt?.state == .admitted(entry) ? attempt?.startKey : nil, reason)
+        let posts = sessions.attempts.entryRemoved(session, entry, admitted: sessions.admittedAttempt(session, under: entry), reason)
         if !posts.isEmpty { turn.owe(.attempts(AttemptCommands(effects: posts), undone: nil)) }
     }
 
     /// The reply to the end `token` stepped: the disconnects that waited for it, and are done when
     /// it was their last. The player's clear is the reply's own (`attemptReplied`), except when the
-    /// keeper ended before the leave had a result: then it is made here.
+    /// keeper ended before the member's leave had a result: then it is made here.
     mutating func settleDisconnects(_ token: UInt64, _ reply: KeeperAttemptReply, _ turn: inout MailTurn<AdapterMachine>) {
         var done: [DisconnectDone] = []
         for (ticket, waiting) in disconnectTransfers where waiting.ends.contains(token) {
@@ -108,7 +108,9 @@ extension AdapterMachine {
             transfer.ends.removeAll { $0 == token }
             switch reply {
             case .end(.voided), .end(.leftEntry), .end(.nothing): break
-            case .end(.landClosed), .replierEnded, .join: transfer.cut = true
+            case .end(.landClosed), .replierEnded, .join:
+                transfer.cut = true
+                if token == transfer.memberEnd { transfer.memberCut = true }
             }
             guard transfer.ends.isEmpty else {
                 disconnectTransfers[ticket] = transfer
@@ -116,7 +118,7 @@ extension AdapterMachine {
             }
             disconnectTransfers.removeValue(forKey: ticket)
             done.append(DisconnectDone(key: transfer.key, session: transfer.session, player: transfer.player, cut: transfer.cut))
-            if transfer.cut, let player = transfer.player, sessions.sessionIDs(for: player).isEmpty {
+            if transfer.memberCut, let player = transfer.player, sessions.sessionIDs(for: player).isEmpty {
                 if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
                 turn.emit(.clearPlayerAfterDisconnect(transfer.session, player), for: .joinAnswers)
             }
@@ -175,7 +177,9 @@ extension AdapterMachine {
     }
 
     /// The permanent end, first in the teardown's step (`.teardownEnds(permanent: true)`, plan D6,
-    /// rev 0.4.1): the latch first, then every outstanding
+    /// rev 0.4.1), the land's failure, or in mail mode an abandoned land's teardown. A disconnect
+    /// still queued for its lane is answered `.ended` and doesn't end its session, in each form:
+    /// the adapter isn't used again. The latch first, then every outstanding
     /// disconnect decided `.ended` (its key owed to the host, in admission order), every parked
     /// membership flow but a join's start ended through its refused exit, the player clear of
     /// each leave in flight emitted (its completion will find its transfer gone), and the lanes,

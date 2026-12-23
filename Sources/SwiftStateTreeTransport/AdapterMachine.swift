@@ -205,6 +205,10 @@ package struct AdapterMachine: FlowHost {
         /// that writes this shared object is the interim until 1c, which gives the attempt's
         /// stage its one writer in the adapter's record.
         case joinBudgetExpired(SessionID, JoinAttemptEnd)
+        /// The same on a mail-mode land (#546 cut 1, A5): decided from the adapter's own records.
+        /// `startKey`: the attempt's, nil before its admission arrived. `admissionInFlight`: the
+        /// router's attempt number, when it has called `admitJoin`.
+        case mailedJoinBudgetExpired(SessionID, startKey: UInt64?, admissionInFlight: UInt64?)
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
         /// A session's firstSync committed: its tracking starts.
@@ -446,7 +450,8 @@ package struct AdapterMachine: FlowHost {
     package var freedSessionLanes: [SessionID] = []
     /// Whether an exit freed the `.membership` lane; drained with the session lanes.
     package var landLaneFreed: Bool = false
-    /// The land's permanent end (plan D6): set once by `.teardownEnds(permanent: true)`, never cleared. No lane is
+    /// The land's end for the adapter (plan D6), never cleared: its permanent end
+    /// (`.teardownEnds(permanent: true)`), its failure, or, in mail mode, its abandonment. No lane is
     /// granted and no membership item but a join's start is admitted after it.
     package var membershipEnded: Bool = false
     /// Steps that latched `membershipEnded` (plan D18c's witness: one, however many deliveries).
@@ -709,6 +714,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case let .joinBudgetExpired(session, end):
             return .joinBudget(joinBudgetExpired(session, end, &turn))
+        case let .mailedJoinBudgetExpired(session, startKey, admission):
+            return .joinBudget(mailedJoinBudgetExpired(session, startKey: startKey, admissionInFlight: admission, &turn))
         case let .endSuperseded(session, prebuiltDenial, owedKey, arm):
             // The supersede's whole end, one step (#546 B3-1c PR 1 commit 4c): the unbind, the
             // session's own state and its owed answer (`AdapterSessions.endSession`), its flip
@@ -934,7 +941,7 @@ extension AdapterMachine {
         for flip in ended.failedFlips {
             if let arm = flipArms.removeValue(forKey: flip.session), turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }
         }
-        if !ended.effects.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
+        if !ended.effects.isEmpty || !ended.failedFlips.isEmpty { turn.owe(.attempts(ended, undone: nil)) }
     }
 
     /// The step of the keeper's reply to an attempt's message (#546 cut 1, 1c-2): the ledger's

@@ -16,6 +16,9 @@ package struct MailedJoinRefusal: Error, Sendable, Equatable, CustomStringConver
     }
 }
 
+/// The router's budget ended this join at the keeper (A5): the router answers with its timeout.
+package struct JoinEndedByBudget: Error, Sendable, Equatable {}
+
 /// The caller's answer for a mail-mode attempt.
 package enum MailedJoinAnswer: Equatable {
     /// Bound, or flipped: the bind's own result (the session's `JoinResult`), which the hand-off makes.
@@ -29,6 +32,7 @@ package enum MailedJoinAnswer: Equatable {
         case join(JoinError)
         case flip(JoinFlipError)
         case refused(MailedJoinRefusal)
+        case timedOut
     }
 
     /// The answer for `answer`. A closing land needs no case here: the step that ends it answers
@@ -38,6 +42,7 @@ package enum MailedJoinAnswer: Equatable {
         case let .success(generation): return .bind(generation)
         case .denied: return .none
         case .stale: return .none
+        case .timedOut: return .failure(.timedOut)
         case let .refused(refusal), let .failedAfterAdmission(refusal): return .failure(error(refusal))
         case let .admissionFailed(reason): return .failure(.flip(flipError(reason)))
         case .notAttached: return .failure(.flip(.notAttached))
