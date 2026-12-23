@@ -99,6 +99,9 @@ package struct AttemptRecord: Sendable, Equatable {
     /// E's token and reason, once posted (once per record).
     package var endToken: UInt64?
     package var endReason: KeeperAttemptEndReason?
+    /// E was posted for an entry the keeper removed itself (a takeover's kick, a host's removal,
+    /// `entryRemoved`): that removal cleared the player, so E's `nothing` clears nothing more.
+    package var endForRemovedEntry = false
     /// E's reply, once it stepped.
     package var endReply: KeeperAttemptReply?
     /// The flip waiter's failure, recorded before J's reply (first wins).
@@ -306,7 +309,10 @@ package struct AdapterAttempts: Sendable {
               let record = records[use.sessionID]?.first(where: { $0.startKey == use.startKey }) else { return nil }
         switch end {
         case .leftEntry: return (use.sessionID, record.player)
-        case .nothing: return record.generation == nil ? nil : (use.sessionID, record.player)
+        // C2 of the 1c-3 grouping: an end posted for an entry the keeper removed itself finds
+        // nothing, and the removal already cleared the player; a second clear went into the
+        // land's record (`[seed, clear, clear, seed]`).
+        case .nothing: return record.generation == nil || record.endForRemovedEntry ? nil : (use.sessionID, record.player)
         case .voided, .landClosed: return nil
         }
     }
@@ -365,6 +371,7 @@ package struct AdapterAttempts: Sendable {
         let token = makeToken()
         record.endToken = token
         record.endReason = reason
+        record.endForRemovedEntry = entryGone
         tokens[token] = TokenUse(sessionID: sessionID, startKey: record.startKey, conversation: .end)
         return [.postEnd(KeeperAttemptEnd(match: match, reason: reason, player: record.player, clientID: record.clientID,
                                           sessionID: sessionID), token: token)]
