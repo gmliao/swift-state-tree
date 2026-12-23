@@ -155,6 +155,25 @@ struct MailedJoinPathTests {
         #expect(tables[.mail] == tables[.calls], "\(tables)")
     }
 
+    #if DEBUG
+    /// The harness steps a tick only once the joins it began have arrived at the keeper. Mutant: a
+    /// mailed join sets no mark; the harness never steps, and says "arrived 0".
+    @Test("a mailed join arrives at the test harness, which then steps its tick", arguments: [MembershipChannel.calls, .mail])
+    func arrivesAtTheHarness(channel: MembershipChannel) async throws {
+        let land = Land("mail-tick", using: MailPathState.self) {
+            Rules { OnJoin { (state: inout MailPathState, ctx: LandContext) in state.log.append("join \(ctx.playerID.rawValue)") } }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let harness = try await MembershipChannel.$testDefault.withValue(channel) {
+            try await AdapterTestHarness(land, initialState: MailPathState())
+        }
+        #expect(harness.adapter.membershipChannel == channel)
+        let joined = try await harness.join("p1", session: "s1")
+        #expect(joined?.playerID == PlayerID("p1"))
+        #expect(await harness.land.keeper.currentState().log == ["join p1"])
+    }
+    #endif
+
     @Test("a refused join is answered once and leaves nothing", arguments: [MembershipChannel.calls, .mail])
     func refused(channel: MembershipChannel) async throws {
         let refusals: [(@Sendable () throws -> JoinDecision, String)] = [

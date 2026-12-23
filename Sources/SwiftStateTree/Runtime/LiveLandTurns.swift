@@ -153,6 +153,39 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
         return lock.withLock { detoursDrainStart ? stored : nil }
     }
 
+    #if DEBUG
+    /// The last attempt mail on its way through the hold points (#546 cut 1, 1c-3).
+    private var attemptMail: (id: UInt64, task: Task<Void, Never>)?
+    private var lastAttemptMail: UInt64 = 0
+
+    /// Tests with a hook installed: `post`s an attempt's mail once the hold at `point` lets it go,
+    /// where the call it replaces would hold (`.join`, `.leave`); nil: no hold of its own. All of a
+    /// keeper's attempt mail is one chain, in the order it was posted, as one mailbox takes it. So
+    /// everything posted behind a held mail waits with it: a row that wants another session to go on
+    /// while a leave runs holds OnLeave's resolver instead. A held mail isn't in the mailbox yet; for
+    /// one that is posted and not taken, a row holds the mailbox's wakes. False, with nothing done,
+    /// when no hook is installed: the caller posts.
+    func holdAttemptMail(at point: LandKeeperHoldPoint?, _ post: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            let before = attemptMail?.task
+            guard before != nil || installed.load(ordering: .acquiring) else { return false }
+            lastAttemptMail += 1
+            let id = lastAttemptMail, holds = stored
+            attemptMail = (id, Task {
+                await before?.value
+                if let point { await holds.at(point) }
+                post()
+                self.attemptMailPosted(id)
+            })
+            return true
+        }
+    }
+
+    private func attemptMailPosted(_ id: UInt64) {
+        lock.withLock { if attemptMail?.id == id { attemptMail = nil } }
+    }
+    #endif
+
     /// Installs (or, with nil, removes) the hook.
     func install(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?, holdsDrainStart: Bool) {
         // The flag is stored under the lock, with the hook (Review r2 on #1063): two installs
@@ -278,6 +311,9 @@ actor LiveLandTurns: TurnActor, DomainMember {
         self.mailbox = core.mailbox
         // The keeper's credits reserve through this core (#546 B3-3d PR 1a), holding it weakly.
         behavior.flowReads?.credits.bindReserve { [weak self] in self?.reserveMail() }
+        #if DEBUG
+        behavior.flowReads?.mailedJoinMarks = { [holds = keeperHolds] session in KeeperHarnessJoinMarks(holds.harness, session: session) }
+        #endif
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
