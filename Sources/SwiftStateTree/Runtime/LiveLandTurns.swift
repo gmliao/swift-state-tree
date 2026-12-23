@@ -312,7 +312,8 @@ actor LiveLandTurns: TurnActor, DomainMember {
         // The keeper's credits reserve through this core (#546 B3-3d PR 1a), holding it weakly.
         behavior.flowReads?.credits.bindReserve { [weak self] in self?.reserveMail() }
         #if DEBUG
-        behavior.flowReads?.mailedJoinMarks = { [holds = keeperHolds] session in KeeperHarnessJoinMarks(holds.harness, session: session) }
+        // Weak: the core owns the holds and the test's harness in them, and is alive in every step that asks.
+        behavior.flowReads?.mailedJoinMarks = { [weak holds = keeperHolds] session in KeeperHarnessJoinMarks(holds?.harness, session: session) }
         #endif
     }
 
