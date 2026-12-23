@@ -697,8 +697,9 @@ package struct AdapterMachine: FlowHost {
     }
 
     /// A session's close end and its inbound queue's, whose dropped frames the facts carry.
-    private mutating func endForClose(_ session: SessionID) -> CloseEndFacts {
+    private mutating func endForClose(_ session: SessionID, _ turn: inout Turn<AdapterMachine>) -> CloseEndFacts {
         var facts = sessions.closeEnd(session)
+        endClosedAttempt(session, facts.cancelKey, &turn)
         facts.inboundDropped = endInboundQueue(session)
         return facts
     }
@@ -724,6 +725,7 @@ package struct AdapterMachine: FlowHost {
             facts.inboundDropped = endInboundQueue(session)
             lag.removeValue(forKey: session)
             facts.actionsEnded = endActions(session, &turn)
+            endRemovedEntry(session, facts, .superseded, &turn)
             turn.owe(.supersedeClose(session, generation: facts.closeGeneration, denial: denial))
             return .sessionEnded(facts)
         case .waiterCountForTesting(let key):
@@ -750,10 +752,10 @@ package struct AdapterMachine: FlowHost {
         case .inboundQueueEndAll:
             return .count(endAllInboundQueues())
         case .closeEnds(let named):
-            return .closeEnds(named.map { endForClose($0) })
+            return .closeEnds(named.map { endForClose($0, &turn) })
         case .landFailed:
             let targets = Set(sessions.clients.keys).union(sessions.players.keys).sorted { $0.rawValue < $1.rawValue }
-            let ends = targets.map { endForClose($0) }
+            let ends = targets.map { endForClose($0, &turn) }
             guard !ends.isEmpty else { return .landFailed([], ticket: nil) }
             landFailureCloses += 1
             turn.owe(.landFailureClose(LandFailureClosePlan(
@@ -768,17 +770,19 @@ package struct AdapterMachine: FlowHost {
             }
             guard var facts = sessions.finalFrame(s, generation: generation, owedBy: owedBy) else { return .finalFrame(nil) }
             facts.inboundDropped = dropped
+            endClosedAttempt(s, facts.cancelKey, &turn)
             turn.owe(.finalClose(s, generation: facts.generation, frame: facts.wasEnded ? nil : frame, spec))
             return .finalFrame(facts)
         case .writersDropped(let dropped):
             return .closeEnds(dropped.map { s in
                 let facts = sessions.writerDropEnd(s)
+                endClosedAttempt(s, facts.cancelKey, &turn)
                 turn.owe(.droppedWriterClose(s))
                 return facts
             })
         case let .lagCloseEnd(s, code, at):
             guard case .applied(true) = answerLag(.lagClose(s, code: code, at: at), &turn) else { return .closeEnds([]) }
-            return .closeEnds([endForClose(s)])
+            return .closeEnds([endForClose(s, &turn)])
         case .closeInboundQueue(let s):
             _ = sessions.apply(.closeInbound(s))
             return .count(endInboundQueue(s))
@@ -815,6 +819,8 @@ package struct AdapterMachine: FlowHost {
             // The session's actions end in this step too (#1711 r1 MF1), as `.endSuperseded`'s:
             // no second entry after the step.
             facts.actionsEnded = endActions(s, &turn)
+            // Guarded by an entry: the host removed the player.
+            if entry != nil { endRemovedEntry(s, facts, .removedByHost, &turn) }
             return .sessionEnded(facts)
         case let .sessions(write, arm):
             if let arm, turn.isLive(.flipTimer(arm)) { turn.end(.flipTimer(arm)) }

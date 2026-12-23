@@ -258,6 +258,15 @@ package struct AdapterAttempts: Sendable {
         return effects
     }
 
+    /// The keeper removed the entry `generation` of `sessionID` itself (a takeover's kick, a host's
+    /// removal), and this step unbinds the session from it: the end of the attempt it came from.
+    /// `admitted`: that attempt's start key while J has no reply, so that the record doesn't name
+    /// its entry yet. Another attempt of the session, a second join in flight, isn't ended.
+    package mutating func entryRemoved(_ sessionID: SessionID, _ generation: Epoch, admitted: UInt64?, _ reason: KeeperAttemptEndReason) -> [AttemptEffect] {
+        guard let key = records[sessionID]?.first(where: { $0.generation == generation })?.startKey ?? admitted else { return [] }
+        return endAttempt(sessionID, startKey: key, reason, entryGone: true)
+    }
+
     /// The session's disconnect: every record of the session ends. A member with a rejoin in flight
     /// posts two ends: the member's, by its generation alone, and the rejoin's, by its attempt.
     /// Returns the posts; the disconnect waits for every record's E (`endTokens(of:)`).

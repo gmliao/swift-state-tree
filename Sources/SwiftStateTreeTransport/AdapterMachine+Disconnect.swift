@@ -78,6 +78,26 @@ extension AdapterMachine {
         return (MailedDetach(end: end, posts: AttemptCommands(effects: posts), waits: !waits.isEmpty), endingKeys)
     }
 
+    /// In mail mode, the end of an attempt whose connection the server closes while the join isn't
+    /// admitted (`key`; nil for any other): calls mode cancels the join's handle there. Where no
+    /// disconnect follows the close, nothing else ends a join parked in the keeper. An admitted
+    /// one is undone by its reply's step, and a member ends with its disconnect.
+    mutating func endClosedAttempt(_ session: SessionID, _ key: UInt64?, _ turn: inout Turn<AdapterMachine>) {
+        guard sessions.mailMembership, let key else { return }
+        let posts = sessions.attempts.endAttempt(session, startKey: key, .sessionEnded)
+        if !posts.isEmpty { turn.owe(.attempts(AttemptCommands(effects: posts), undone: nil)) }
+    }
+
+    /// In mail mode, the end of the attempt whose entry the keeper removed itself (A2), in the step
+    /// that unbound the session from it. The keeper finds nothing left, and its reply settles the
+    /// record.
+    mutating func endRemovedEntry(_ session: SessionID, _ facts: SessionEndFacts, _ reason: KeeperAttemptEndReason, _ turn: inout Turn<AdapterMachine>) {
+        guard sessions.mailMembership, let entry = facts.memberEntry else { return }
+        let attempt = sessions.joinAttempts[session]
+        let posts = sessions.attempts.entryRemoved(session, entry, admitted: attempt?.state == .admitted(entry) ? attempt?.startKey : nil, reason)
+        if !posts.isEmpty { turn.owe(.attempts(AttemptCommands(effects: posts), undone: nil)) }
+    }
+
     /// The reply to the end `token` stepped: the disconnects that waited for it, and are done when
     /// it was their last. The player's clear is the reply's own (`attemptReplied`), except when the
     /// keeper ended before the leave had a result: then it is made here.

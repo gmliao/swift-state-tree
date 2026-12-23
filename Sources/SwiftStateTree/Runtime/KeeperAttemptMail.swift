@@ -21,7 +21,7 @@ package struct KeeperAttemptID: Hashable, Sendable {
 /// Why an attempt ended. The keeper does the same for each.
 @PlainData
 package enum KeeperAttemptEndReason: Sendable, Equatable {
-    case sessionEnded, timedOut, routerEnded, superseded, refusedAtAnswer
+    case sessionEnded, timedOut, routerEnded, superseded, removedByHost, refusedAtAnswer
 }
 
 /// What an attempt's end ends. One value, so that an end can't carry a mix no sender means: the

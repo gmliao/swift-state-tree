@@ -461,6 +461,41 @@ struct AdapterAttemptsTests {
         #expect(done.commands.binds.isEmpty)
     }
 
+    /// The keeper removed an entry whose join has no reply yet, or whose session has a second join in
+    /// flight: only the attempt that entry came from ends. Mutant: the session's newest one does.
+    @Test("a removed entry ends the attempt it came from", arguments: [true, false])
+    func removedEntryEndsItsAttempt(replied: Bool) throws {
+        var ledger = AdapterAttempts()
+        let j = ledger.start(1)
+        if replied {
+            _ = ledger.replied(j, .join(.inserted(g1, admitted: true)))
+            _ = ledger.start(2)
+        }
+        let end = try #require(ends(ledger.entryRemoved(s1, g1, admitted: replied ? nil : 1, .removedByHost)).first)
+        #expect(end.match == (replied ? .entry(g1, orSessionIDs: false) : .attempt(KeeperAttemptID(sessionID: s1, startKey: 1))))
+        #expect(!ledger.isEnded(s1, startKey: 2))
+        #expect(ledger.entryRemoved(s1, g2, admitted: nil, .removedByHost) == [], "another entry's removal")
+    }
+
+    /// 5a′, not flipped: admitted, its connection gone, and only then J's reply. The disconnect's
+    /// end is out; the reply posts none, undoes nothing, and the end's reply answers. Mutant: the
+    /// reply's step posts its own end too.
+    @Test("1c: a disconnect before the admitted join's reply: one end, no binding left")
+    func disconnectBeforeTheReply() throws {
+        var sessions = AdapterSessions()
+        sessions.mailMembership = true
+        _ = try admit(&sessions, startKey: 1)
+        _ = sessions.registerPlayer(s1, p1, ticket: .entry(g1))
+        _ = sessions.endSession(s1, generation: nil, marksAttemptLeft: true)
+        let end = try #require(ends(sessions.attempts.sessionEnded(s1)).first)
+        let token = try #require(sessions.attempts.records[s1]?.first?.joinToken)
+        let done = sessions.attemptReplied(token, .join(.inserted(g1, admitted: true)))
+        #expect(done.undo == .none)
+        #expect(done.commands.effects == [], "\(done.commands.effects)")
+        #expect(answers(sessions.attemptReplied(end.token, .end(.leftEntry(g1))).commands.effects) == [.stale])
+        #expect(sessions.attempts.records.isEmpty && sessions.players.isEmpty)
+    }
+
     /// The land's end meets a join admitted and not flipped, with no reply yet: one answer, and the
     /// join is failed in the same step, so nothing flips it afterwards. A flipped one keeps its
     /// success. Mutant: the end doesn't mark it.

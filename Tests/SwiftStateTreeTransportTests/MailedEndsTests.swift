@@ -31,6 +31,13 @@ private extension MailPath {
         return ran ? "ran" : "cut"
     }
 
+    /// Takes the adapter's mail, what that sent to the keeper, and the keeper's replies to it.
+    func deliverMail() async {
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await keeper.testPort.settle(within: .seconds(10)) == .settled)
+        _ = await adapter.waiterCountForTesting(.backgroundIdle)
+    }
+
     var log: [String] { get async { await keeper.currentState().log } }
 
     /// Nothing of any session is left: both records, the host's tables, the disconnects.
@@ -219,9 +226,131 @@ struct MailedEndsTests {
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.lateReplies } == 1)
         await f.keeper.forceShutdown()
     }
+
+    // MARK: the keeper's own removals
+
+    /// The kick's step ends the old session's record; the keeper finds nothing left of it. Mutants:
+    /// no end is posted (the old record stays until the disconnect); the end may match the
+    /// session's own IDs.
+    @Test("2a: a takeover of a member: one OnLeave, the old record settles, the player keeps its slot")
+    func takeoverOfAMember() async throws {
+        let f = await MailPath(channel: .mail)
+        let first = await f.joinBounded("p1", session: "s1")
+        let gate = f.hold(leaveOf: "s1")
+        defer { gate.open() }
+        let newer = Task { await f.joinBounded("p1", session: "s2") }
+        try #require(await gate.waitForArrivals(1))
+        #expect(await f.adapter.supersededSessionCount == 1)
+        // Two joins and the kick's end; the old session's disconnect posts no other.
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 3)
+        #expect(await f.disconnectBounded("s1") == "ran", "the old session's disconnect waited for the leave")
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 3)
+        #expect(await f.leftovers == "attempts 1, joining 0, records [\"open\"]", "the kicked session's record is still there")
+        gate.open()
+        #expect(await newer.value == first.replacingOccurrences(of: "s1", with: "s2"), "the player's slot moved")
+        #expect(await f.log == ["join p1", "leave p1", "join p1"])
+        #expect(await f.leftovers == "attempts 0, joining 0, records [\"member\"]")
+        #expect(await f.disconnectBounded("s2") == "ran")
+        #expect(await f.log == ["join p1", "leave p1", "join p1", "leave p1"])
+        await f.keeper.forceShutdown()
+    }
+
+    /// Mutant: the removal's step posts no end; the member's record stays for the land's life when
+    /// no disconnect follows.
+    @Test("3a: the host removes a member: closed as removed, one OnLeave, the record settles with no disconnect")
+    func hostRemovesAMember() async throws {
+        let f = await MailPath(channel: .mail)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c-s1")) // keeper-entry: allow the host's own removal, which the adapter learns from the keeper's notice
+        await f.deliverMail()
+        #expect(await f.leftovers == "attempts 0, joining 0, records []", "the member's record is still there")
+        #expect(await f.adapter.sessionsRemovedByHost == 1)
+        #expect(await f.disconnectBounded("s1") == "ran")
+        #expect(await f.log == ["join p1", "leave p1"])
+        #expect(await f.adapter.sessionsRead { $0.playerSlot(for: PlayerID("p1")) } == nil)
+        await f.keeper.forceShutdown()
+    }
+
+    /// The removal's notice is lost and the listing finds the entry gone. Mutant: the listing's end
+    /// asks for a second one.
+    @Test("3b: a lost removal notice, then the listing, then the disconnect: one end in all")
+    func removalFoundByTheListing() async throws {
+        let f = await MailPath(channel: .mail)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c-s1")) // keeper-entry: allow the host's own removal, which the adapter learns from the keeper's notice
+        #expect(await f.leftovers == "attempts 0, joining 0, records [\"member\"]", "control: the removal is known already")
+        let before = await f.adapter.sessionsRead { $0.attempts.lastToken }
+        let refused = await f.adapter.fillThenRelease(hold)
+        #expect(refused.after == refused.before + 1, "control: the notice wasn't refused")
+        // The sink recovers and asks for the listing; the listing ends the session.
+        await f.deliverMail()
+        await f.deliverMail()
+        #expect(await f.leftovers == "attempts 0, joining 0, records []")
+        #expect(await f.adapter.sessionsRemovedByHost == 1)
+        #expect(await f.disconnectBounded("s1") == "ran")
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == before + 1)
+        #expect(await f.log == ["join p1", "leave p1"])
+        await f.keeper.forceShutdown()
+    }
+
+    #if DEBUG
+    // MARK: 7, a close the server makes
+
+    enum ServerClose: CaseIterable, Sendable { case finalFrame, closeEnd, writerDrop }
+
+    /// The join waits in the keeper for the leave of the entry it takes over, and the transport
+    /// reports no disconnect after the close. Mutant: the close only marks the attempt.
+    @Test("7a: a server's close ends a join that waits in the keeper, as by calls", arguments: ServerClose.allCases)
+    func serverClosesAParkedJoin(close: ServerClose) async throws {
+        var answers: [MembershipChannel: String] = [:]
+        for channel in [MembershipChannel.calls, .mail] {
+            let f = await MailPath(channel: channel)
+            #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+            let gate = f.hold(leaveOf: "s1")
+            defer { gate.open() }
+            let parked = Task { await f.joinBounded("p1", session: "s2") }
+            try #require(await gate.waitForArrivals(1))
+            await f.adapter.close(SessionID("s2"), by: close)
+            answers[channel] = await parked.value
+            #expect(await f.log == ["join p1"], "control: the join didn't wait for the leave")
+            if channel == .mail { #expect(await f.leftovers == "attempts 0, joining 0, records []") }
+            gate.open()
+            #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
+            #expect(await f.log == ["join p1", "leave p1"])
+            await f.keeper.forceShutdown()
+        }
+        #expect(answers[.mail] == answers[.calls])
+        #expect(answers[.mail] != "never answered")
+    }
+
+    /// Mutant: the close posts an end for a member too.
+    @Test("7b: a server's close leaves a member to its disconnect, which ends it once", arguments: ServerClose.allCases)
+    func serverClosesAMember(close: ServerClose) async throws {
+        let f = await MailPath(channel: .mail)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        await f.adapter.close(SessionID("s1"), by: close)
+        #expect(await f.leftovers == "attempts 0, joining 0, records [\"member\"]")
+        #expect(await f.log == ["join p1"])
+        #expect(await f.disconnectBounded("s1") == "ran")
+        #expect(await f.log == ["join p1", "leave p1"])
+        #expect(await f.adapter.sessionsRead { $0.attempts.counts.secondEnds } == 0)
+        await f.keeper.forceShutdown()
+    }
+    #endif
 }
 
 #if DEBUG
+private extension TransportAdapter {
+    func close(_ session: SessionID, by close: MailedEndsTests.ServerClose) {
+        switch close {
+        case .finalFrame: _ = sendFinalFrameAndClose(Data("{}".utf8), kind: .text, to: session)
+        case .closeEnd: endAndCloseSessionForTesting(session, code: 4010)
+        case .writerDrop: writersDropped([session])
+        }
+    }
+}
+
 private extension LandKeeper {
     func holdMailboxWakes(_ gate: TestGate) async -> Bool {
         guard let core = liveTurns else { return false }
