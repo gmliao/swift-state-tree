@@ -365,13 +365,13 @@ extension AdapterSessions {
         endedBeforeAdmission.removeAll()
         var flipped: [UInt64: AttemptSuccess] = [:]
         var failedFlips: [FailedFlip] = []
-        var failedAdmissions: Set<UInt64> = []
+        var failedAdmissions: [UInt64: Bool] = [:]
         for session in joinAttempts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard let attempt = joinAttempts.removeValue(forKey: session) else { continue }
             _ = apply(.releaseSlotIfUnused(attempt.requestedPlayer, endingAttemptOf: nil))
             guard case .admitted(let generation) = attempt.state else { continue }
             guard let slot = attempt.flippedSlot else {
-                if failed { failedAdmissions.insert(attempt.startKey) }
+                if failed { failedAdmissions[attempt.startKey] = attempt.closed }
                 guard let join = joining[session], !join.inTurn.failed else { continue }
                 joining[session]?.inTurn.failed = true
                 failedFlips.append(FailedFlip(session: session, ticket: join.ticket))

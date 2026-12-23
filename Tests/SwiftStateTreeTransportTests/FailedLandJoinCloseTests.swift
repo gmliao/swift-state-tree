@@ -220,11 +220,14 @@ struct FailedLandJoinCloseTests {
         #expect(await f.client.events == ["close \(taker == .landStop ? 4014 : 1001)"])
     }
 
-    /// By calls: superseded while its answer is on the way, then the land fails, then the answer. The
-    /// 4017 and its frame are one writer element. Mutant: the waiter's reason isn't asked; the
-    /// router's 4016 can come first.
-    @Test("superseded before the join's answer, then the land fails: its denial, then 4017, nothing else")
-    func supersededBeforeTheAnswer() async throws {
+    /// What closed the session while its join's answer was on the way.
+    enum EarlierClose: CaseIterable, Sendable { case takeover, finalFrame }
+
+    /// By calls: closed while its answer is on the way, then the land fails, then the answer. The close
+    /// and its frame are one writer element, held here. Mutants: the waiter's reason isn't asked
+    /// (`takeover`); the attempt's closed mark isn't (`finalFrame`); the router's 4016 comes first.
+    @Test("closed before the join's answer, then the land fails: that close and its frame, nothing else", arguments: EarlierClose.allCases)
+    func closedBeforeTheAnswer(by earlier: EarlierClose) async throws {
         let f = try await Fixture(.calls)
         await f.adapter.setJoinFlipHeldForTesting(true)
         let outcome = TestGate(), close = TestGate(), writer = TestGate()
@@ -234,13 +237,17 @@ struct FailedLandJoinCloseTests {
             .on(.landFailureClose) { await close.arrive() }.hook)
         let call = try await f.join()
         try #require(await outcome.waitForArrivals(1), "the join never had its outcome")
-        // The supersede's element waits in the writer, so a close that doesn't wait would overtake it.
+        // The earlier close's element waits in the writer, so a close that doesn't wait would overtake it.
         AdapterTestPort.holdWriter(await f.adapter.outboundWriter) { await writer.arrive() }
         try #require(await writer.waitForArrivals(1))
-        let newer = ClientEventLog()
-        await f.harness.connect("s2", connection: newer)
-        let second = try await f.join("s2")
-        try #require(await withinHangBound { await second.value }, "the newer join was never answered")
+        switch earlier {
+        case .takeover:
+            await f.harness.connect("s2", connection: ClientEventLog())
+            let second = try await f.join("s2")
+            try #require(await withinHangBound { await second.value }, "the newer join was never answered")
+        case .finalFrame:
+            await f.adapter.sendFinalFrameAndClose(Data("last".utf8), kind: .text, to: SessionID("s1"))
+        }
         await f.fail()
         try #require(await close.waitForArrivals(1), "the land never failed")
         outcome.open()
@@ -249,6 +256,10 @@ struct FailedLandJoinCloseTests {
         #expect(await f.client.waitUntilClosed(), "never closed")
         close.open()
         await f.ended()
-        #expect(await f.client.events == ["\(ErrorCode.joinDenied.rawValue): Join superseded by a newer join of the player", "close 4017"])
+        let expected = switch earlier {
+        case .takeover: ["\(ErrorCode.joinDenied.rawValue): Join superseded by a newer join of the player", "close 4017"]
+        case .finalFrame: ["state", "close 1000"]
+        }
+        #expect(await f.client.events == expected)
     }
 }

@@ -2560,16 +2560,19 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return nil }
         // Before it resolves: its router reads the close at once (#1775).
-        if reason == .landClosed { noteLandFailureClose(waiter.attemptEnd) }
+        if reason == .landClosed {
+            noteLandFailureClose(waiter.attemptEnd, closed: isEnded(sessionID) || joinAttempt(of: sessionID)?.closed == true)
+        }
         inTurnJoinFailures[reason, default: 0] += 1
         return waiter
     }
 
     /// An admitted join, not flipped, ends with its land: if the land failed, its answer is the
     /// failure's close (#1775). A land that ended without failing leaves the gate open, and its joins
-    /// are told to retry.
-    private func noteLandFailureClose(_ attemptEnd: JoinAttemptEnd?) {
-        if outputGate.isClosed { attemptEnd?.noteClose(.owed(.landFailed)) }
+    /// are told to retry. `closed`: the connection had its close already, for whatever reason. That
+    /// close may still wait in the writer behind its frame, and the failure's must not overtake it.
+    private func noteLandFailureClose(_ attemptEnd: JoinAttemptEnd?, closed: Bool) {
+        if outputGate.isClosed { attemptEnd?.noteClose(closed ? .made : .owed(.landFailed)) }
     }
 
     private func logFailedJoin(_ sessionID: SessionID, reason: JoinFlipError) {
@@ -3739,12 +3742,13 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// The one place that says which close answers a refused join the adapter had admitted (#1775), for
     /// every cell and every way a keeper's join fails; before the caller is resumed.
     private func noteCloseOfRefusedAdmission(_ record: JoinAttemptRecord, waiterFailure: Result<Void, JoinFlipError>?) {
-        guard case .admitted = record.state, record.flippedSlot == nil, outputGate.isClosed else { return }
-        switch waiterFailure {
-        // Its close went out with its frame, in one writer element: the failure's must not overtake it.
-        case .failure(.superseded)?, .failure(.removedByHost)?: record.attemptEnd?.noteClose(.made)
-        default: noteLandFailureClose(record.attemptEnd)
+        guard case .admitted = record.state, record.flippedSlot == nil else { return }
+        // A supersede and a host's removal close the session with their frame.
+        let closed = switch waiterFailure {
+        case .failure(.superseded)?, .failure(.removedByHost)?: true
+        default: record.closed
         }
+        noteLandFailureClose(record.attemptEnd, closed: closed)
     }
 
     /// A keeper join that failed or threw: nothing was inserted. An admission is undone only
@@ -8091,9 +8095,7 @@ extension TransportAdapter {
         var failed: [(session: SessionID, notify: () -> Void)] = []
         for flip in flips {
             guard let waiter = joinWaiters[flip.session], waiter.ticket == flip.ticket,
-                  waiter.result == nil else { continue }
-            noteLandFailureClose(waiter.attemptEnd)
-            guard let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
+                  let delivery = waiter.prepare(.failure(.landClosed)) else { continue }
             joinWaiters.removeValue(forKey: flip.session)
             inTurnJoinFailures[.landClosed, default: 0] += 1
             failed.append((flip.session, delivery.notify))
@@ -8120,7 +8122,7 @@ extension TransportAdapter {
         case let .answer(session, startKey, answer):
             let host = joinAttemptHosts.removeValue(forKey: startKey)
             // Before the caller is resumed: its router reads it then.
-            if answer == .landFailed { host?.attemptEnd?.noteClose(.owed(.landFailed)) }
+            if case let .landFailed(closed) = answer { host?.attemptEnd?.noteClose(closed ? .made : .owed(.landFailed)) }
             var success: AttemptSuccess?
             let result: Result<JoinResult?, any Error>
             switch MailedJoinAnswer.of(answer) {

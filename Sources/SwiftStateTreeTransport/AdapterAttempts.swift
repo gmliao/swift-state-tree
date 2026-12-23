@@ -44,8 +44,9 @@ package enum AttemptAnswer: Sendable, Equatable {
     case timedOut
     case refused(KeeperAttemptReply.Refusal)
     /// The land failed after it had admitted the join, which hasn't flipped (#1775): one close,
-    /// 4016, and no frame.
-    case landFailed
+    /// 4016, and no frame. `closed`: the connection had its close already, which stays the answer; it
+    /// may still wait in the writer behind its frame.
+    case landFailed(closed: Bool)
     /// Cells 2, 3, 4a: the flip's waiter failed first, with this reason (Review, 12-23).
     case admissionFailed(AttemptAdmissionFailure)
     /// Cell 8: the keeper had no transport to admit through.
@@ -127,9 +128,19 @@ package struct AttemptRecord: Sendable, Equatable {
 
     /// The answer when the land failed after the admission, before the flip (#1775). It wins over a
     /// waiter that had failed first, but for one whose close is on its way.
-    var landFailedAnswer: AttemptAnswer {
+    func landFailedAnswer(closed: Bool) -> AttemptAnswer {
         if let admissionFailure, admissionFailure.closedTheSession { return .admissionFailed(admissionFailure) }
-        return .landFailed
+        return .landFailed(closed: closed)
+    }
+
+    /// The answer decided at J's reply, still waiting for E's, that the land's end must not replace:
+    /// one that says which close the client gets.
+    var decidedClose: AttemptAnswer? {
+        switch pendingAnswer {
+        case .landFailed?: pendingAnswer
+        case let .admissionFailed(reason)? where reason.closedTheSession: pendingAnswer
+        default: nil
+        }
     }
 }
 
@@ -433,13 +444,13 @@ package struct AdapterAttempts: Sendable {
         if case let .failedAfterAdmission(generation, _) = join {
             // The land failed: its end removes every entry. A flipped join has its JoinResponse.
             list[index].generation = generation
-            list[index].pendingAnswer = flags.flipped ? success(generation) : list[index].landFailedAnswer
+            list[index].pendingAnswer = flags.flipped ? success(generation) : list[index].landFailedAnswer(closed: flags.closed)
             return []
         }
         // A keeper that lost the admission's answer (a re-entry), or whose JoinResponse builder
         // threw, names no entry for a session the adapter admitted. Only a failed land does that.
         if flags.admittedHere, !flags.flipped, !join.namesAnEntry {
-            list[index].pendingAnswer = list[index].landFailedAnswer
+            list[index].pendingAnswer = list[index].landFailedAnswer(closed: flags.closed)
             return []
         }
         var flippedEntry: Epoch?
@@ -507,14 +518,16 @@ package struct AdapterAttempts: Sendable {
     /// key, whose join flipped before its answer, with what they are told. Those clients have their
     /// JoinResponse, so they are answered the success it told them, not a second, other answer.
     /// `failedAdmissions`: the start keys of the joins a land that FAILED had admitted, not flipped
-    /// (#1775); empty for a land that ended without failing.
-    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:], failedAdmissions: Set<UInt64> = []) -> [AttemptEffect] {
+    /// (#1775), and whether each one's connection had been closed; empty for a land that ended without
+    /// failing. A close already decided at J's reply stays (`decidedClose`).
+    package mutating func landEnded(flipped: [UInt64: AttemptSuccess] = [:], failedAdmissions: [UInt64: Bool] = [:]) -> [AttemptEffect] {
         guard !hasLandEnded else { return [] }
         hasLandEnded = true
         var effects: [AttemptEffect] = []
         for (sessionID, list) in records {
             for record in list where !record.answered {
-                let unflipped = failedAdmissions.contains(record.startKey) ? record.landFailedAnswer : .landClosed
+                let unflipped = record.decidedClose
+                    ?? failedAdmissions[record.startKey].map { record.landFailedAnswer(closed: $0) } ?? .landClosed
                 effects.append(.answer(sessionID, startKey: record.startKey, flipped[record.startKey].map { .success($0) } ?? unflipped))
             }
         }
