@@ -119,7 +119,6 @@ actor OwedActor: TurnActor {
     /// R2: the owed list as each hook saw it.
     private(set) var seenInHook: [[String]] = []
 
-    /// #1743: a hold on the owed hand-off.
     /// #1743: per non-empty hand-off, the settle and quiescence waiters registered at it.
     private(set) var waitersAtHandOff: [String] = []
     /// #1743: the next non-empty hand-off begins a host work item and keeps it open.

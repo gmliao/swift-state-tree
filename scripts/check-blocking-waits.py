@@ -138,7 +138,10 @@ def read_baseline(root: Path) -> tuple[dict[str, int], list[str]]:
 def check(root: Path) -> list[str]:
     baseline, problems = read_baseline(root)
     per_file: dict[str, list[str]] = {}
-    for rel in tracked(root):
+    files = tracked(root)
+    if not files:
+        return problems + ["no tracked Swift file under Tests/: a wrong root, or a moved Tests/, would check nothing"]
+    for rel in files:
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
         p, flagged = findings_in(rel, text)
         problems += p
@@ -173,6 +176,7 @@ def self_test() -> bool:
         (root / "Tests/T").mkdir(parents=True)
         (root / "scripts").mkdir()
         f = root / "Tests/T/A.swift"
+        expect("no Swift file under Tests/", check(root), ["no tracked Swift file"])
 
         def run(code: str, baseline: str = "") -> list[str]:
             f.write_text(code, encoding="utf-8")
