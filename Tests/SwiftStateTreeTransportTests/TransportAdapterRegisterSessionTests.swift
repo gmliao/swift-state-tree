@@ -510,7 +510,9 @@ struct AdapterLeaveChainTests {
         // By mail the abandoned land's teardown answers the callers; the ends made before it still run.
         if f.adapter.membershipChannel == .mail {
             let port = AdapterTestPort(adapter: f.adapter)
-            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end was never answered")
+            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end never reached the keeper")
+            // An end the keeper has taken is the keeper's to settle: the adapter's records went with its land.
+            #expect(await f.keeper.testPort.settle(within: testHangBound) == .settled)
         }
         #expect(await f.keeper.currentState().leaves == 1, "OnLeave ran once")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
@@ -611,7 +613,9 @@ struct AdapterLeaveChainTests {
         // By mail the abandoned land's teardown answers the callers; the ends made before it still run.
         if f.adapter.membershipChannel == .mail {
             let port = AdapterTestPort(adapter: f.adapter)
-            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end was never answered")
+            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end never reached the keeper")
+            // An end the keeper has taken is the keeper's to settle: the adapter's records went with its land.
+            #expect(await f.keeper.testPort.settle(within: testHangBound) == .settled)
         }
         #expect(await f.keeper.currentState().leaves == 2, "s2 and s3 left once each; s1's replacement didn't leave")
         #expect(await f.adapter.membershipSessionIDs(for: p3).isEmpty, "the queued disconnect ran after the teardown")

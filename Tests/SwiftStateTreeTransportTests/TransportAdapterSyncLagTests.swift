@@ -255,6 +255,8 @@ struct TransportAdapterSyncLagTests {
     static func isLandClosed(_ error: any Error) -> Bool {
         if case .landClosed? = error as? JoinFlipError { return true }
         if case .landClosed? = error as? LandInputRejection { return true }
+        // By mail every ended land gives a direct caller this error (#546 1c, §3).
+        if MembershipChannel.testDefault == .mail, case .landShuttingDown? = error as? JoinError { return true }
         return false
     }
 
@@ -814,7 +816,8 @@ struct TransportAdapterSyncLagTests {
         await f.keeper.waitUntilDrained()
         #expect(f.keeper.failure?.kind == .syncEncode)
         #expect(try await f.stateFrames().isEmpty, "no view was sent")
-        #expect(await f.transport.closes.map(\.code) == [SessionClose.Code.landFailed])
+        let closes = await f.transport.closes.map(\.code)
+        #expect(closes == [SessionClose.Code.landFailed])
         #expect(await f.adapter.syncLagTrackedSessionCount == 0)
     }
 

@@ -37,18 +37,15 @@ package func joinEndMismatch(_ error: (any Error)?, _ expected: ExpectedJoinEnd)
     case .landClosed:
         matches = (error as? LandInputRejection) == .landClosed || (error as? JoinError) == .landShuttingDown
     case let .refused(text):
-        // A cancellation isn't a refusal in either mode: by calls the thrown CancellationError,
-        // by mail a refusal that kept its cancellation (Review on #1794).
-        matches = !text.isEmpty && !isCancellation(error) && joinEndMessage(error).contains(text)
+        matches = !text.isEmpty && !isCancelledJoin(error) && joinEndMessage(error).contains(text)
     case .cancelled:
-        matches = isCancellation(error)
+        matches = isCancelledJoin(error)
     }
     return matches ? nil : "the join ended with \(type(of: error)) \(error); expected \(expected)"
 }
 
-/// A cancellation, by either entrance: `CancellationError` by calls, a refusal that kept its
-/// cancellation by mail.
-private func isCancellation(_ error: any Error) -> Bool {
+/// A cancellation by either entrance.
+private func isCancelledJoin(_ error: any Error) -> Bool {
     if error is CancellationError { return true }
     if let refusal = error as? MailedJoinRefusal, case .cancelled = refusal.refusal { return true }
     return false

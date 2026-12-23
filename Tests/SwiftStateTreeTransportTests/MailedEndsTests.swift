@@ -40,6 +40,18 @@ extension MailPath {
 
     var log: [String] { get async { await keeper.currentState().log } }
 
+    /// Takes the flip's resolved waiter of a direct caller's join, as its `awaitJoined` does. It outlives
+    /// the disconnect in both channels until its caller asks; the router drops a routed one itself.
+    func takeFlipWaiter(_ session: String) async { try? await adapter.awaitJoined(sessionID: SessionID(session)) }
+
+    /// What `isEmpty` reads, for a failure's text.
+    var left: String {
+        get async {
+            let port = AdapterTestPort(adapter: adapter), slots = await adapter.sessionsRead { $0.playerToSlot.count }
+            return "\(await leftovers); tables \(await adapter.joinHostTablesForTesting()); transfers \(await port.disconnectTransfers); callers \(await adapter.openDisconnects); slots \(slots)"
+        }
+    }
+
     /// Nothing of any session is left: both records, the host's tables, the disconnects, the marks and
     /// the players' slots.
     func isEmpty() async -> Bool {
@@ -508,7 +520,9 @@ struct MailedEndsTests {
         for _ in 0 ..< 2 { await LandEnding.permanent.end(f.adapter) }
         #expect(await port.membershipEndSteps == 1)
         #expect(await port.disconnectsEndedDelivered == 1)
-        #expect(await f.isEmpty())
+        await f.takeFlipWaiter("s1")
+        let left = await f.left
+        #expect(await f.isEmpty(), "left behind: \(left)")
         gate.open()
         await f.keeper.forceShutdown()
     }
@@ -634,8 +648,25 @@ struct MailedEndsTests {
         #expect(await f.disconnectBounded("s1") == "ran")
         #expect(await f.log == ["join p1", "leave p1"])
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.secondEnds } == 0)
-        let left = "\(await f.leftovers); \(await f.adapter.joinHostTablesForTesting())"
+        await f.takeFlipWaiter("s1")
+        let left = await f.left
         #expect(await f.isEmpty(), "left behind: \(left)")
+        await f.keeper.forceShutdown()
+    }
+
+    /// The control for the waiter that `takeFlipWaiter` takes above: by calls it stays too.
+    @Test("7b, by calls: after a server's close and the disconnect only the direct caller's flip waiter is left")
+    func serverClosesAMemberByCalls() async throws {
+        let f = await MailPath(channel: .calls)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        await f.adapter.close(SessionID("s1"), by: .finalFrame)
+        _ = await f.disconnectBounded("s1")
+        #expect(await f.log == ["join p1", "leave p1"])
+        let before = await f.adapter.joinHostTablesForTesting()
+        #expect(before == "waiters 1")
+        await f.takeFlipWaiter("s1")
+        let after = await f.adapter.joinHostTablesForTesting()
+        #expect(after == "")
         await f.keeper.forceShutdown()
     }
 
@@ -663,7 +694,9 @@ struct MailedEndsTests {
         #expect(after == closed, "sent after the final frame: \(after.dropFirst(closed.count).map { String(decoding: $0, as: UTF8.self) })")
         #expect(await f.disconnectBounded("s1") == "ran")
         #expect(await f.log == ["join p1", "leave p1"])
-        #expect(await f.isEmpty())
+        await f.takeFlipWaiter("s1")
+        let left = await f.left
+        #expect(await f.isEmpty(), "left behind: \(left)")
         await f.keeper.forceShutdown()
     }
     #endif

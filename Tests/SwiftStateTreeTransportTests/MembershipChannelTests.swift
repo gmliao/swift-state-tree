@@ -32,10 +32,18 @@ struct MembershipChannelTests {
         #expect(makeAdapter().membershipChannel == process, "the task's mode leaked past its scope")
     }
 
-    /// The pin of the mail-mode CI step (#546 1c-3): the step fails when this row didn't run.
+    /// The pin of the mail-mode CI step (#546 1c-3): the step fails when this row didn't run, and the row
+    /// when the process's mode isn't what the variable asks for.
     @Test("the process's mode (SST_MEMBERSHIP_CHANNEL) reaches a direct adapter, a LandManager's and one made in a detached task")
     func processModeReachesEveryAdapter() async {
         let process = MembershipChannel.environmentDefault
+        // The variable, read here on its own: a mode that nothing asked for, or that didn't take, is red.
+        let asked = ProcessInfo.processInfo.environment[MembershipTestEnvironment.key]
+        #if DEBUG
+        #expect(process == (asked == "mail" ? .mail : .calls), "\(MembershipTestEnvironment.key)=\(asked ?? "unset")")
+        #else
+        #expect(process == .calls, "a release build runs by calls whatever \(MembershipTestEnvironment.key) says")
+        #endif
         #expect(makeAdapter().membershipChannel == process, "a direct adapter")
         let manager = LandManager<ChannelState>(
             landFactory: { id in Land(id.stringValue, using: ChannelState.self) { Rules {} } },

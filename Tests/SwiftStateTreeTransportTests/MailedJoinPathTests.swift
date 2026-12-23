@@ -393,18 +393,20 @@ struct MailedJoinPathTests {
         defer { gate.open() }
         let first = Task { await f.joinBounded("p1", session: "s1") }
         try #require(await gate.waitForArrivals(1), "the failed join's entry never left")
-        let slot = await f.adapter.getPlayerSlot(for: player)
-        #expect(slot != nil)
         let posted = await port.attemptRequestsMade
         let second = Task { await f.joinBounded("p1", session: "s2") }
         try #require(await pollUntil { await port.attemptRequestsMade == posted + 1 }, "the second join was never posted") // wall-clock: the count has no event to wait on
         gate.open()
         #expect(await first.value == "threw eventOverflow")
-        #expect(await second.value.hasPrefix("joined p1 s2"))
+        let joined = await second.value
+        #expect(joined.hasPrefix("joined p1 s2 slot "))
+        #expect(await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle().isSettled)
+        #expect(await f.leftovers == "attempts 0, joining 0, records [\"member\"]", "control: the first end's reply hasn't stepped")
         #expect(await f.log == ["join p1", "leave p1", "join p1"])
         #expect(await f.keeper.entrySession(for: player)?.sessionID == SessionID("s2"))
         #expect(await f.adapter.membershipSessionIDs(for: player) == [SessionID("s2")])
-        #expect(await f.adapter.getPlayerSlot(for: player) == slot, "the first end's reply cleared the player")
+        let slot = await f.adapter.getPlayerSlot(for: player)
+        #expect(joined == "joined p1 s2 slot \(slot.map { "\($0)" } ?? "none")", "the first end's reply cleared the player")
         await f.keeper.forceShutdown()
     }
 
