@@ -1,32 +1,44 @@
 #!/usr/bin/env python3
 """Each citation of a checked document still finds its line (#1720).
 
-A document opts in with a line holding only `<!-- citations: checked -->`. The first is
-Notes/design/engine-contracts.md, an index whose rows point at the source lines that do what the
-row says. Plans, lessons and research notes don't opt in: each is a snapshot at its own base
-commit, and their lines are expected to drift.
+A document under Notes/design/ opts in with a line holding only `<!-- citations: checked -->`.
+REQUIRED names the documents that must be checked: Notes/design/engine-contracts.md, an index whose
+rows point at the source lines that do what the row says. A required document that is missing,
+unreadable or unmarked fails, and so does a run that checks no document; the last line says how
+many documents and citations were checked, so a skip shows. Plans, lessons and research notes
+don't opt in: each is a snapshot at its own base commit, and their lines are expected to drift.
 
 A checked document cites code by a token, never by a line number: a number rots with every edit
 above it, and every pull request that moves a line would have to edit the shared index too. The
 token is what finds the line; `--lines` prints where each citation is now.
 
-A citation is a file, a colon, then one or two backticked strings:
-  Flow: `token`                the token occurs exactly once in the file
+A citation is a file, a colon and a space, then one or two backticked strings:
+  Flow: `token`                the token occurs exactly once in the file's code
   Flow: `scope` › `token`      the token occurs exactly once inside the declaration `scope`
-The file is an abbreviation the document declares in a list line `- **Flow** `Sources/...``, or a
-backticked tracked path (`Sources/X/Y.swift`: `token`). A scope is the name of a Swift
-declaration (func, init, var, let, case, struct, class, enum, actor, protocol, extension) that the
-file declares exactly once, or that keyword and the name (`func refuse` when a `case refuse` exists
-too); its body runs from that line to the brace that closes the first brace
-opened on or after it.
+  Flow: `token` (comment)      the citation is of a comment: comment lines count too
+The file is an abbreviation the document declares once in a list line `- **Flow** `Sources/...``,
+or a backticked tracked path (`Sources/X/Y.swift`: `token`). Without `(comment)`, a hit on a line
+that starts with `//` doesn't count: a contract about behavior cites code, and a commented-out
+line isn't code.
+
+A scope is the name of a Swift declaration (func, init, var, let, case, struct, class, enum,
+actor, protocol, extension) that the file declares exactly once, or that keyword and the name
+(`func refuse` when a `case refuse` exists too). Its body runs from the first `{` after the
+declaration's parameter list to the brace that closes it; a declaration with no body (a protocol
+requirement, a `case`) fails. Braces in `//` comments and in one-line string literals aren't
+counted; block comments, multi-line strings and nested interpolations are read as code, which a
+scope's body may then get wrong.
 
 It fails on:
-  - a citation whose file isn't tracked, whose abbreviation isn't declared, or whose scope isn't
-    declared exactly once;
+  - a citation whose file isn't tracked, whose scope isn't declared exactly once or has no body;
+  - `Word: `…`` or `Word:`…`` whose Word is not a declared abbreviation (a misspelt or undeclared
+    one, or a deleted declaration line), unless the backticked text is a path that starts a
+    citation of its own; and an abbreviation declared twice;
   - a token that occurs never or more than once in its file (or scope);
   - a token shorter than four characters, or one that is only a Swift keyword;
-  - a line number in a checked document: `<abbreviation or file>:<digits>`, or a bare `:<digits>`
-    after a space, comma or parenthesis;
+  - a line number in a checked document, in these forms only: `<abbreviation or file>:<digits>`
+    (backticked or not), and a bare `:<digits>` after a space, comma or parenthesis. Other forms
+    (`Flow: 3726`, `line 3726`, `#L3726`) pass;
   - a backticked name ending in `Tests` that no struct, class, enum, actor or extension under
     Tests/ declares;
   - a backticked name after the word "mutant" or "mutants" that no `static let` under Sources/
@@ -42,7 +54,9 @@ import tempfile
 from pathlib import Path
 
 MARKER = "<!-- citations: checked -->"
-DOC_TREES = ("Notes/", "docs/")
+DOC_TREE = "Notes/design/"
+# A prose-only change to these runs plan-index.yml's citations job (Swift Build & Test skips it).
+REQUIRED = ("Notes/design/engine-contracts.md",)  # ci-prose: workflow plan-index.yml
 ABBREVIATION = re.compile(r"^\s*-\s+\*\*([A-Za-z][\w-]*)\*\*\s+`([^`]+)`")
 KEYWORDS = {
     "nil", "true", "false", "self", "Self", "let", "var", "func", "case", "else", "guard", "return",
@@ -67,12 +81,45 @@ def read(root: Path, rel: str) -> str | None:
         return None
 
 
-def body_span(text: str, start: int) -> tuple[int, int]:
-    """From the declaration at `start`, the span up to the brace that closes its first brace.
-    Braces in `//` comments and in one-line string literals are not counted."""
+def skip_parameters(text: str, i: int) -> int:
+    """After a declaration's name at `i`: past its generic clause and parameter list, if any."""
+    n = len(text)
+    j = i
+    while j < n and text[j] in " \t":
+        j += 1
+    for open_, close in (("<", ">"), ("(", ")")):
+        if j < n and text[j] == open_:
+            depth = 0
+            while j < n:
+                if text[j] == open_:
+                    depth += 1
+                elif text[j] == close:
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            while j < n and text[j] in " \t":
+                j += 1
+    return j
+
+
+# A line that starts another declaration or ends a scope: the declaration before it had no body.
+NO_BODY = re.compile(r"\n[ \t]*(?:$|//|@|\}|(?:(?:public|package|private|fileprivate|internal|static|"
+                     r"mutating|nonisolated|override|final|open)\s+)*(?:func|init|var|let|case|struct|class|enum|"
+                     r"actor|protocol|extension|typealias|subscript)\b)", re.M)
+
+
+def body_span(text: str, start: int) -> tuple[int, int] | None:
+    """From `start` (after the declaration's name and parameters), the span up to the brace that
+    closes its first brace, or None when the declaration has no body. Braces in `//` comments and
+    in one-line string literals are not counted."""
+    brace = text.find("{", start)
+    if brace < 0 or NO_BODY.search(text, start, brace):
+        return None
     depth = 0
     opened = False
-    i = start
+    i = brace
     n = len(text)
     while i < n:
         c = text[i]
@@ -92,9 +139,9 @@ def body_span(text: str, start: int) -> tuple[int, int]:
         elif c == "}":
             depth -= 1
             if opened and depth == 0:
-                return start, i + 1
+                return brace, i + 1
         i += 1
-    return start, n
+    return brace, n
 
 
 def line_of(text: str, offset: int) -> int:
@@ -111,9 +158,15 @@ def occurrences(text: str, token: str, lo: int = 0, hi: int | None = None) -> li
     return found
 
 
+def comment_line(text: str, offset: int) -> bool:
+    start = text.rfind("\n", 0, offset) + 1
+    return text[start:offset + 1].lstrip().startswith("//")
+
+
 class Citation:
-    def __init__(self, doc: str, line: int, file: str, scope: str | None, token: str):
+    def __init__(self, doc: str, line: int, file: str, scope: str | None, token: str, comment: bool):
         self.doc, self.line, self.file, self.scope, self.token = doc, line, file, scope, token
+        self.comment = comment
 
 
 def parse(doc: str, text: str, tracked: set[str]) -> tuple[list[Citation], list[str], list[tuple[int, str]]]:
@@ -124,11 +177,16 @@ def parse(doc: str, text: str, tracked: set[str]) -> tuple[list[Citation], list[
     for no, line in enumerate(lines, 1):
         m = ABBREVIATION.match(line)
         if m:
+            if m.group(1) in abbreviations:
+                findings.append(f"{doc}:{no}: the abbreviation {m.group(1)} is declared twice")
             abbreviations[m.group(1)] = m.group(2)
     names = "|".join(re.escape(a) for a in sorted(abbreviations, key=len, reverse=True))
     file_part = r"`(?P<path>[^`\s]+\.[A-Za-z]+)`" + (rf"|(?P<abbr>\b(?:{names})\b)" if names else "")
     citation = re.compile(
-        rf"(?:{file_part}):\s+`(?P<first>[^`]+)`(?:\s*›\s*`(?P<second>[^`]+)`)?")
+        rf"(?:{file_part}):\s+`(?P<first>[^`]+)`(?:\s*›\s*`(?P<second>[^`]+)`)?(?P<comment>\s*\(comment\))?")
+    # Anything that looks like a citation: a word, a colon, then a backtick. A word that isn't a
+    # declared abbreviation fails, so a misspelt or undeclared one can't drop its citation.
+    lookalike = re.compile(r"(?<![\w`])([A-Za-z][\w-]*):(\s*)`([^`]*)`(:?)")
     numbered = re.compile(
         rf"(?:`?[\w./+-]+\.[A-Za-z]+`?" + (rf"|\b(?:{names})\b" if names else "") + r"):\d+")
     bare = re.compile(r"(?:^|[\s,(]):\d+\b")
@@ -145,6 +203,14 @@ def parse(doc: str, text: str, tracked: set[str]) -> tuple[list[Citation], list[
             findings.append(f"{doc}:{no}: a line number ({m.group(0).strip('`')}); cite a token instead")
         for m in bare.finditer(line):
             findings.append(f"{doc}:{no}: a bare line number ({m.group(0).strip(' ,(')}); cite a token instead")
+        for m in lookalike.finditer(line):
+            word, space, inner, colon = m.groups()
+            if colon and re.fullmatch(r"[^`\s]+\.[A-Za-z]+", inner):
+                continue  # `word: `path`: …`: the path starts a citation of its own
+            if word not in abbreviations:
+                findings.append(f"{doc}:{no}: `{word}:` before a backtick is not a declared abbreviation")
+            elif not space:
+                findings.append(f"{doc}:{no}: `{word}:` needs a space before its token")
         for m in citation.finditer(line):
             if m.group("path"):
                 path = m.group("path")
@@ -154,7 +220,7 @@ def parse(doc: str, text: str, tracked: set[str]) -> tuple[list[Citation], list[
             else:
                 path = abbreviations[m.group("abbr")]
             scope, token = (m.group("first"), m.group("second")) if m.group("second") else (None, m.group("first"))
-            citations.append(Citation(doc, no, path, scope, token))
+            citations.append(Citation(doc, no, path, scope, token, bool(m.group("comment"))))
         for m in re.finditer(r"`([^`]+)`", line):
             backticked.append((no, m.group(1)))
         for m in re.finditer(r"\bmutants?\b((?:[\s,]*(?:and\s+)?`[^`]+`)+)", line):
@@ -187,15 +253,20 @@ def resolve(root: Path, c: Citation, cache: dict[str, str | None]) -> tuple[list
         decls = list(re.finditer(pattern, text))
         if len(decls) != 1:
             return [], f"{where}: `{c.file}` declares `{c.scope}` {len(decls)} times; a scope must be declared once"
-        lo, hi = body_span(text, decls[0].start())
+        span = body_span(text, skip_parameters(text, decls[0].end()))
+        if span is None:
+            return [], f"{where}: `{c.scope}` in `{c.file}` has no body; a scope needs one"
+        lo, hi = span
         label = f"{c.file} › {c.scope}"
     hits = occurrences(text, c.token, lo, hi)
+    if not c.comment:
+        hits = [h for h in hits if not comment_line(text, h)]
     if len(hits) != 1:
         lines = sorted({line_of(text, h) for h in hits})
         shown = ", ".join(str(n) for n in lines[:8]) + (" …" if len(lines) > 8 else "")
         detail = f" (lines {shown})" if hits else ""
         return [line_of(text, h) for h in hits], (
-            f"{where}: `{c.token}` occurs {len(hits)} times in {label}{detail}; it must occur once")
+            f"{where}: `{c.token}` occurs {len(hits)} times in {label}{"" if c.comment else "'s code"}{detail}; it must occur once")
     return [line_of(text, hits[0])], None
 
 
@@ -214,17 +285,30 @@ def declared_names(root: Path, files: list[str]) -> tuple[set[str], set[str]]:
     return suites, statics
 
 
-def check(root: Path, show_lines: bool = False) -> list[str]:
+def check(root: Path, show_lines: bool = False, required: tuple[str, ...] = REQUIRED) -> tuple[list[str], int, int]:
+    """Findings, documents checked, citations checked."""
     files = tracked_files(root)
     tracked = set(files)
     findings: list[str] = []
     docs = []
     for rel in files:
-        if not rel.startswith(DOC_TREES):
+        if not rel.startswith(DOC_TREE):
             continue
         text = read(root, rel)
-        if text is not None and any(l.strip() == MARKER for l in text.splitlines()):
+        if text is None:
+            if rel in required:
+                findings.append(f"{rel}: a required document can't be read as UTF-8")
+            continue
+        if any(l.strip().lstrip("\ufeff") == MARKER for l in text.splitlines()):
             docs.append((rel, text))
+        elif rel in required:
+            findings.append(f"{rel}: a required document has no `{MARKER}` line")
+    for rel in required:
+        if rel not in tracked:
+            findings.append(f"{rel}: a required document is not a tracked file")
+    if not docs:
+        findings.append("no checked document: nothing was checked")
+    counted = 0
     suites = statics = None
     cache: dict[str, str | None] = {}
     for rel, text in docs:
@@ -232,6 +316,7 @@ def check(root: Path, show_lines: bool = False) -> list[str]:
         findings += parse_findings
         if not citations:
             findings.append(f"{rel}: a checked document with no citation")
+        counted += len(citations)
         for c in citations:
             lines, problem = resolve(root, c, cache)
             if problem:
@@ -247,7 +332,7 @@ def check(root: Path, show_lines: bool = False) -> list[str]:
                     findings.append(f"{rel}:{no}: no `static let {name[7:]}` in Sources/ for the mutant")
             elif re.fullmatch(r"[A-Z]\w*Tests", name) and name not in suites:
                 findings.append(f"{rel}:{no}: no type `{name}` is declared in Tests/")
-    return findings
+    return findings, len(docs), counted
 
 
 def self_test() -> bool:
@@ -272,6 +357,7 @@ def self_test() -> bool:
             "    static let staleAnswerRunsOwes = 1\n"
             "    func settle() {\n"
             "        // a link body's writes stay\n"
+            "        // for command in owes { owe(command) }\n"
             "        let brace = \"}\"\n"
             "        dropStaging()\n"
             "    }\n"
@@ -279,20 +365,26 @@ def self_test() -> bool:
             "        dropStaging()\n"
             "        for command in owes { owe(command) }\n"
             "    }\n"
+            "}\n"
+            "protocol Port {\n"
+            "    func notify(_ x: Int)\n"
+            "}\n"
+            "func notified(_ f: () -> Void = {}) {\n"
+            "    callNotify()\n"
             "}\n", encoding="utf-8")
         (root / "Tests/MT/FlowTests.swift").write_text("struct FlowCommitTests {}\n", encoding="utf-8")
         # ci-prose: fixtures begin
         doc = root / "Notes/design/index.md"
         head = MARKER + "\n- **Flow** `Sources/M/Flow.swift`\n\n"
 
-        def run(body: str) -> list[str]:
-            doc.write_text(head + body, encoding="utf-8")
+        def run(body: str, header: str | None = None) -> list[str]:
+            doc.write_text((head if header is None else header) + body, encoding="utf-8")
             subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
-            return check(root)
+            return check(root, required=("Notes/design/index.md",))[0]
 
         expect("unique token", run("| F1 | Flow: `for command in owes` | `FlowCommitTests` |\n"), [])
         expect("scoped token", run("Flow: `settle` › `dropStaging()`\n"), [])
-        expect("path citation", run("`Sources/M/Flow.swift`: `a link body's writes`\n"), [])
+        expect("path citation", run("`Sources/M/Flow.swift`: `func commit()`\n"), [])
         expect("brace in a string doesn't end the scope",
                run("Flow: `settle` › `dropStaging()`; Flow: `commit` › `owe(command)`\n"), [])
         expect("token twice", run("Flow: `dropStaging()`\n"), ["occurs 2 times"])
@@ -312,9 +404,29 @@ def self_test() -> bool:
         expect("mutant undeclared", run("Flow: `for command in owes`; mutants `staleAnswerRunsOwes`, `goneMutant`\n"),
                ["no `static let goneMutant`"])
         expect("no citation", run("Only prose.\n"), ["no citation"])
-        doc.write_text("No marker. Flow:10\n", encoding="utf-8")
+        expect("undeclared abbreviation", run("Flow: `for command in owes`; Flwo: `rollBack()`\n"),
+               ["`Flwo:` before a backtick is not a declared abbreviation"])
+        expect("deleted declaration line", run("Flow: `for command in owes`\n", header=MARKER + "\n\n"),
+               ["`Flow:` before a backtick", "no citation"])
+        expect("no space before the token", run("Flow: `for command in owes`; Flow:`rollBack()`\n"), ["needs a space"])
+        expect("prose before a path citation", run("its stop: `Sources/M/Flow.swift`: `for command in owes`\n"), [])
+        expect("abbreviation declared twice", run("Flow: `for command in owes`\n", header=head + "- **Flow** `Sources/M/Flow.swift`\n"),
+               ["declared twice"])
+        expect("a hit in a comment doesn't count", run("Flow: `settle` › `owe(command)`\n"), ["occurs 0 times in Sources/M/Flow.swift › settle's code"])
+        expect("a comment citation counts it", run("Flow: `a link body's writes stay` (comment)\n"), [])
+        expect("an uncommented comment citation", run("Flow: `a link body's writes stay`\n"), ["occurs 0 times"])
+        expect("a scope with no body", run("Flow: `func notify` › `callNotify()`\n"), ["has no body"])
+        expect("a closure default doesn't end the scope", run("Flow: `notified` › `callNotify()`\n"), [])
+        expect("unmarked required document", run("Flow: `for command in owes`\n", header="- **Flow** `Sources/M/Flow.swift`\n"),
+               ["has no `<!-- citations: checked -->` line", "no checked document"])
+        doc.write_bytes(b"\xff\xfe" + MARKER.encode())
         subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
-        expect("unmarked document is skipped", check(root), [])
+        expect("unreadable required document", check(root, required=("Notes/design/index.md",))[0],
+               ["can't be read", "no checked document"])
+        doc.unlink()
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        expect("missing required document", check(root, required=("Notes/design/index.md",))[0],
+               ["not a tracked file", "no checked document"])
         # ci-prose: fixtures end
     if ok:
         print("check-citations: self-test passed")
@@ -330,15 +442,22 @@ def main(argv: list[str]) -> int:
     if any(a.startswith("-") for a in rest) or len(rest) > 1:
         print(__doc__)
         return 2
-    root = Path(rest[0]) if rest else Path(".")
-    findings = check(root, show_lines=show)
+    if rest:
+        root = Path(rest[0])
+    else:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, encoding="utf-8")
+        if top.returncode != 0:
+            print("check-citations: not inside a git checkout")
+            return 2
+        root = Path(top.stdout.strip())
+    findings, docs, citations = check(root, show_lines=show)
     for f in findings:
         print(f)
     if findings:
-        print(f"check-citations: {len(findings)} problem(s); a token must occur once in its file or scope")
+        print(f"check-citations: {len(findings)} problem(s) in {docs} document(s), {citations} citation(s); "
+              "a token must occur once in its file's code or its scope")
         return 1
-    if not show:
-        print("check-citations: ok")
+    print(f"check-citations: ok, {docs} document(s), {citations} citation(s)")
     return 0
 
 
