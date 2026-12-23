@@ -4,8 +4,8 @@
 #
 # Always (cheap, as CI runs them on every push):
 #   lessons     scripts/lint-lessons.sh --self-test, then the repository (CI: build › Lint lessons)
-#   solutions-index  scripts/solutions-index.py --self-test, then --check: Notes/solutions/README.md's
-#               index is what the entries' front matter generates (CI: build › Check the solutions index)
+#   solutions-index  scripts/solutions-index.py --self-test, then --check: every entry of
+#               Notes/solutions/ has well-formed front matter (CI: the Plan index workflow)
 #   wall-clock  scripts/lint-wall-clock-tests.sh --self-test, then with the base's baseline
 #               (CI: wall-clock-tests)
 #   turns       scripts/lint-turns.sh --self-test, then the repository (CI: build › Lint turns); a
@@ -46,13 +46,13 @@
 #               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
 #               sub-model's file (#1382) (CI: build › Keeper sub-models)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
-#               and no conflict marker, after a union merge (CI: the Plan index workflow)
+#               and no conflict marker; scripts/plans-index.py --self-test (CI: the Plan index workflow)
 #   plan-probes scripts/check-plan-probes.sh --self-test, then the plans this push changes: as a
 #               hook, since the remote head the push replaces (`--since <remote sha>`, as CI's Plan
 #               index workflow checks each push on its own), so a later revision that adds no Probes
 #               entry fails here (#1037, #1065); a new branch, or command-line use, checks since the
 #               base's merge base. Each changed plan adds a Probes entry, and a new plan has a
-#               Probes section
+#               Probes section and a Status line
 #   prose-readers  scripts/check-prose-readers.py --self-test, then the repository: every reader of
 #               a prose-looking file names the exclude of scripts/ci-prose-paths.txt that covers it
 #               (CI: build › Prose readers)
@@ -437,7 +437,7 @@ run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --
 run unordered-iteration bash -c 'python3 -I scripts/check-unordered-iteration.py --self-test && python3 -I scripts/check-unordered-iteration.py'
 run register-session bash -c 'python3 -I scripts/check-register-session-callers.py --self-test && python3 -I scripts/check-register-session-callers.py'
 run submodels bash -c 'python3 -I scripts/lint-submodels.py --self-test && python3 -I scripts/lint-submodels.py'
-run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
+run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh && python3 -I scripts/plans-index.py --self-test'
 run plan-probes plan_probes
 run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
 run workflow-permissions bash -c 'python3 -I scripts/check-workflow-permissions.py --self-test && python3 -I scripts/check-workflow-permissions.py'
