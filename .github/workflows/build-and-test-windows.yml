@@ -262,9 +262,14 @@ jobs:
     # runners stall for minutes, and the tests' own short deadlines expire in the stall (#1026:
     # three runs on 2026-12-03). The step is green only if every retried test passed in the
     # retry's own results, and it prints both runs. Not retried, so red: a crash, results that
-    # don't hold every test the log ran, an XCTest failure, more than 25 failed tests; a test that
-    # fails twice is red too. A retry hides a test that fails only in the full run (shared state, a
-    # parallel neighbour, a race the stall exposed): Linux and macOS run the same suite with no
+    # don't hold every test the log ran, an XCTest failure, more than 200 failed tests
+    # (`RETRY_MAX_FAILED`; a process stall fails 78 to 102 tests at once, #1597, and a real
+    # breakage fails again on the retry and stays red); a test that fails twice is red too. The
+    # retry runs its filters in groups of 50, one `swift test` each, so that no command line comes
+    # near Windows' 32767-character limit (the 200 longest test IDs make about 19400 characters of
+    # `--filter` arguments); each group's results are verified against its own filters. A retry
+    # hides a test that fails only in the full run (shared state, a parallel neighbour, a race the
+    # stall exposed): Linux and macOS run the same suite with no
     # retry, and the ::warning names each retried test. A test retried on two runs gets an issue,
     # filed by hand from the warnings.
     - name: Tests
@@ -272,6 +277,8 @@ jobs:
       env:
         # The shared runners stall for seconds: the tests' hang bounds use their slow scale (#888).
         SST_SLOW_RUNNER: "1"
+        # Failed tests the step still retries (scripts/retry-failed-tests.sh's default is 25).
+        RETRY_MAX_FAILED: "200"
       run: |
         set -o pipefail
         status=0
@@ -285,17 +292,25 @@ jobs:
           printf '%s\n' "$filters" > "$RUNNER_TEMP/retry-filters.txt"
           echo "The tests failed (exit $status); re-running only the failed tests once:"
           echo "$filters"
-          args=()
-          while IFS= read -r filter; do args+=(--filter "$filter"); done <<< "$filters"
-          swift test --skip-build "${args[@]}" --xunit-output "$RUNNER_TEMP/xunit-retry.xml" 2>&1 \
-            | tee "$RUNNER_TEMP/tests-retry.log" \
-            || { echo "::error title=Tests::the tests failed, and failed again on the retry"; exit 1; }
-          scripts/check-test-run.sh "$RUNNER_TEMP/tests-retry.log" "Tests (retry)"
-          scripts/retry-failed-tests.sh verify "$RUNNER_TEMP/xunit-retry-swift-testing.xml" "$RUNNER_TEMP/retry-filters.txt" \
-            || { echo "::error title=Tests::the retry didn't re-run and pass every failed test"; exit 1; }
+          total=$(wc -l < "$RUNNER_TEMP/retry-filters.txt")
+          for ((first = 1; first <= total; first += 50)); do
+            name="retry-$(( (first - 1) / 50 ))"
+            group="$RUNNER_TEMP/$name-filters.txt"
+            sed -n "${first},$((first + 49))p" "$RUNNER_TEMP/retry-filters.txt" > "$group"
+            args=()
+            while IFS= read -r filter; do args+=(--filter "$filter"); done < "$group"
+            swift test --skip-build "${args[@]}" --xunit-output "$RUNNER_TEMP/xunit-$name.xml" 2>&1 \
+              | tee "$RUNNER_TEMP/tests-$name.log" \
+              || { echo "::error title=Tests::the tests failed, and failed again on the retry ($name)"; exit 1; }
+            scripts/check-test-run.sh "$RUNNER_TEMP/tests-$name.log" "Tests (retry, $name)"
+            scripts/retry-failed-tests.sh verify "$RUNNER_TEMP/xunit-$name-swift-testing.xml" "$group" \
+              || { echo "::error title=Tests::the retry didn't re-run and pass every failed test ($name)"; exit 1; }
+          done
           echo "::warning title=Tests::tests failed and then passed on the retry (a runner stall?): $(tr '\n' ' ' <<< "$filters")"
         fi
-      timeout-minutes: 30
+      # The full run takes 8 to 12 minutes (main's last three green runs); a retry of up to 200
+      # tests in up to four runs needs at most one more full run's time.
+      timeout-minutes: 40
 
     # The turn core's wall-clock stop tests (#1076, #1074), each in a process of its own: the
     # parallel suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can
@@ -343,10 +358,11 @@ jobs:
         name: windows-tests-log
         path: |
           ${{ runner.temp }}/tests.log
-          ${{ runner.temp }}/tests-retry.log
+          ${{ runner.temp }}/tests-retry-*.log
           ${{ runner.temp }}/xunit-swift-testing.xml
-          ${{ runner.temp }}/xunit-retry-swift-testing.xml
+          ${{ runner.temp }}/xunit-retry-*-swift-testing.xml
           ${{ runner.temp }}/retry-filters.txt
+          ${{ runner.temp }}/retry-*-filters.txt
           ${{ runner.temp }}/wall-clock-fairness.log
           ${{ runner.temp }}/wall-clock-launch-yield.log
         retention-days: 3
