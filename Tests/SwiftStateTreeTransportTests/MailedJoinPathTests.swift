@@ -390,6 +390,42 @@ struct MailedJoinPathTests {
         #expect(wires[.mail] == wires[.calls])
         #expect(wires[.mail]?.contains(ErrorCode.joinEventOverflow.rawValue) == true, "\(wires)")
     }
+
+    /// The join overflowed and its answer is decided; the entry's OnLeave is held, so the answer waits
+    /// for the leave. Then the land ends: a host abandons it, or it fails. Mutant: the land's end
+    /// replaces the answer; the client is told to retry, and stays connected.
+    @Test("4a, routed: an overflow decided before the land ends: its error, then its close", arguments: [MembershipChannel.calls, .mail], [false, true])
+    func decidedOverflowSurvivesTheLandsEnd(channel: MembershipChannel, fails: Bool) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let harness = try await MembershipChannel.$testDefault.withValue(channel) {
+            try await RoutedLandHarness<MailPathState>(landType: "mail-path", definition: { _ in MailPath.land(floods: ["s1"]) }, initialState: { _ in MailPathState() })
+        }
+        let instance = "overflow-\(channel)-\(UUID().uuidString)"
+        LeaveGates.set(gate, "\(LandID(landType: "mail-path", instanceId: instance))")
+        let container = try await harness.land(instance: instance)
+        #expect(container.transportAdapter.membershipChannel == channel)
+        await container.transportAdapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let client = ClientEventLog()
+        await harness.connect("s1", connection: client)
+        let join = try await harness.begin(join: "p1", session: "s1", instance: instance, connect: false)
+        try #require(await gate.waitForArrivals(1), "the refused join's entry never left")
+        let before = await client.events
+        #expect(before == [], "control: the join was answered before its leave ended")
+        if fails {
+            await container.keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
+        } else {
+            await container.transportAdapter.endSessionTicketsForTeardown(permanent: false)
+        }
+        gate.open()
+        #expect(await withinHangBound { await join.value }, "the join was never answered")
+        #expect(await client.waitUntilClosed(), "never closed")
+        await container.transportAdapter.waitForOutboundIdleForTesting()
+        let events = await client.events
+        #expect(events == ["\(ErrorCode.joinEventOverflow.rawValue): Too many events were held for the joining session", "close 1000"])
+        #expect(await container.transportAdapter.joinHostTablesForTesting() == "")
+        await container.keeper.forceShutdown()
+    }
 }
 
 /// How the adapter learns that its land ends.
