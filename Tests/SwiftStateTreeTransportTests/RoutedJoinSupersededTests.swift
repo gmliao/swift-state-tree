@@ -1668,16 +1668,21 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         #expect(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "the refusal was never answered")
         answered.open()
         let events = await connection.events
-        // The positive control: the abandon found the attempt's answer owed and took it, so the
-        // obligation existed before the refusal and wasn't settled by anything else first.
-        let abandonTook = await adapter.abandonTakesForTesting[session]
-        #expect(abandonTook == true, "the abandon didn't take an owed answer: \(String(describing: abandonTook))")
-        // No mailbox take between the abandon's start and its unbind (#546 B3-1c PR 1, #1069 r1;
-        // its caller is the join answer's flush, in the segment).
-        let probe = await adapter.takeProbeForTesting.filter { $0.hasPrefix("abandon ") }
-        print("TAKE-PROBE abandon (flush): \(probe)")
-        let counts = ["start", "step"].map { point in probe.last { $0.hasPrefix("abandon \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") } }
-        #expect(counts[0] != nil && counts[0] == counts[1], "the abandon took the mailbox before its unbind: \(probe)")
+        // The abandon's take and its mailbox probe are the calls path's mechanism; by mail the
+        // permanent end's step answers the attempt (Review's ruling on the 1c-3 sort, rows 77
+        // and 78, on top of #1790). The rest of the row holds in both modes.
+        if adapter.membershipChannel == .calls {
+            // The positive control: the abandon found the attempt's answer owed and took it, so the
+            // obligation existed before the refusal and wasn't settled by anything else first.
+            let abandonTook = await adapter.abandonTakesForTesting[session]
+            #expect(abandonTook == true, "the abandon didn't take an owed answer: \(String(describing: abandonTook))")
+            // No mailbox take between the abandon's start and its unbind (#546 B3-1c PR 1, #1069 r1;
+            // its caller is the join answer's flush, in the segment).
+            let probe = await adapter.takeProbeForTesting.filter { $0.hasPrefix("abandon ") }
+            print("TAKE-PROBE abandon (flush): \(probe)")
+            let counts = ["start", "step"].map { point in probe.last { $0.hasPrefix("abandon \(point) ") }.flatMap { UInt64($0.split(separator: " ").last ?? "") } }
+            #expect(counts[0] != nil && counts[0] == counts[1], "the abandon took the mailbox before its unbind: \(probe)")
+        }
         #expect(await adapter.owedRouterAnswer(of: session) == nil, "the owed answer outlived the refused attempt")
         #expect(events == failureClose, "\(events)")
         if !disconnectFirst {
