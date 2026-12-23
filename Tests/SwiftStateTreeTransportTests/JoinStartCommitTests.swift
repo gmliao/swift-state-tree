@@ -74,7 +74,7 @@ private struct StartError: Error {}
 
 @Suite("Join answer ownership (#1666)")
 private struct JoinAnswerOwnershipTests {
-    @Test("The fixture covers the transfer from keeper to join answer", arguments: StartOutcome.allCases)
+    @Test("The fixture covers the transfer from keeper to join answer", .callsOnly("the calls-mode transfer from keeper to join answer, which mail doesn't have; by mail who keeps a settle open is MailedEndsTests' r7 rows"), arguments: StartOutcome.allCases)
     func transit(_ outcome: StartOutcome) async throws {
         let definition = Land("answer-transit", using: SettleFixtureState.self) {
             Rules {
@@ -144,7 +144,7 @@ private struct JoinAnswerOwnershipTests {
     /// #1730 A2: the cancel doesn't end the keeper's ownership. The join waits as an input turn,
     /// which the cancel's wake leaves to the tick, so its answer stays exempt until then. Marked
     /// replied at the cancel, a driver that settles before it steps would wait for good.
-    @Test("A cancelled join held for its tick stays the keeper's until the tick, then its answer is busy until posted")
+    @Test("A cancelled join held for its tick stays the keeper's until the tick, then its answer is busy until posted", .callsOnly("the calls-mode transfer from keeper to join answer, which mail doesn't have; by mail who keeps a settle open is MailedEndsTests' r7 rows"))
     func cancelledTickJoinFollowsKeeperOwnership() async throws {
         let definition = Land("cancelled-tick-join", using: SettleFixtureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }
@@ -209,7 +209,7 @@ private struct JoinAnswerOwnershipTests {
 
     /// #1730 A3, immediate: the join's begin ends it in the same step, so the keeper never owns
     /// its answer. The transfers count it: the reply alone, no acceptance before it.
-    @Test("A join its own begin ends is never the keeper's: the reply is its answer's one transfer", arguments: [false, true])
+    @Test("A join its own begin ends is never the keeper's: the reply is its answer's one transfer", .callsOnly("the calls-mode transfer from keeper to join answer, which mail doesn't have; by mail who keeps a settle open is MailedEndsTests' r7 rows"), arguments: [false, true])
     func immediateIntakeNeverAccepts(refused: Bool) async throws {
         let definition = Land("immediate-intake", using: SettleFixtureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }

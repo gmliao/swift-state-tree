@@ -178,7 +178,7 @@ struct JoinEndFailureTests {
     /// Review M-1 on #1588: a user's error of a standard-library type (`DecodingError`) from
     /// CanJoin reaches the caller unchanged, as on main; the census of framework errors doesn't
     /// count it as the framework's (it counted every `Swift.` type before the fix).
-    @Test("M-1: a CanJoin that throws a DecodingError: the caller gets that DecodingError, and nothing is kept")
+    @Test("M-1: a CanJoin that throws a DecodingError: the caller gets that DecodingError, and nothing is kept", .callsOnly("object identity is the call's contract; by mail the reply carries the error's text, which AttemptEndByMailTests \"a CanJoin that throws: the join gets the reason the router reads\" checks"))
     func canJoinThrowsAStandardLibraryError() async throws {
         let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
             Rules {
@@ -260,7 +260,7 @@ struct JoinEndFailureTests {
     /// the attempt's identity, and the join's caller is thrown that same object (the public
     /// `performJoin`'s contract). The router answers it by its description, so its frame is the
     /// same too.
-    @Test("A CanJoin that throws its own error: the caller gets the identical object, and the adapter keeps none after")
+    @Test("A CanJoin that throws its own error: the caller gets the identical object, and the adapter keeps none after", .callsOnly("object identity is the call's contract; by mail the reply carries the error's text, which AttemptEndByMailTests \"a CanJoin that throws: the join gets the reason the router reads\" checks"))
     func canJoinThrowsUserError() async throws {
         let thrown = CanJoinProbeError()
         let definition = Land("join-end-failure", using: JoinEndFailureState.self) {

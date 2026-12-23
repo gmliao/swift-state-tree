@@ -1660,7 +1660,7 @@ struct KeeperCoreDifferentialTests {
         return false
     }
 
-    @Test("MF2 (b): a join cancelled after CanJoin's resolvers, before J2b inserts, is void: J2 and J2b run in the CanJoin resolvers' completion step, whose flag check voids it, on the test core and on a live keeper (4d-5)")
+    @Test("MF2 (b): a join cancelled after CanJoin's resolvers, before J2b inserts, is void: J2 and J2b run in the CanJoin resolvers' completion step, whose flag check voids it, on the test core and on a live keeper (4d-5)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end voids a join in its resolvers, and the keeper then settles\""))
     func joinCancelledBeforeJ2bIsVoid() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-b")
         // The point after J2, before J2b, is the CanJoin resolvers' completion step, which reads
@@ -1732,7 +1732,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players[PlayerID("p1")] == nil)
     }
 
-    @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
+    @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end wins over CanJoin's resolver's error\""))
     func joinCancelledThenCanJoinResolverThrowsIsCancelled() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "c2-canjoin-throws")
         defer { CoreDiffJoinFailures.set(pair.landID, failing: false) }
@@ -1752,7 +1752,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players.isEmpty && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
-    @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
+    @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k4: an end at the takeover gate wins over the kick's error\""))
     func joinCancelledThenKickResolverThrowsIsCancelled() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "c2-kick-throws")
         defer { CoreDiffLeaveFailures.set(pair.landID, failing: false) }
@@ -1773,7 +1773,7 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players[PlayerID("p1")] == nil && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
-    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)")
+    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k3, j3: an end voids a join parked for its tick, before any tick\" (a join waiting for the initialization has no mail row of its own)"))
     func joinCancelledBeforeItStepsIsVoid() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-queued", initializes: false)
         let joined = coreJoinTask(pair, "p1", "c1")

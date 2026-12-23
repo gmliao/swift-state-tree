@@ -426,7 +426,7 @@ struct ResolverDeadlineTests {
         #expect(await keeper.playerCount() == 1)
     }
 
-    @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang")
+    @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang", .callsOnly("the caller's cancel exists only on the call; by mail, AttemptEndByMailTests \"k3, j3: an end voids a join parked for its tick, before any tick\""))
     func callerCancelledBeforeTheRace() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
