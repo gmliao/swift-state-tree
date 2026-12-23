@@ -320,6 +320,9 @@ struct MailedJoinPathTests {
         // A flipped join's resolved waiter stays for `awaitJoined`, as by calls (j1).
         #expect(await f.adapter.joinHostTablesForTesting() == (flips ? "waiters 1" : ""))
         await f.keeper.forceShutdown()
+        // The keeper's side: the join's entry went with its land, however the adapter's end came.
+        #expect(await f.keeper.playerCount() == 0)
+        #expect(await f.keeper.entrySession(for: PlayerID("p1")) == nil)
     }
     #endif
 

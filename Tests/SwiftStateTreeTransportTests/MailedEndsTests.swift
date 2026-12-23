@@ -634,6 +634,8 @@ struct MailedEndsTests {
         #expect(await f.disconnectBounded("s1") == "ran")
         #expect(await f.log == ["join p1", "leave p1"])
         #expect(await f.adapter.sessionsRead { $0.attempts.counts.secondEnds } == 0)
+        let left = "\(await f.leftovers); \(await f.adapter.joinHostTablesForTesting())"
+        #expect(await f.isEmpty(), "left behind: \(left)")
         await f.keeper.forceShutdown()
     }
 
