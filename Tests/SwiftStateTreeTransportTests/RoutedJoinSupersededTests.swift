@@ -124,6 +124,13 @@ private let supersededAnswer = [
     "close:\(SessionClose.Code.superseded)",
 ]
 
+/// What a join whose budget ran out gets by mail: the timeout's error as its last frame, then a
+/// plain close (the maintainer's decision join-timeout-answer, 2026-12-23).
+private let timedOutAnswer = [
+    "error:\(ErrorCode.joinDenied.rawValue):Join timed out waiting for admission",
+    "close:1000",
+]
+
 /// What a commit seam saw of one session, inside the commit's segment (rows r23i-gate,
 /// r23i-writer): whether its router answer was still owed and whether it still joined.
 private final class SeamRecord: Sendable {
@@ -340,7 +347,21 @@ struct RoutedJoinSupersededTests {
         #expect(await connection.events.isEmpty, "the handler left its answer to the timer")
 
         answered.open()
-        await h.expectSupersededAnswer(connection)
+        let adapter = h.container.transportAdapter
+        guard adapter.membershipChannel == .mail else {
+            await h.expectSupersededAnswer(connection)
+            return
+        }
+        // By mail the budget's end is the join's answer, at once (the maintainer's decision
+        // join-timeout-answer, 2026-12-23, in effect by mail with 1c-flip): the client is told the
+        // join timed out, not superseded, and the takeover that comes later finds no join of it.
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        let events = await connection.events
+        #expect(events == timedOutAnswer, "\(events)")
+        #expect(await h.container.keeper.currentState().joins == ["c-direct"], "the direct join keeps the player")
+        #expect(await !adapter.isJoined(sessionID: session), "the takeover found the first join bound")
+        #expect(await adapter.owedRouterAnswer(of: session) == nil, "an answer is still owed for the first join")
     }
 
     @Test("The budget's timer runs after the keeper threw, before the router resumed: the timer leaves it to the handler, which answers with the 4017 close")
