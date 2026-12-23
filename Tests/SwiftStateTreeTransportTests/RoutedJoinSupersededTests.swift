@@ -2000,7 +2000,9 @@ extension RoutedJoinSupersededAtFlipTests {
         try #require(await leaving.waitForArrivals(1, within: testHangBound))
         let player = PlayerID("p1")
         let generation = try #require(await keeper.entryGenerationForRetireTests(player))
-        try #require(await adapter.isJoined(sessionID: session))
+        // By mail the join's reply unbinds the session in the step that posts its entry's end.
+        let staysBound = adapter.membershipChannel == .calls
+        try #require(await adapter.isJoined(sessionID: session) == staysBound)
         // Remove the same generation while the owed call is held. Its eventual
         // return finds no entry left. Control exactly which notices reach the mark.
         await keeper.installHolds(nil)
@@ -2015,7 +2017,7 @@ extension RoutedJoinSupersededAtFlipTests {
             leaving.open()
             try #require(await returned.waitForArrivals(1, within: testHangBound))
             try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() })
-            #expect(await adapter.isJoined(sessionID: session), "the failed session stays bound until disconnect")
+            #expect(await adapter.isJoined(sessionID: session) == staysBound, "by calls the failed session stays bound until disconnect")
         }
         adapter.entryNoticeSink.post(.listed([:], mark: generation))
         _ = await adapter.waiterCountForTesting(.backgroundIdle)
@@ -2244,7 +2246,7 @@ extension RoutedJoinSupersededAtFlipTests {
     /// notice's retire, which skips, then removed by the fallback after delivery. With the notice
     /// lost: only the fallback, which removes it. Mutant: discard the mark before the take; the
     /// retire then finds no mark, even though the wire output agrees.
-    @Test("P6c: the owed leave's mark stops its notice's retire, and the fallback removes it", arguments: [true, false])
+    @Test("P6c: the owed leave's mark stops its notice's retire, and the fallback removes it", .callsOnly("the mark on the adapter's own owed leave, which mail doesn't have (the reply's step unbinds the session before it posts the end); by mail, MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\" and MailedJoinPathTests \"4a: a lost notice, listed after the end's reply, closes no connection\""), arguments: [true, false])
     func ownLeaveMarkRemoval(_ notice: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
         let adapter = h.container.transportAdapter
@@ -2284,7 +2286,7 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(await adapter.sessionsRemovedByHost == 0)
     }
 
-    @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", arguments: [false, true])
+    @Test("The owed leave keeps its own mark through deferred retirement (#1625 S-1)", .callsOnly("the mark on the adapter's own owed leave, which mail doesn't have (the reply's step unbinds the session before it posts the end); by mail, MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\" and MailedJoinPathTests \"4a: a lost notice, listed after the end's reply, closes no connection\"; the wire, MailedJoinPathTests \"4a, routed: a second join sent before the answer is refused, and the first gets its one answer\""), arguments: [false, true])
     func deferredOwnLeave(listed: Bool) async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
         let adapter = h.container.transportAdapter
@@ -2321,7 +2323,7 @@ extension RoutedJoinSupersededAtFlipTests {
     /// one party at that take: the notice's retire finds the session protected and retires
     /// nothing. Mutant: drop the mark before `.markOwnLeaveReturned` (the old order); the
     /// retire then ends the session with 4018.
-    @Test("The owed leave hands protection to ownLeaveReturned before dropping its mark (#1732)")
+    @Test("The owed leave hands protection to ownLeaveReturned before dropping its mark (#1732)", .callsOnly("the mark on the adapter's own owed leave, which mail doesn't have (the reply's step unbinds the session before it posts the end); by mail, MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\" and MailedJoinPathTests \"4a: a lost notice, listed after the end's reply, closes no connection\""))
     func ownLeaveHandoffHoldsProtection() async throws {
         let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
         let adapter = h.container.transportAdapter

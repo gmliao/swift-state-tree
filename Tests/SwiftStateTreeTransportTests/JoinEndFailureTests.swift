@@ -82,11 +82,15 @@ struct JoinEndFailureTests {
         defer { inTransit.open() }
         await h.adapter.installHolds(HoldRegistry.at(.keeperJoinOutcomeBeforeReturn) { await inTransit.arrive() })
         let join = try await Self.heldJoin(h, gate: gate)
-        #expect(await h.adapter.hostWork.busy == 1)
+        // By mail a join is no host work of the adapter's, and its answer has no step of its own.
+        let calls = h.adapter.membershipChannel == .calls
+        if calls { #expect(await h.adapter.hostWork.busy == 1) }
         await h.land.keeper.failLandForTesting(LandFailure(kind: .responseEncode, detail: "probe", position: LandFailurePosition(stage: .actionResponse)))
         gate.open()
-        try #require(await inTransit.waitForArrivals(1))
-        #expect(await h.adapter.hostWork.busy == 1)
+        if calls {
+            try #require(await inTransit.waitForArrivals(1))
+            #expect(await h.adapter.hostWork.busy == 1)
+        }
         inTransit.open()
         let answer = CallerAnswer(await join.result)
         #expect(await h.adapter.hostWork.outstanding == 0)
@@ -102,7 +106,7 @@ struct JoinEndFailureTests {
     /// is busy from the launch, through the refusal and the land's whole teardown, until it is
     /// posted, and is released there once. The start commits before the failure: a start after the
     /// land's permanent end is refused before any lane and has no answer work (#1740).
-    @Test("A join refused before intake: its answer is busy through the refusal and the land's end, and released at the post",
+    @Test("A join refused before intake: its answer is busy through the refusal and the land's end, and released at the post", .callsOnly("the calls-mode transfer from keeper to join answer, which mail doesn't have; by mail who keeps a settle open is MailedEndsTests \"r7: a join the keeper hasn't taken keeps the adapter's settle open\"; the refusals, JoinInitializationGateTests \"k2: a failed initialization answers a waiting mailed join landClosed, once\" and MailedJoinPathTests \"D2: a join in flight when the land ends or fails is answered once, and leaves nothing\""),
           .resolverDeadlinesOff, .joinBudgetOff, arguments: RefusalBeforeIntake.allCases)
     fileprivate func refusalBeforeIntakeTransfersTheAnswer(_ refusal: RefusalBeforeIntake) async throws {
         let definition = Land("refused-before-intake", using: JoinEndFailureState.self) {

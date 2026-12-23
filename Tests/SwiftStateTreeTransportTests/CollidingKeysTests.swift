@@ -102,9 +102,13 @@ struct CollidingKeysTests {
         let adapter = harness.adapter
         if atJoin {
             // The flip's firstSync is the first conversion of the keys OnJoin set: the land fails
-            // inside the join's turn, so the join is answered that the land closed.
-            await #expect(throws: LandInputRejection.landClosed) {
-                try await harness.join("p1", session: "s1", client: "c1")
+            // inside the join's turn, so the join is answered that the land closed: by calls with
+            // the keeper's error, by mail with the one every ended land gives (#546 1c, §3).
+            let error = await #expect(throws: (any Error).self) { try await harness.join("p1", session: "s1", client: "c1") }
+            if adapter.membershipChannel == .mail {
+                #expect(error as? JoinError == .landShuttingDown)
+            } else {
+                #expect(error as? LandInputRejection == .landClosed)
             }
         } else {
             _ = try #require(try await harness.join("p1", session: "s1", client: "c1"))

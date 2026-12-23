@@ -182,7 +182,7 @@ private struct JoinAnswerOwnershipTests {
     }
 
     /// #1730 A3, queued: the join's begin leaves it waiting in the keeper (here for its tick).
-    @Test("A launched join's answer is busy until the keeper's intake takes the join, then the keeper's")
+    @Test("A launched join's answer is busy until the keeper's intake takes the join, then the keeper's", .callsOnly("the calls-mode transfer from keeper to join answer, which mail doesn't have; by mail who keeps a settle open is MailedEndsTests \"r7: a join the keeper hasn't taken keeps the adapter's settle open\""))
     func launchStaysBusyUntilQueuedIntake() async throws {
         let definition = Land("queued-intake", using: SettleFixtureState.self) {
             Rules { OnJoin { state, _ in state.joins += 1 } }

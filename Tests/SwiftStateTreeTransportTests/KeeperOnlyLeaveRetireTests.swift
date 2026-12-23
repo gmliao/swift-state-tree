@@ -599,7 +599,7 @@ struct KeeperOnlyLeaveRetireInStepTests {
     /// `removalPendingAcrossTheDisconnect`, which pins the arrival before the disconnect's entry;
     /// this row pins the arrival after it. D3's real guard (its mutant M13: a take after the
     /// site's first write) is the take-probe row "caller act: a disconnect" and its mutant.
-    @Test("D-mail: a removal appended between the disconnect's entry and its detach owns the end; the detach ends nothing")
+    @Test("D-mail: a removal appended between the disconnect's entry and its detach owns the end; the detach ends nothing", .callsOnly("the gap between a disconnect's entry and its detach, which exists only while it waits for the land's lane; by mail, KeeperOnlyLeaveRetireTests \"A removal pending across the session's own disconnect: one end, at most one close\""))
     func removalPendingInTheDetachGap() async throws {
         let f = try await HostRemovalFixture()
         let connection = try await f.join("p1", session: "s1", client: "c1")
@@ -658,6 +658,8 @@ struct KeeperOnlyLeaveRetireInStepTests {
         #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal wasn't stepped before the detach")
         let closes = await connection.closes
         #expect(closes.count <= 1, "two closes: \(closes)")
+        // The connection had ended, so nobody may get the close; one that goes out is the removal's.
+        #expect(closes.allSatisfy { $0 == SessionClose.Code.removedByHost }, "\(closes)")
         let counts = await f.counts()
         #expect(counts.players == 0 && counts.leaves == 1, "\(counts)")
     }

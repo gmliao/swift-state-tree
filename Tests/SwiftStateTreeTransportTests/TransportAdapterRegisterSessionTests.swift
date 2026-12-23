@@ -354,7 +354,7 @@ struct B3LanePlacesTests {
     /// keeper's leave, owning the lane as `.leaving`) is ended by the teardown's walk and starts
     /// no keeper join (#546 B3-1c PR 4 plan D7: no `queued` hold). The epoch fence after the
     /// grant is `teardownInTheHopToTheStartStartsNothing`'s case.
-    @Test("A join start parked behind a held predecessor is ended by the teardown's walk and starts no keeper join")
+    @Test("A join start parked behind a held predecessor is ended by the teardown's walk and starts no keeper join", .callsOnly("a start parked behind its session's leave, which by mail holds no lane; by mail, MailedEndsTests \"a start before its commit when the land ends or fails is answered once and posts nothing\", abandoned"))
     func startHeldBeforeItsGateIsEndedByTheWalk() async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: PlayerID("p0"))
@@ -507,6 +507,11 @@ struct AdapterLeaveChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         leaveGate.open()
         await disconnect.value
+        // By mail the abandoned land's teardown answers the callers; the ends made before it still run.
+        if f.adapter.membershipChannel == .mail {
+            let port = AdapterTestPort(adapter: f.adapter)
+            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end was never answered")
+        }
         #expect(await f.keeper.currentState().leaves == 1, "OnLeave ran once")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear released the player's slot")
@@ -591,12 +596,23 @@ struct AdapterLeaveChainTests {
         let queued = await f.queuedSignal()
         let late = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1) }
         let current = Task { await f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
-        #expect(await queued.waitForArrivals(2))
+        if f.adapter.membershipChannel == .mail {
+            // Nothing queues: the older connection's returns at once, and s3's end waits behind s2's.
+            let port = AdapterTestPort(adapter: f.adapter)
+            #expect(await withinHangBound { await port.waitForDisconnectsDecided(2) }, "s3's disconnect never decided")
+        } else {
+            #expect(await queued.waitForArrivals(2))
+        }
         await f.adapter.endSessionTicketsForTeardown()
         leaveGate.open()
         await held.value
         await late.value
         await current.value
+        // By mail the abandoned land's teardown answers the callers; the ends made before it still run.
+        if f.adapter.membershipChannel == .mail {
+            let port = AdapterTestPort(adapter: f.adapter)
+            #expect(await withinHangBound { await port.waitForEndsAnswered() }, "an end was never answered")
+        }
         #expect(await f.keeper.currentState().leaves == 2, "s2 and s3 left once each; s1's replacement didn't leave")
         #expect(await f.adapter.membershipSessionIDs(for: p3).isEmpty, "the queued disconnect ran after the teardown")
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s1], "the older connection's disconnect touched the replacement")
@@ -643,7 +659,7 @@ struct B3IntakeStampTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")
 
-    @Test("A join start the teardown sweeps before its commit is refused once and leaves no rendezvous behind")
+    @Test("A join start the teardown sweeps before its commit is refused once and leaves no rendezvous behind", .callsOnly("a start parked behind its session's leave, which by mail holds no lane; by mail, MailedEndsTests \"a start before its commit when the land ends or fails is answered once and posts nothing\", abandoned"))
     func sweptStartIsRefusedOnceAndLeavesNoRendezvous() async throws {
         let f = await RegisterSessionFixture()
         // A same-ID predecessor held at the keeper's leave keeps the start parked at its gate
@@ -894,7 +910,13 @@ struct JoinStartEndTests {
         let end = JoinAttemptEnd()
         let join = admit(f.adapter, attemptEnd: end)
         #expect(await keeperJoin.waitForArrivals(1))
-        #expect(end.stage == .keeperStarted)
+        // By mail the adapter's own record says it: the shared end has no such stage.
+        if f.adapter.membershipChannel == .mail {
+            let session = s3
+            #expect(await f.adapter.sessionsRead { $0.joinAttempts[session]?.state == .started })
+        } else {
+            #expect(end.stage == .keeperStarted)
+        }
         #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .cancelled)
         #expect(await f.adapter.joinStartsEndedByExpiry == 0)
         #expect(await f.adapter.joinStartEndsKeptAfterCommit == 0, "an end input was sent once the keeper's join had started")
@@ -1203,6 +1225,11 @@ struct DisconnectPermanentEndTests {
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leave.arrive() }.hook)
         let disconnect = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         try #require(await leave.waitForArrivals(1), "control: A's leave never reached the keeper's hold")
+        if f.adapter.membershipChannel == .mail {
+            let answers = await AdapterTestPort(adapter: f.adapter).disconnectAnswers
+            #expect(answers == ["pending"], "control: A's caller doesn't wait for the leave")
+            return (leave, disconnect)
+        }
         let lanes = await f.adapter.membershipLanesForTesting()
         guard case .leaving? = lanes.land.owner else {
             Issue.record("control: A's leave doesn't own .membership: \(lanes)")
@@ -1217,7 +1244,8 @@ struct DisconnectPermanentEndTests {
         let (leave, disconnect) = try await heldLeave(f)
         defer { leave.open() }
         let port = AdapterTestPort(adapter: f.adapter)
-        #expect(await port.leaveWork == 1, "control: A's owed work isn't outstanding")
+        let calls = f.adapter.membershipChannel == .calls // by mail a leave is no host work
+        if calls { #expect(await port.leaveWork == 1, "control: A's owed work isn't outstanding") }
         await f.adapter.onLandDestroyed()
         // Answered in the permanent end's handoff while the keeper's leave is still held: the
         // slot first, so a missing delivery fails here, not at the hang bound.
@@ -1225,7 +1253,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await disconnect.value }, "the held disconnect's caller didn't return at the permanent end")
         #expect(await port.membershipEnded)
         #expect(await f.adapter.membershipLanesForTesting().allFree, "an owner or a queue outlived the permanent end")
-        #expect(await port.leaveWork == 1, "A's task ended before its leave returned")
+        if calls { #expect(await port.leaveWork == 1, "A's task ended before its leave returned") }
         leave.open()
         #expect(await withinHangBound { await port.waitForEndsAnswered() }, "A's owed work never ended")
         #expect(await f.adapter.membershipLanesForTesting().allFree, "A's late completion took or granted a lane")
@@ -1317,7 +1345,7 @@ struct DisconnectPermanentEndTests {
         #expect(await withinHangBound { await port.waitForEndsAnswered() })
     }
 
-    @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing")
+    @Test("D18c: a second .landEnded has no effect, and the epoch-only sweep latches nothing", .callsOnly("the epoch-only sweep latches nothing; by mail it ends an abandoned land's memberships: MailedEndsTests \"a disconnect that waits for its leave when the land ends or fails is answered at once, as cut\" and MailedEndsTests \"an abandoned land's permanent end, and a second one, do nothing more\""))
     func duplicatePermanentEndAndEpochOnlyControl() async throws {
         let f = await RegisterSessionFixture()
         let (leave, disconnect) = try await heldLeave(f)
@@ -1617,7 +1645,7 @@ struct DisconnectFlowRowsTests {
         try #require(await leave.waitForArrivals(1))
         disconnect.cancel()
         #expect(await port.disconnectAnswers == ["pending"], "the cancel answered the caller's slot")
-        #expect(await port.leaveWork == 1)
+        if f.adapter.membershipChannel == .calls { #expect(await port.leaveWork == 1) } // by mail a leave is no host work
         leave.open()
         try #require(await withinHangBound { _ = await disconnect.value }, "the cancelled caller never returned")
         #expect(await disconnect.value == 1, "the cancelled caller returned before the completion")
@@ -1769,7 +1797,7 @@ struct DisconnectFlowRowsTests {
     /// The start's keeper join lands first and binds; the disconnect then decides a joined
     /// player and leaves normally: OnJoin, then OnLeave, as on main. The land sees a consistent
     /// pair either way (the uncontended case voids the join: R2-h).
-    @Test("MF2: with the land lane held, a start then a disconnect on one session: OnJoin, then OnLeave")
+    @Test("MF2: with the land lane held, a start then a disconnect on one session: OnJoin, then OnLeave", .callsOnly("the disconnect waits for the land's lane, so the join lands first; by mail it decides on its session's lane alone (decided on #546) and ends the join: TransportAdapterRegisterSessionTests \"R2-h: joinDeadline first: the start leaves its session's queue, and the owner's release hands the lane to the next item\" and MailedBudgetTests \"C6: a session the router removes while it joins never joins, as by calls\""))
     func contendedStartThenDisconnectJoinsThenLeaves() async throws {
         let f = await RegisterSessionFixture()
         let pB = PlayerID("pB"), sB = SessionID("sB"), cB = ClientID("cB")
@@ -1812,7 +1840,7 @@ struct DisconnectFlowRowsTests {
     /// D5/D9: a completion with another ticket, or a second one with the right ticket after the
     /// first, changes nothing: no lane is freed, no replacement owner released. Mutant: skip the
     /// ticket or owner comparison in `leaveCompleted`.
-    @Test("D5/D9: a wrong-ticket or duplicate completion frees nothing and releases no replacement")
+    @Test("D5/D9: a wrong-ticket or duplicate completion frees nothing and releases no replacement", .callsOnly("the leave's completion and its ticket, which mail doesn't have; by mail a reply carries its token: AdapterAttemptsTests \"#1770: two attempts in a row, and their ends, never share a token\" and AdapterAttemptsTests \"a used token while another session's end is out settles nothing\""))
     func wrongAndDuplicateCompletions() async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: p1)

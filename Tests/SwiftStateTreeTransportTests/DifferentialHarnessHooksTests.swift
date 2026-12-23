@@ -255,9 +255,15 @@ struct DifferentialHarnessHooksTests {
 
         // B first, then A: the forced order, against whatever order the task group started them.
         // B's disconnect owns `.membership` (until its leave completes, #546 B3-1c PR 4) before A's
-        // is let go, so A's queues behind it (plan D7: the lane snapshot is the event).
+        // is let go, so A's queues behind it (plan D7: the lane snapshot is the event). By mail it takes
+        // no lane: once it has decided, its end is in the keeper's mailbox, ahead of A's.
         gateB.open()
-        #expect(await places.waitFor { $0.land.owner != nil }, "B's leave never took the membership lane")
+        if h.adapter.membershipChannel == .mail {
+            let port = AdapterTestPort(adapter: h.adapter)
+            #expect(await withinHangBound { await port.waitForDisconnectsDecided(1) }, "B's leave never decided")
+        } else {
+            #expect(await places.waitFor { $0.land.owner != nil }, "B's leave never took the membership lane")
+        }
         gateA.open()
         #expect(await bounded { await stop.value })
         #expect(await h.keeper.currentState().leaves == ["pb", "pa"])

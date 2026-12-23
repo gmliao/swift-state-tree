@@ -317,6 +317,25 @@ struct MailedEndsTests {
         await f.keeper.forceShutdown()
     }
 
+    /// The adapter counts a held mail as on its way: its reply is owed from the post's step on. Mutant:
+    /// the count is taken where the mail reaches the mailbox.
+    @Test("mail held at .join keeps the adapter's settle open until it is taken and answered")
+    func heldMailKeepsTheSettleOpen() async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate(), port = AdapterTestPort(adapter: f.adapter)
+        defer { gate.open() }
+        #expect(await port.settleNow == .settled, "control")
+        await f.keeper.installHolds(HoldRegistry.at(.join) { await gate.arrive() })
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled, "control: the keeper has the join")
+        #expect(await port.settleNow == nil)
+        gate.open()
+        #expect(await join.value.hasPrefix("joined"))
+        #expect(await FixtureSettle(FixtureCores(keeper: f.keeper, adapter: f.adapter)).settle().isSettled)
+        await f.keeper.forceShutdown()
+    }
+
     /// Two sessions' joins, the first held. In production both are in one mailbox, in the order the
     /// adapter posted them, so the second can't pass. Mutant: one chain per session; it reaches the hold.
     @Test("mail posted behind a held join waits behind it, another session's too")
@@ -428,6 +447,72 @@ struct MailedEndsTests {
         await f.keeper.forceShutdown()
     }
 
+    /// The start kept its place through the land's failure, and its budget runs out before the destroy.
+    /// Mutant: the expiry finds no start; its caller waits for an answer that never comes.
+    @Test("a budget that runs out between the land's failure and its destroy ends the start, once")
+    func budgetExpiresAfterTheLandFailed() async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate(), end = JoinAttemptEnd()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.joinStartEntry) { await gate.arrive() })
+        let join = Task {
+            try await f.adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("c-s1"), sessionID: SessionID("s1"), authInfo: nil,
+                connectionGeneration: nil, joinResponse: testJoinResponseBuilder(landID: "mail-path"), joinAttempt: 1, joinDeadline: nil, attemptEnd: end)
+        }
+        try #require(await gate.waitForArrivals(1))
+        await LandEnding.failure.end(f.adapter)
+        let expiry = await f.adapter.answerJoinBudget(SessionID("s1"), finalFrame: nil, attemptEnd: end)
+        #expect(expiry == .ended)
+        await LandEnding.permanent.end(f.adapter)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the start was never answered")
+        #expect(try await join.value == nil)
+        #expect(await f.isEmpty())
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 0)
+        await f.keeper.forceShutdown()
+    }
+
+    /// By mail a disconnect waits for a lane only behind its own session's start.
+    @Test("a disconnect queued behind its session's start at the permanent end: both are answered, nothing is posted")
+    func disconnectBehindItsStartAtTheEnd() async throws {
+        let f = await MailPath(channel: .mail)
+        let gate = TestGate(), session = SessionID("s1")
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.joinStartEntry) { await gate.arrive() })
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        try #require(await gate.waitForArrivals(1))
+        let ended = Task { await f.disconnectBounded("s1") }
+        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[session]?.queue.count == 1 }, "control: the disconnect didn't queue")
+        await LandEnding.permanent.end(f.adapter)
+        #expect(await ended.value == "cut")
+        gate.open()
+        #expect(await join.value == "nil")
+        #expect(await f.isEmpty())
+        #expect(await f.adapter.sessionsRead { $0.attempts.lastToken } == 0)
+        #expect(await f.log == [])
+        await f.keeper.forceShutdown()
+    }
+
+    /// Mutant: the second end isn't latched; it ends the memberships again.
+    @Test("an abandoned land's permanent end, and a second one, do nothing more")
+    func secondPermanentEndDoesNothing() async throws {
+        let f = await MailPath(channel: .mail)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        let gate = f.hold(leaveOf: "s1"), port = AdapterTestPort(adapter: f.adapter)
+        defer { gate.open() }
+        let ended = Task { await f.disconnectBounded("s1") }
+        try #require(await gate.waitForArrivals(1))
+        await LandEnding.abandoned.end(f.adapter)
+        #expect(await ended.value == "cut")
+        for _ in 0 ..< 2 { await LandEnding.permanent.end(f.adapter) }
+        #expect(await port.membershipEndSteps == 1)
+        #expect(await port.disconnectsEndedDelivered == 1)
+        #expect(await f.isEmpty())
+        gate.open()
+        await f.keeper.forceShutdown()
+    }
+
     // MARK: the keeper's own removals
 
     /// The kick's step ends the old session's record; the keeper finds nothing left of it. Mutants:
@@ -526,11 +611,24 @@ struct MailedEndsTests {
     }
 
     /// Mutant: the close posts an end for a member too.
-    @Test("7b: a server's close leaves a member to its disconnect, which ends it once", arguments: ServerClose.allCases)
-    func serverClosesAMember(close: ServerClose) async throws {
+    /// `replyWaits`: the join's reply is in the mailbox at the close, which takes it first. A join
+    /// answered then is bound like any other (the maintainer, 2026-12-23).
+    @Test("7b: a server's close leaves a member to its disconnect, which ends it once", arguments: ServerClose.allCases, [false, true])
+    func serverClosesAMember(close: ServerClose, replyWaits: Bool) async throws {
         let f = await MailPath(channel: .mail)
-        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        let wake = TestGate()
+        defer { wake.open() }
+        if replyWaits { await f.adapter.holdMailboxWakes(wake) }
+        let join = Task { await f.joinBounded("p1", session: "s1") }
+        if replyWaits {
+            try #require(await wake.waitForArrivals(1))
+            #expect(await f.leftovers == "attempts 1, joining 0, records [\"open\"]", "control: the reply has stepped")
+        } else {
+            _ = await join.value
+        }
         await f.adapter.close(SessionID("s1"), by: close)
+        wake.open()
+        #expect(await join.value.hasPrefix("joined"))
         #expect(await f.leftovers == "attempts 0, joining 0, records [\"member\"]")
         #expect(await f.log == ["join p1"])
         #expect(await f.disconnectBounded("s1") == "ran")

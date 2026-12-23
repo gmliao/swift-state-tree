@@ -649,6 +649,24 @@ struct AdapterAttemptsTests {
         #expect(Set(tokens).count == 4)
         #expect(tokens == tokens.sorted(), "the counter went down")
     }
+
+    /// Mutant: a reply isn't matched by its token; the used one settles the other session's end.
+    @Test("a used token while another session's end is out settles nothing")
+    func usedTokenWhileAnotherWaits() throws {
+        var ledger = AdapterAttempts()
+        let s2 = SessionID("s2"), j1 = ledger.start(1)
+        guard case let .postJoin(_, j2)? = ledger.started(s2, startKey: 2, player: PlayerID("p2"), clientID: ClientID("c2"))?.first else {
+            Issue.record("s2's start posted no join")
+            return
+        }
+        let e1 = try #require(AdapterAttempts.endToken(ledger.replied(j1, .join(.inserted(g1, admitted: false)))))
+        let e2 = try #require(AdapterAttempts.endToken(ledger.replied(j2, .join(.inserted(g2, admitted: false)))))
+        #expect(answers(ledger.replied(e1, .end(.leftEntry(g1)))) == [.notAttached])
+        #expect(ledger.replied(e1, .end(.leftEntry(g2))) == [])
+        #expect(ledger.endTokens(of: s2) == [e2] && ledger.counts.lateReplies == 1)
+        #expect(answers(ledger.replied(e2, .end(.leftEntry(g2)))) == [.notAttached])
+        #expect(ledger.recordCount == 0)
+    }
 }
 
 /// The writes that fail an admitted join's flip waiter.

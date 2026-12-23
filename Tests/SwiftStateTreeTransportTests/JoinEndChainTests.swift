@@ -576,7 +576,7 @@ struct JoinOwedCommandEndsTests {
     /// reply-only (#548). Production can't reach this order: the destroy path drains the keeper
     /// first (rows d1, d1b), and the host shutdown stops the transport right after the teardown
     /// (#1588).
-    @Test("x2: a teardown by the direct API during a keeper join that isn't draining: the join binds and flips (the teardown can't fence an admission; production's paths can't reach this order)")
+    @Test("x2: a teardown by the direct API during a keeper join that isn't draining: the join binds and flips (the teardown can't fence an admission; production's paths can't reach this order)", .callsOnly("the teardown of an abandoned land answers a mailed join in flight at once, so it can't bind afterwards; by mail, MailedJoinPathTests \"D2: a join in flight when the land ends or fails is answered once, and leaves nothing\", abandoned"))
     func teardownDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -599,7 +599,7 @@ struct JoinOwedCommandEndsTests {
     /// x2c (#548): x2 with the join's flip held. Z is reply-only, so the answer is the bound
     /// success before the flip runs (as #1588's arm B); released, the flip runs and the join
     /// stays bound, as in x2: one flip, the session a member, its mapping active.
-    @Test("x2c: a teardown during the keeper's join, its flip held then released: the join binds, as in x2")
+    @Test("x2c: a teardown during the keeper's join, its flip held then released: the join binds, as in x2", .callsOnly("the teardown of an abandoned land answers a mailed join in flight at once, so it can't bind afterwards; by mail, MailedJoinPathTests \"D2: a join in flight when the land ends or fails is answered once, and leaves nothing\", abandoned"))
     func teardownDuringTheKeeperJoinFlipHeld() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -705,7 +705,7 @@ struct JoinOwedCommandEndsTests {
     /// already ran before its answer's decision stays on the flipped-success path: Z changes no
     /// cell, flipped or not. The client got its JoinResponse and first sync, so the entry is kept
     /// and the adapter's members agree with it; nothing is answered `landClosed`.
-    @Test("x2b: a teardown during the keeper's join whose flip ran first: the success stands, the entry and members kept")
+    @Test("x2b: a teardown during the keeper's join whose flip ran first: the success stands, the entry and members kept", .callsOnly("the teardown of an abandoned land answers a mailed join in flight at once, so it can't bind afterwards; by mail, MailedJoinPathTests \"D2: a join in flight when the land ends or fails is answered once, and leaves nothing\", abandoned; with the reply in the mailbox, MailedJoinPathTests \"a join whose reply waits in the mailbox when the land ends is answered once and leaves nothing\""))
     func teardownThenFlipBeforeTheAnswer() async throws {
         let transport = WebSocketTransport()
         let definition = Land("join-end-chain-flip", using: JoinEndChainState.self) {
@@ -883,7 +883,7 @@ struct JoinAnswerRetryableCellTests {
     /// the refused attempt's entry gone, as on main, where the end left it before answering.
     /// The owed leave is held: the first join isn't answered while it is (the answer waits for
     /// the leave), and a retry sent once it is answered joins.
-    @Test("H1: a retry on the same session after the refused join's answer joins")
+    @Test("H1: a retry on the same session after the refused join's answer joins", .callsOnly("the refused admission is forced by the router's mark, which mail doesn't read; by mail, MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\""))
     func retryAfterTheAnswerJoins() async throws {
         let f = await JoinEndChainFixture()
         let leave = TestGate(), answered = TestGate()
@@ -907,7 +907,7 @@ struct JoinAnswerRetryableCellTests {
     /// H1b (Review on 2c, characterization): the player reconnects on a new session inside the
     /// refused join's owed-leave window. The keeper still has the old entry, so the new join
     /// takes it over; the old entry gets one OnLeave in all, and the new session is joined.
-    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave")
+    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave", .callsOnly("a reconnect that overtakes the refused join's leave; by mail that end is in the keeper's mailbox before any later join, so the old entry has left: MailedJoinPathTests \"4a: a join that fails after its admission leaves once, is told why after the leave, and may join again\""))
     func reconnectInsideTheOwedLeaveWindow() async throws {
         let f = await JoinEndChainFixture()
         let leave = TestGate()

@@ -42,7 +42,7 @@ private struct TimeoutLog: LogHandler {
             lines.record("timeout")
         } else if message.description == "Targeted events to a joining session were not delivered" {
             lines.record("drop")
-        } else if message.description.hasPrefix("Client disconnected: session=") {
+        } else if message.description == "Client disconnected" || message.description.hasPrefix("Client disconnected: session=") {
             let body = lines.onDisconnected.withLock { $0 }
             body?()
             lines.record("disconnected")
@@ -382,7 +382,7 @@ struct FlipTimeoutCommitTests {
         #expect(first == "failed", "the timeout waited for another session's leave")
         #expect(await f.adapter.flipTimeoutDeliveriesForTesting?[ticket] == 1)
         #expect(await f.adapter.inTurnJoinFailures == [.timeout: 1])
-        #expect(await AdapterTestPort(adapter: f.adapter).leaveWork == 1, "control: the other leave ended")
+        #expect(await AdapterTestPort(adapter: f.adapter).disconnectAnswers == ["pending"], "control: the other leave ended")
         leave.open()
         #expect(await withinHangBound { await pending.value }, "the timeout never returned")
         #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
@@ -396,7 +396,7 @@ struct FlipTimeoutCommitTests {
     /// with `disconnected` alone. Mutant: the timeout's gate opens without its session's lane
     /// (`timeout` first). The row makes the disconnect wait with the land lane, so it is rewritten
     /// when end-to-end cut 1 removes that lane (#546).
-    @Test("F2: a flip timeout queues behind its own session's disconnect and finds the admission gone")
+    @Test("F2: a flip timeout queues behind its own session's disconnect and finds the admission gone", .callsOnly("the disconnect waits for the land's lane, which by mail it doesn't take; by mail, FlipTimeoutCommitTests \"T3 A missing record refuses the timeout after flip or disconnect\", after a disconnect"))
     func timeoutBehindOwnDisconnect() async throws {
         let f = try await TimeoutFixture()
         _ = try await f.harness.join("q", session: "other")
@@ -425,8 +425,8 @@ struct FlipTimeoutCommitTests {
 
     /// F3: a timeout that fired during another session's held leave frees its session's lane:
     /// the session's own disconnect takes it, waits for `.membership`, and leaves once. Mutant:
-    /// the timeout keeps its session's lane at its exit. It reads the land lane's queue, so it is
-    /// rewritten when end-to-end cut 1 removes that lane (#546).
+    /// the timeout keeps its session's lane at its exit. By mail the disconnect waits for no land
+    /// lane: it decides while the other leave is held.
     @Test("F3: after a flip timeout, its session's disconnect takes the lane and leaves once")
     func disconnectAfterTimeout() async throws {
         let f = try await TimeoutFixture()
@@ -439,10 +439,15 @@ struct FlipTimeoutCommitTests {
         try #require(await withinHangBound { await fire() }, "the timeout waited for the other leave")
         let session = f.session
         let own = Task { await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client) }
-        try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[session] != nil && $0.land.queue.count == 1 }, "the disconnect took no place")
-        let lanes = await f.adapter.membershipLanesForTesting()
-        #expect(lanes.sessions[session]?.owner != nil && lanes.sessions[session]?.queue.isEmpty == true, "the disconnect doesn't own its session's lane: \(lanes)")
-        #expect(lanes.sessions[session]?.owner == lanes.land.queue.first.map { .item($0) }, "the timeout still owns the lane: \(lanes)")
+        if f.adapter.membershipChannel == .mail {
+            let port = AdapterTestPort(adapter: f.adapter)
+            try #require(await withinHangBound { await port.waitForDisconnectsDecided(2) }, "the timeout still owns the lane")
+        } else {
+            try #require(await LanePlaces(adapter: f.adapter).waitFor { $0.sessions[session] != nil && $0.land.queue.count == 1 }, "the disconnect took no place")
+            let lanes = await f.adapter.membershipLanesForTesting()
+            #expect(lanes.sessions[session]?.owner != nil && lanes.sessions[session]?.queue.isEmpty == true, "the disconnect doesn't own its session's lane: \(lanes)")
+            #expect(lanes.sessions[session]?.owner == lanes.land.queue.first.map { .item($0) }, "the timeout still owns the lane: \(lanes)")
+        }
         leave.open()
         #expect(await withinHangBound { await other.value }, "the other session's disconnect never returned")
         #expect(await withinHangBound { await own.value }, "the disconnect was stranded behind the timeout")

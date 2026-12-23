@@ -1007,9 +1007,12 @@ struct LandFailureCloseHeldLeaveTests {
         let transport = land.transport
         let leaving = Task { await transport.handleDisconnection(sessionID: leaver) }
         try #require(await leave.waitForArrivals(1), "control: the leave never reached its hold")
-        guard case .leaving? = await land.adapter.membershipLanesForTesting().land.owner else {
-            Issue.record("control: the held leave doesn't own the land lane")
-            return
+        // By mail a leave takes no land lane; the caller below says that it is out.
+        if land.adapter.membershipChannel == .calls {
+            guard case .leaving? = await land.adapter.membershipLanesForTesting().land.owner else {
+                Issue.record("control: the held leave doesn't own the land lane")
+                return
+            }
         }
         let slots = await port.outstandingDisconnectSlots()
         #expect(await port.answers(of: slots) == ["pending"], "control: the leaver's caller isn't waiting")

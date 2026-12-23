@@ -722,7 +722,7 @@ extension TakeoverRetiresOldSessionTests {
     /// Staged at both holds: `.keeperJoinOutcome` is the window a close really lands in (between
     /// the keeper's admitting step and the end item, an await in production);
     /// `.joinAnswerStep` is inside the end item, where production passes straight through.
-    @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",
+    @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered", .callsOnly("the time between the keeper's answer and the join's end; by mail a close takes the waiting reply first, and the join is bound (the maintainer, 2026-12-23): MailedEndsTests \"7b: a server's close leaves a member to its disconnect, which ends it once\""),
           arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .joinAnswerStep])
     func finalFrameClose(at point: TransportAdapterHoldPoint) async throws {
         let (keeper, adapter, transport) = await direct()

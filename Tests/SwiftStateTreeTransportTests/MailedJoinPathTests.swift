@@ -291,7 +291,12 @@ struct MailedJoinPathTests {
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
         #expect(await f.adapter.joinHostTablesForTesting() == "")
         #expect(await !f.adapter.isJoined(sessionID: SessionID("s1")), "a late insert was admitted on an ended land")
+        // The keeper may have let the late join in: its shutdown leaves no player, and nothing was sent.
         await f.keeper.forceShutdown()
+        #expect(await f.keeper.playerCount() == 0)
+        await f.adapter.waitForOutboundIdleForTesting()
+        let sent = await f.transport.recordedMessages()
+        #expect(sent.isEmpty, "\(sent.count) frames")
     }
 
     #if DEBUG
