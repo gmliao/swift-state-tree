@@ -29,6 +29,7 @@ struct ExpectJoinEndedTests {
         #expect(joinEndMismatch(JoinError.custom("the land's own refusal"), .refused(containing: "land's own")) == nil)
         #expect(joinEndMismatch(LandOwnError(), .refused(containing: "a resolver timed out")) != nil, "another text")
         #expect(joinEndMismatch(CancellationError(), .refused(containing: "Cancellation")) != nil, "a cancellation isn't a refusal")
+        #expect(joinEndMismatch(MailedJoinRefusal(refusal: .cancelled("cancelled")), .refused(containing: "cancelled")) != nil, "nor by mail")
         #expect(joinEndMismatch(LandOwnError(), .refused(containing: "")) != nil, "an empty text would match anything")
         #expect(joinEndMismatch(nil, .refused(containing: "land's own")) != nil)
     }

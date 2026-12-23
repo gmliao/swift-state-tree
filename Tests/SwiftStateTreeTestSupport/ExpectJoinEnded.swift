@@ -37,17 +37,21 @@ package func joinEndMismatch(_ error: (any Error)?, _ expected: ExpectedJoinEnd)
     case .landClosed:
         matches = (error as? LandInputRejection) == .landClosed || (error as? JoinError) == .landShuttingDown
     case let .refused(text):
-        matches = !text.isEmpty && !(error is CancellationError) && joinEndMessage(error).contains(text)
+        // A cancellation isn't a refusal in either mode: by calls the thrown CancellationError,
+        // by mail a refusal that kept its cancellation (Review on #1794).
+        matches = !text.isEmpty && !isCancellation(error) && joinEndMessage(error).contains(text)
     case .cancelled:
-        if error is CancellationError {
-            matches = true
-        } else if let refusal = error as? MailedJoinRefusal, case .cancelled = refusal.refusal {
-            matches = true
-        } else {
-            matches = false
-        }
+        matches = isCancellation(error)
     }
     return matches ? nil : "the join ended with \(type(of: error)) \(error); expected \(expected)"
+}
+
+/// A cancellation, by either entrance: `CancellationError` by calls, a refusal that kept its
+/// cancellation by mail.
+private func isCancellation(_ error: any Error) -> Bool {
+    if error is CancellationError { return true }
+    if let refusal = error as? MailedJoinRefusal, case .cancelled = refusal.refusal { return true }
+    return false
 }
 
 /// The error's own message: a custom join error's text as given, not the enum's description
