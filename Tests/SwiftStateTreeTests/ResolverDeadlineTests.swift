@@ -276,10 +276,10 @@ private let generous = Duration.seconds(30)
 /// The deadline for operations stuck on purpose.
 private let short = Duration.milliseconds(20)
 
-/// Whether `error` is a resolver timeout naming `resolver`.
+/// Whether `error` is a resolver timeout naming `resolver` alone: by its text, which a mailed
+/// join's reply carries in place of the error (#546 cut 1, 1c-3).
 private func isTimeout(_ error: any Error, naming resolver: String) -> Bool {
-    guard case .timedOut(let names, _)? = error as? ResolverExecutionError else { return false }
-    return names == [resolver]
+    joinEndMismatch(error, .refused(containing: "Resolvers timed out after")) == nil && "\(error)".hasSuffix(" seconds: \(resolver)")
 }
 
 @Suite("Resolver deadline", .timeLimit(.minutes(2)))
@@ -345,8 +345,8 @@ struct ResolverDeadlineTests {
     func timedOutResolverIsCancelled() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
-        _ = await withDeadline(short, metrics: metrics) {
-            await #expect(throws: ResolverExecutionError.self) { try await join(keeper, "sleep-2") }
+        await withDeadline(short, metrics: metrics) {
+            expectJoinEnded(await joinFailure { try await join(keeper, "sleep-2") }, .refused(containing: "Resolvers timed out after"))
         }
         try await expectAbandoned(keeper, .onJoin, 0)
         #expect(metrics.snapshot.abandoned == 0)
@@ -369,21 +369,15 @@ struct ResolverDeadlineTests {
         let transport = DestroyRecorder()
         let clock = HeldTurnClock()
         let keeper = onHeldClock(clock) { makeKeeper(destroyWhenEmpty: true, transport: transport) }
-        try await withDeadline(.zero, metrics: ResolverDeadlineMetrics()) {
-            do {
+        await withDeadline(.zero, metrics: ResolverDeadlineMetrics()) {
+            let error = await joinFailure {
                 if throughSession {
                     try await joinThroughSession(keeper, "fail-4")
                 } else {
                     try await join(keeper, "fail-4")
                 }
-                Issue.record("Expected the resolver's error")
-            } catch {
-                guard case .resolverFailed(let name, _)? = error as? ResolverExecutionError else {
-                    Issue.record("Unexpected error: \(error)")
-                    return
-                }
-                #expect(name == "DeadlineJoinResolver")
             }
+            expectJoinEnded(error, .refused(containing: "Resolver 'DeadlineJoinResolver' failed"))
         }
         #expect(await keeper.playerCount() == 0, "the inserted player is removed")
         // Fire the deadline the failed attempt left behind.

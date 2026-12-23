@@ -285,7 +285,8 @@ struct AttemptEndByMailTests {
         gate.open()
         #expect(await EndFixture.answer(rejoin) == "\(JoinError.landShuttingDown)", "the kick's error answered the ended rejoin")
         #expect(await f.keeper.testPort.settle(within: .seconds(10)) == .settled)
-        #expect(await f.core.readModelForTesting { $0.membership.rejoinReservations.isEmpty && $0.membership.joinAttempts.isEmpty }, "a place stayed reserved")
+        #expect(await f.log() == ["join p1 c1", "leave p1 c1"], "the old entry's OnLeave applies with its resolver's failure (#1326)")
+        #expect(await f.core.readModelForTesting { $0.players.isEmpty && $0.membership.rejoinReservations.isEmpty && $0.membership.joinAttempts.isEmpty }, "a place stayed reserved")
         await f.keeper.forceShutdown()
     }
 

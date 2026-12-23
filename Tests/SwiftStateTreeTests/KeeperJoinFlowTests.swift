@@ -706,16 +706,16 @@ struct KeeperJoinFlowTests {
         port.admission = admission
         await keeper.setTransport(port)
         port.armFailureAfterAdmission(keeper)
-        var outcome: String
-        do {
-            let answer = try await keeper.joinReportingAdmission(
+        let error = await joinFailure {
+            _ = try await keeper.joinReportingAdmission(
                 session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
                 services: LandServices(), admitThroughTransport: true
             )
-            outcome = "returned admitted \(answer.admitted)"
-        } catch { outcome = "threw \(error)" }
+        }
         #expect(await keeper.waitForFailureForTesting(), "the land failed")
-        #expect("\(outcome); OnJoin \(await keeper.currentState().log)" == "threw landClosed; OnJoin []")
+        expectJoinEnded(error, .landClosed)
+        let ran = await keeper.currentState().log
+        #expect(ran == [], "OnJoin ran")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
@@ -986,7 +986,7 @@ extension KeeperJoinFlowTests {
         guard case .settled = await land.settle() else { Issue.record("not settled after the begin"); return }
         #expect(await land.keeper.pendingItemsForTesting().count == 1)
         await land.keeper.forceShutdown()
-        await #expect(throws: LandInputRejection.landClosed) { _ = try await land.reply(of: pending) }
+        expectJoinEnded(await joinFailure { _ = try await land.reply(of: pending) }, .landClosed)
         #expect(await land.keeper.pendingItemsForTesting().isEmpty)
     }
 }
