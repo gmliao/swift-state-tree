@@ -43,10 +43,14 @@ extension AdapterMachine {
     /// debug freeze holds a span.
     static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
         if view.isLive(.freeze) { return .frozen }
-        guard !view.hasMail, !view.hasReleasedInput else { return nil }
+        let wake = view.hostWork[.joinReplyWake]
+        let replyWakeParked = wake.outstanding > 0 && wake.busy == 0
+        // A parked join-reply wake (mail mode, 1c-3 S5/S6) holds its reply in the mailbox, and the
+        // mail behind it waits with it: at rest, as a parked answer's host work is by calls.
+        guard !view.hasMail || replyWakeParked, !view.hasReleasedInput else { return nil }
         // Mail mode (#546 cut 1, A7): a request the keeper hasn't taken yet, or its reply on the way
         // back. One the keeper took is the keeper's to settle.
-        guard view.outstandingReplies == 0 else { return nil }
+        guard view.outstandingReplies == 0 || replyWakeParked else { return nil }
         // A committed disconnect's owed work (plan D9, #1740 Q1): the disconnect's flow ended at
         // its commit, so no live key stands for it, only its host work, begun in the hand-off.
         // Parked work counts as at rest (`AdapterTestPort.parked`).
@@ -332,6 +336,10 @@ package struct AdapterTestPort: Sendable {
 extension HostWorkCategory {
     static let joinAnswer = HostWorkCategory()
     static let joinFollowUp = HostWorkCategory()
+    /// A mail-mode adapter's join-reply wake while it passes the answer holds (DEBUG,
+    /// `installJoinReplyWakeHolds`): the answer is the reply waiting in the mailbox, and this work
+    /// stands for it, so a row's `parked(while:)` hold parks it as it parks a calls answer's.
+    static let joinReplyWake = HostWorkCategory()
     /// A disconnect's owed work (#546 B3-1c PR 4, plan D9): from its launch until its task exits.
     static let leave = HostWorkCategory()
 }
@@ -339,3 +347,4 @@ extension HostWorkCategory {
 enum JoinWorkContext {
     @TaskLocal static var current: HostWork?
 }
+

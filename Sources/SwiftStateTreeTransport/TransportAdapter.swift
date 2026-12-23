@@ -239,19 +239,26 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // run without holds.
         core.hooks.onEdgeWakeHoldForTesting = {
             guard waiting() > 0 else { return {} }
-            return {
-                // Each point only while a reply this wake hasn't passed yet still waits: an entry
-                // that comes while the wake is held takes the reply first, and then no later
-                // point may report an answer in hand (Review on 200d3b1cd).
-                var passed = 0
-                while waiting() > passed {
-                    await holds.at(.keeperJoinOutcomeBeforeReturn)
-                    guard waiting() > passed else { break }
-                    await holds.at(.keeperJoinOutcome)
-                    guard waiting() > passed else { break }
-                    await holds.at(.joinAnswerStep)
-                    passed += 1
+            return { [weak self] in
+                guard let self else { return }
+                // The answer's work for a settle (`HostWorkCategory.joinReplyWake`): busy while
+                // held, at rest while a row's `parked` hold parks it, ended with the wake.
+                let work = await self.beginHostWork(category: .joinReplyWake)
+                await JoinWorkContext.$current.withValue(work) {
+                    // Each point only while a reply this wake hasn't passed yet still waits: an entry
+                    // that comes while the wake is held takes the reply first, and then no later
+                    // point may report an answer in hand (Review on 200d3b1cd).
+                    var passed = 0
+                    while waiting() > passed {
+                        await holds.at(.keeperJoinOutcomeBeforeReturn)
+                        guard waiting() > passed else { break }
+                        await holds.at(.keeperJoinOutcome)
+                        guard waiting() > passed else { break }
+                        await holds.at(.joinAnswerStep)
+                        passed += 1
+                    }
                 }
+                await self.endHostWork(work)
                 await holds.at(.joinReplyWakeEnded)
             }
         }
