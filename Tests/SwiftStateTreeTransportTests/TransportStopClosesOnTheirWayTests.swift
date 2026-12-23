@@ -17,11 +17,16 @@ import SwiftStateTreeTestSupport
 private actor HeldDisconnects: TransportDelegate {
     private(set) var disconnects: [String] = []
     private var gates: [String: [TestGate]] = [:]
+    /// Each disconnect, in one list with the events of the connections that share it.
+    let order: EventLog?
+
+    init(order: EventLog? = nil) { self.order = order }
 
     func hold(_ session: String, at gate: TestGate) { gates[session, default: []].append(gate) }
     func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async {}
     func onDisconnect(sessionID: SessionID, clientID: ClientID) async {
         disconnects.append(sessionID.rawValue)
+        order?.append("disconnect \(sessionID.rawValue)")
         guard var queued = gates[sessionID.rawValue], !queued.isEmpty else { return }
         let gate = queued.removeFirst()
         gates[sessionID.rawValue] = queued
@@ -35,6 +40,11 @@ private actor HeldConnection: WebSocketConnection {
     private(set) var closes: [UInt16] = []
     private var closeGate: TestGate?
     private var sendGate: TestGate?
+    /// Where its held close's end is written, after the hold opens.
+    private let order: EventLog?
+    private let name: String
+
+    init(_ name: String = "", order: EventLog? = nil) { self.name = name; self.order = order }
 
     func holdFirstClose(at gate: TestGate) { closeGate = gate }
     func holdSends(at gate: TestGate) { sendGate = gate }
@@ -48,6 +58,7 @@ private actor HeldConnection: WebSocketConnection {
         if let gate = closeGate {
             closeGate = nil
             await gate.arrive()
+            order?.append("\(name) close ended")
         }
     }
 }
@@ -116,6 +127,40 @@ struct TransportStopClosesOnTheirWayTests {
         newDisconnect.open()
         await second.value
         #expect(await new.closes == [SessionClose.Code.superseded])
+    }
+
+    /// A close that `closeSession` is making when the stop runs: the stop waits until it is made,
+    /// so its own disconnects come after it, and makes no second one. Mutants: the stop doesn't
+    /// wait for it (s2's disconnect comes while s1's close is still held); the stop closes it
+    /// again (s1 gets two closes).
+    @Test("a close being made when the stop runs is waited for, and made once")
+    func stopWaitsForACloseBeingMade() async throws {
+        let order = EventLog()
+        let transport = WebSocketTransport()
+        let delegate = HeldDisconnects(order: order)
+        await transport.setDelegate(delegate)
+        let c1 = HeldConnection("s1", order: order), c2 = RecordingConnection()
+        await connect(transport, "s1", c1)
+        await connect(transport, "s2", c2)
+        let held = TestGate()
+        defer { held.open() }
+        await c1.holdFirstClose(at: held)
+        let supersede = Task { await transport.closeSession(SessionID("s1"), with: .superseded) }
+        #expect(await held.waitForArrivals(1), "s1's 4017 is being made, held in the connection")
+
+        let stop = Task { await transport.stop(closingWith: .goingAway) }
+        #expect(await c2.waitUntilClosed(), "the stop made its own closes")
+        // A call on the transport, queued behind the stop's step after its last own close: by
+        // then a stop that doesn't wait has delivered s2's disconnect, before s1's close ends.
+        _ = await transport.serverCloseConfirmDeadline(for: .goingAway)
+        held.open()
+        await stop.value
+        await supersede.value
+        #expect(await c1.closes == [SessionClose.Code.superseded], "one close, the decided one")
+        #expect(await c2.closes == [1001])
+        let events = order.events
+        let ended = events.firstIndex(of: "s1 close ended"), disconnected = events.firstIndex(of: "disconnect s2")
+        #expect(ended != nil && disconnected != nil && ended! < disconnected!, "the stop's disconnects came before the close it waits for: \(events)")
     }
 
     /// Neighbour: a close decided for a queue's marker (a 4017 behind frames still being sent)
