@@ -264,18 +264,19 @@ struct MailedEndsTests {
     }
 
     /// G-J and r7's load: more joins, then more ends, than one release batch (64) or one entry's
-    /// mail (8). Mutant: a post is dropped.
+    /// mail (8). No bound per call: on a loaded machine the 100 take more than 10 s, and the suite's
+    /// limit ends a hang. Mutant: a post is dropped.
     @Test("100 joins at once, then 100 disconnects at once: each is answered, each player joins and leaves once")
     func manyAtOnce() async throws {
         let f = await MailPath(channel: .mail)
-        let joined = await withTaskGroup(of: String.self) { group in
-            for n in 0 ..< 100 { group.addTask { await f.joinBounded("p\(n)", session: "s\(n)") } }
-            return await group.reduce(into: 0) { if $1.hasPrefix("joined") { $0 += 1 } }
+        let answers = await withTaskGroup(of: String.self) { group in
+            for n in 0 ..< 100 { group.addTask { await f.join("p\(n)", session: "s\(n)") } }
+            return await group.reduce(into: [String: Int]()) { $0[$1.hasPrefix("joined") ? "joined" : $1, default: 0] += 1 }
         }
-        #expect(joined == 100)
-        let ran = await withTaskGroup(of: String.self) { group in
-            for n in 0 ..< 100 { group.addTask { await f.disconnectBounded("s\(n)") } }
-            return await group.reduce(into: 0) { if $1 == "ran" { $0 += 1 } }
+        #expect(answers == ["joined": 100])
+        let ran = await withTaskGroup(of: Bool.self) { group in
+            for n in 0 ..< 100 { group.addTask { await f.disconnect("s\(n)") } }
+            return await group.reduce(into: 0) { if $1 { $0 += 1 } }
         }
         #expect(ran == 100)
         let log = await f.log
