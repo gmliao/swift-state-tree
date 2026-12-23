@@ -101,7 +101,7 @@ package struct AttemptRecord: Sendable, Equatable {
     package var endReason: KeeperAttemptEndReason?
     /// E was posted for an entry the keeper removed itself (a takeover's kick, a host's removal,
     /// `entryRemoved`): that removal cleared the player, so E's `nothing` clears nothing more.
-    package var endForRemovedEntry = false
+    package var endForRemovedEntry: Bool = false
     /// E's reply, once it stepped.
     package var endReply: KeeperAttemptReply?
     /// The flip waiter's failure, recorded before J's reply (first wins).
