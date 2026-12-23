@@ -344,6 +344,7 @@ struct MailCreditTests {
 private func postReturns(within bound: DispatchTimeInterval, _ body: @escaping @Sendable () -> Void) -> Bool {
     let done = DispatchSemaphore(value: 0)
     Thread { body(); done.signal() }.start()
+    // blocking-wait: own thread (released by the Thread it starts; bounded)
     return done.wait(timeout: .now() + bound) == .success
 }
 

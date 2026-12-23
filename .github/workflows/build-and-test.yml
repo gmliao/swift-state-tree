@@ -843,6 +843,14 @@ jobs:
         python3 -I scripts/check-timelimit-hangbound.py --self-test
         python3 -I scripts/check-timelimit-hangbound.py
 
+    # No test blocks a cooperative-pool thread on a semaphore or a sleep outside a marker (an
+    # exit-test child, a thread the test owns) or the baseline, which only shrinks: a blocked pool
+    # thread can starve the work it waits for, as #1700's macOS run did (#1721).
+    - name: Blocking waits
+      run: |
+        python3 -I scripts/check-blocking-waits.py --self-test
+        python3 -I scripts/check-blocking-waits.py
+
     # Every reader of a prose-looking file (a .md a test or a build reads) names the exclude of
     # scripts/ci-prose-paths.txt that keeps it out of the prose set (#1061): a prose-only push
     # reuses the previous head's full run, so a file a test reads must not count as prose.
@@ -850,6 +858,14 @@ jobs:
       run: |
         python3 -I scripts/check-prose-readers.py --self-test
         python3 -I scripts/check-prose-readers.py
+
+    # Each citation of a checked document (Notes/design/engine-contracts.md) still names a token
+    # that occurs once in its file (#1720): a source change that removes or duplicates a cited
+    # token fails here. A change to the document alone is prose; plan-index.yml checks it then.
+    - name: Citations
+      run: |
+        python3 -I scripts/check-citations.py --self-test
+        python3 -I scripts/check-citations.py
 
     # Every local reusable-workflow call grants what the called workflow's `permissions:` blocks
     # ask for (#1079): GitHub checks them all when the run starts, `if:` or not, and one asking

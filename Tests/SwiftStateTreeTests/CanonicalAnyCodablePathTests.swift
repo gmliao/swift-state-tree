@@ -37,6 +37,7 @@ private func onLargeThread<R>(_ body: @escaping () -> R) -> R {
     }
     thread.stackSize = 8 << 20
     thread.start()
+    // blocking-wait: own thread (released by the 8 MiB Thread it starts)
     done.wait()
     return work.value!
 }

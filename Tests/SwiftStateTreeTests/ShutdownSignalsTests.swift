@@ -45,6 +45,7 @@ struct ShutdownSignalsTests {
             guard await iterator.next() == SIGTERM else { exit(4) }
             guard kill(getpid(), SIGTERM) == 0 else { exit(5) }
             // As below: the exit ends the wait.
+            // blocking-wait: exit-test child
             for _ in 0..<100 { usleep(100_000) }
             exit(2)
         }
@@ -60,6 +61,7 @@ struct ShutdownSignalsTests {
             guard kill(getpid(), SIGINT) == 0 else { exit(5) }
             // The reader thread exits the process; wait for it here, with an upper bound, so
             // this thread doesn't exit first. Not a timing assertion: the exit ends the wait.
+            // blocking-wait: exit-test child
             for _ in 0..<100 { usleep(100_000) }
             exit(2)
         }
