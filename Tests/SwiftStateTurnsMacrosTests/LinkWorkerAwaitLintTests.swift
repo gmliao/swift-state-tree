@@ -678,6 +678,10 @@ extension LinkWorkerAwaitLint {
             CommandTasks(tasks: [], why: "#546 B3-1c PR 4 (plan D6): answers the callers' slots in the handoff; no task"),
         CommandKey(path: adapterPath, command: "attempts"):
             CommandTasks(tasks: [], why: "#546 cut 1, 1c-2: posts the attempts' ends and answers their callers in the handoff; no task of its own (its launchers below name theirs)"),
+        CommandKey(path: adapterPath, command: "mailedDetach"):
+            CommandTasks(tasks: [[]], why: "#546 cut 1, 1c-2 (A2): the host cleanup and the ends' posts in the handoff; its task writes the lines and resumes the failed waiter (C5), and awaits nothing"),
+        CommandKey(path: adapterPath, command: "disconnectsDone"):
+            CommandTasks(tasks: [[]], why: "#546 cut 1, 1c-2 (A2): each caller's line, then its answer, outside the core (C5); awaits nothing"),
         CommandKey(path: adapterPath, command: "landFailureClose"):
             CommandTasks(tasks: [["self.closeFailedSessions"]],
                          why: "#1312 M3 step 2: the one port the command exists for, the transport's 4016 closes; no adapter state after its await"),
@@ -705,6 +709,10 @@ extension LinkWorkerAwaitLint {
             "#1703 launches the keeper synchronously before returning the join start completion",
         Launcher(path: adapterPath, command: "attempts", callee: "finishUndoneAdmission"):
             "#546 1c-2: the host clean-up runs in the handoff; its one task writes the log lines and resumes the failed waiter, outside the core (C5)",
+        Launcher(path: adapterPath, command: "mailedDetach", callee: "runAttemptEffect"):
+            "#546 1c-2 (A2): posts the disconnect's ends in the handoff; a disconnect owes no bound join, so no task",
+        Launcher(path: adapterPath, command: "disconnectsDone", callee: "beginHostWork"):
+            "#546 1c-2 (A2): registers the answers' work and signals settle waiters synchronously before launch",
         Launcher(path: adapterPath, command: "attempts", callee: "failFlips"):
             "#546 1c-2: drops the waiters of joins the land's end answered; its one task resumes and logs them, outside the core (C5)",
         Launcher(path: adapterPath, command: "attempts", callee: "runAttemptEffect"):

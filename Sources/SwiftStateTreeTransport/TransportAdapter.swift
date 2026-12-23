@@ -300,6 +300,20 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                     disconnectsEndedDelivered += 1
                     slot.resume(with: .failure(MembershipItemRefused.ended))
                 }
+            case .mailedDetach(let detach):
+                let run = startDisconnect(detach.end)
+                for effect in detach.posts.effects { runAttemptEffect(effect, binds: []) }
+                Task {
+                    defer { self.endHostWork(run.work) }
+                    self.finishMailedDetach(run, waits: detach.waits)
+                }
+            case .disconnectsDone(let done):
+                let answered = done.map { ($0, $0.key.flatMap { disconnectSlots[$0] }) }
+                let work = beginHostWork(category: .leave)
+                Task {
+                    defer { self.endHostWork(work) }
+                    for (end, slot) in answered { self.answerMailedDisconnect(end, slot) }
+                }
             case let .attempts(commands, undone):
                 if let undone { finishUndoneAdmission(undone) }
                 if !commands.failedFlips.isEmpty { failFlips(commands.failedFlips) }
@@ -1812,7 +1826,8 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
     /// A disconnect: its leave chain on the adapter's core (B3-1b, `AdapterFlows.disconnect`),
     /// begun in this segment, so its place on the session's lane and `.membership` is taken
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
-    /// was cleared, or the chain ended first (the core's end).
+    /// was cleared, or the chain ended first (the core's end). In mail mode (#546 cut 1, A6) it
+    /// takes the session's lane only, and returns when the ends it waits for are answered.
     /// Returns false when the land's permanent end answered the caller `.ended` (plan D6): its
     /// leave was cut, not run to its result. A shutdown's progress counts only the others.
     @discardableResult
@@ -1820,6 +1835,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
         var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
+        item.byMail = membershipChannel == .mail
         item.clientID = clientID
         item.generation = generation
         // The caller's key, before the item gets its lane ID (plan D5): the owed work answers
@@ -7979,6 +7995,39 @@ extension TransportAdapter {
             if dropped > 0 { self.logJoiningEventDrop(dropped, total: total) }
             failed?()
         }
+    }
+
+    /// A mail-mode disconnect's lines and its join waiter's failure, after its hand-off (C5). With
+    /// no reply to wait for, its caller is answered here, last; else by `answerMailedDisconnect`.
+    fileprivate func finishMailedDetach(_ run: DisconnectRun, waits: Bool) {
+        let session = run.end.session
+        if run.droppedEvents.count > 0 { logJoiningEventDrop(run.droppedEvents.count, total: run.droppedEvents.total) }
+        if let failed = run.failed {
+            failed()
+            logFailedJoin(session, reason: .disconnected)
+        }
+        #if DEBUG
+        traceActionsEnded(session, cause: "ownState", .count(run.end.facts.actionsEnded))
+        #endif
+        if run.plan.droppedPlayerEvents > 0 {
+            logger.info("Player events queued for a disconnected session were dropped", metadata: [
+                "sessionID": .string(session.rawValue), "droppedPlayerEvents": .stringConvertible(run.plan.droppedPlayerEvents),
+            ])
+        }
+        guard !waits else { return }
+        logger.info("Client disconnected (was not joined): session=\(session.rawValue)")
+        if let slot = run.slot, slot.result == nil { slot.resume(with: .success(())) }
+    }
+
+    /// Every end of a mail-mode disconnect is answered: the line, then the caller. No adapter state
+    /// is written: the reply's step did that.
+    fileprivate func answerMailedDisconnect(_ done: DisconnectDone, _ slot: AnswerSlot<Void>?) {
+        logger.info(done.cut ? "Client disconnected; the land ended before its leave had a result" : "Client disconnected", metadata: [
+            "sessionID": .string(done.session.rawValue),
+            "playerID": .string(done.player?.rawValue ?? "(was not joined)"),
+        ])
+        guard let slot, slot.result == nil else { return }
+        slot.resume(with: done.cut ? .failure(MembershipItemRefused.ended) : .success(()))
     }
 
     /// The flip waiters of joins the land's end answered. Nobody awaits one: the caller gets the

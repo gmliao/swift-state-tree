@@ -40,6 +40,11 @@ package struct AdapterMachine: FlowHost {
         /// What a step of the attempt records decided, in order (#546 cut 1, 1c-2): J's and E's
         /// posts, the router's answers. Only a mail-mode land owes it.
         case attempts(AttemptCommands, undone: UndoneAdmission?)
+        /// A mail-mode disconnect's commit (#546 cut 1, A2): the host's cleanup of the session's end
+        /// and the ends' posts, then one task for the lines and the failed waiter.
+        case mailedDetach(MailedDetach)
+        /// Mail-mode disconnects whose ends' replies all came: each caller's answer, after its line.
+        case disconnectsDone([DisconnectDone])
     }
 
     package enum Input: Sendable {
@@ -785,7 +790,9 @@ package struct AdapterMachine: FlowHost {
             releaseSettledWaits(&turn)
             return .done
         case let .teardownEnds(failing, permanent):
-            if permanent { endMembershipForLand(&turn) }
+            // In mail mode the abandoned form too: its keeper hangs, so no reply will come for a
+            // disconnect that waits for one.
+            if permanent || sessions.mailMembership { endMembershipForLand(&turn) }
             // Both forms, before the tickets go: every attempt in flight is answered here.
             endAttemptsForLand(&turn)
             _ = sessions.apply(.endAllTickets)
@@ -953,6 +960,7 @@ extension AdapterMachine {
             _ = sessions.apply(.releaseSlotIfUnused(plain.requestedPlayer, endingAttemptOf: nil))
         }
         if !commands.effects.isEmpty || undone != nil { turn.owe(.attempts(commands, undone: undone)) }
+        settleDisconnects(token, reply, &turn)
         // The entry is gone: when no session of the player is left now, the player's state goes too,
         // as after a disconnect's leave. After a takeover the newer session is there, and keeps it.
         if let (session, player) = leaver, sessions.sessionIDs(for: player).isEmpty {

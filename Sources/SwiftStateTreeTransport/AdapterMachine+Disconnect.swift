@@ -16,6 +16,15 @@ package enum DisconnectIgnored: Error, Equatable {
     case olderConnection
 }
 
+/// A mail-mode disconnect's commit (#546 cut 1, A2): the session's end, the ends it posts, and
+/// whether a reply is still to come before its caller is answered.
+@PlainData
+package struct MailedDetach: Sendable {
+    package let end: DisconnectEnd
+    package let posts: AttemptCommands
+    package let waits: Bool
+}
+
 extension AdapterMachine {
     /// `detach`'s apply (plan D3.1): the session's end in the model, after `validate` accepted
     /// it in the same segment. Returns the owed end and the keys the commit ends in its own
@@ -36,11 +45,63 @@ extension AdapterMachine {
         disconnectsDecided += 1
         let end = DisconnectEnd(ticket: item.id, key: item.key, session: item.session, clientID: clientID, facts: facts)
         // After the land's permanent end (plan D6): no lane, no transfer; the caller has `.ended`.
-        guard !membershipEnded else { return (end, endingKeys) }
+        // By mail: `mailedDetachApply`'s.
+        guard !membershipEnded, !item.byMail else { return (end, endingKeys) }
         let leaves = facts.player != nil
         if leaves { transferLanesToLeaving(item) }
         disconnectTransfers[item.id] = DisconnectTransfer(session: item.session, leaves: leaves, key: item.key, player: facts.player)
         return (end, endingKeys)
+    }
+
+    /// `detach`'s decision (plan D2), in both modes: a client, and not an older connection.
+    func validateDetach(_ item: MembershipItem) -> FlowVerdict<Void> {
+        guard item.clientID != nil else { return .refuse(DisconnectIgnored.noClient) }
+        guard !sessions.isOlderConnection(item.session, generation: item.generation) else {
+            return .refuse(DisconnectIgnored.olderConnection)
+        }
+        return .accept(())
+    }
+
+    /// `detach`'s apply on a mail-mode land (#546 cut 1, A2, A6): the session's end, and in the same
+    /// step the end of each of its attempts, posted by the commit's hand-off. No lane outlives the
+    /// commit and no task awaits the keeper: the disconnect's record waits for the replies
+    /// (`settleDisconnects`), for an end another decider posted first too. None out: nothing to
+    /// wait for, and the hand-off answers the caller.
+    mutating func mailedDetachApply(_ item: MembershipItem) -> (detach: MailedDetach, endingKeys: [Key]) {
+        let (end, endingKeys) = detachApply(item)
+        let posts = sessions.attempts.sessionEnded(item.session)
+        let waits = sessions.attempts.endTokens(of: item.session)
+        if !waits.isEmpty {
+            disconnectTransfers[item.id] = DisconnectTransfer(session: item.session, leaves: end.facts.player != nil, key: item.key,
+                                                              player: end.facts.player, acked: true, ends: waits)
+        }
+        return (MailedDetach(end: end, posts: AttemptCommands(effects: posts), waits: !waits.isEmpty), endingKeys)
+    }
+
+    /// The reply to the end `token` stepped: the disconnects that waited for it, and are done when
+    /// it was their last. The player's clear is the reply's own (`attemptReplied`), except when the
+    /// keeper ended before the leave had a result: then it is made here.
+    mutating func settleDisconnects(_ token: UInt64, _ reply: KeeperAttemptReply, _ turn: inout MailTurn<AdapterMachine>) {
+        var done: [DisconnectDone] = []
+        for (ticket, waiting) in disconnectTransfers where waiting.ends.contains(token) {
+            var transfer = waiting
+            transfer.ends.removeAll { $0 == token }
+            switch reply {
+            case .end(.voided), .end(.leftEntry), .end(.nothing): break
+            case .end(.landClosed), .replierEnded, .join: transfer.cut = true
+            }
+            guard transfer.ends.isEmpty else {
+                disconnectTransfers[ticket] = transfer
+                continue
+            }
+            disconnectTransfers.removeValue(forKey: ticket)
+            done.append(DisconnectDone(key: transfer.key, session: transfer.session, player: transfer.player, cut: transfer.cut))
+            if transfer.cut, let player = transfer.player, sessions.sessionIDs(for: player).isEmpty {
+                if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+                turn.emit(.clearPlayerAfterDisconnect(transfer.session, player), for: .joinAnswers)
+            }
+        }
+        if !done.isEmpty { turn.owe(.disconnectsDone(done)) }
     }
 
     /// A disconnect admitted after the land's permanent end (plan D6): refused before any lane,

@@ -9,56 +9,63 @@ import Synchronization
 import Testing
 
 @StateNodeBuilder
-private struct MailPathState: StateNodeProtocol {
+struct MailPathState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
-private struct LandsOwn: Error {}
+struct LandsOwn: Error {}
 
 @Payload
-private struct PathEvent: ServerEventPayload { let n: Int }
+struct PathEvent: ServerEventPayload { let n: Int }
 
 @Payload
-private struct PathAction: ActionPayload {
+struct PathAction: ActionPayload {
     typealias Response = PathResponse
 }
 
 @Payload
-private struct PathResponse: ResponsePayload { let ok: Bool }
+struct PathResponse: ResponsePayload { let ok: Bool }
 
-/// Holds the resolvers of the lands whose row asks for it, OnLeave's or OnJoin's (`join <land>`).
-private enum LeaveGates {
+/// Holds the resolvers of the lands whose row asks for it, OnLeave's or OnJoin's (`join <land>`),
+/// of every session or of one (`<land> <session>`).
+enum LeaveGates {
     private static let gates = Mutex<[String: TestGate]>([:])
     static func set(_ gate: TestGate, _ landID: String) { gates.withLock { $0[landID] = gate } }
     static func pass(_ landID: String) async { await gates.withLock { $0[landID] }?.arrive() }
+    /// The resolver of `key` throws.
+    private static let failing = Mutex<Set<String>>([])
+    static func fail(_ key: String) { failing.withLock { _ = $0.insert(key) } }
+    static func check(_ key: String) throws { if failing.withLock({ $0.contains(key) }) { throw LandsOwn() } }
 }
 
 @PlainData
-private struct PathLoaded: ResolverOutput { let ok: Bool }
+struct PathLoaded: ResolverOutput { let ok: Bool }
 
-private struct PathJoinResolver: ContextResolver {
+struct PathJoinResolver: ContextResolver {
     typealias Output = PathLoaded
-    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("join \(ctx.landID)"); return PathLoaded(ok: true) }
+    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("join \(ctx.landID)"); await LeaveGates.pass("join \(ctx.landID) \(ctx.sessionID.rawValue)"); return PathLoaded(ok: true) }
 }
 
-private struct PathLeaveResolver: ContextResolver {
+struct PathLeaveResolver: ContextResolver {
     typealias Output = PathLoaded
-    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("\(ctx.landID)"); return PathLoaded(ok: true) }
+    static func resolve(ctx: ResolverContext) async throws -> PathLoaded { await LeaveGates.pass("\(ctx.landID)"); await LeaveGates.pass("\(ctx.landID) \(ctx.sessionID.rawValue)"); try LeaveGates.check("\(ctx.landID) \(ctx.sessionID.rawValue)"); return PathLoaded(ok: true) }
 }
 
-private struct MailPath {
+struct MailPath {
     let keeper: LandKeeper<MailPathState>
     let adapter: TransportAdapter
     let transport = RecordingTransport()
 
     /// `floods`: the players whose OnJoin sends more events than the join may hold, so that its
     /// flip waiter fails after the admission. `leaveGate` holds OnLeave's resolver.
+    let landID: String
+
     init(channel: MembershipChannel, refuses: (@Sendable () throws -> JoinDecision)? = nil, floods: Set<String> = [], leaveGate: TestGate? = nil,
-         joinGate: TestGate? = nil, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
-        let landID = "mail-path:\(UUID().uuidString)"
+         joinGate: TestGate? = nil, resolvesJoins: Bool = false, onJoin: (@Sendable (LandContext) -> Void)? = nil) async {
+        landID = "mail-path:\(UUID().uuidString)"
         if let leaveGate { LeaveGates.set(leaveGate, landID) }
         if let joinGate { LeaveGates.set(joinGate, "join \(landID)") }
-        keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, resolvesJoins: joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
+        keeper = LandKeeper(definition: Self.land(refuses: refuses, floods: floods, resolvesJoins: resolvesJoins || joinGate != nil, onJoin: onJoin), initialState: MailPathState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
         adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID, joinsThroughRouter: false, membershipChannel: channel) // keeper-entry: allow the row runs the adapter's own mail to a real keeper, which no harness call makes
         _ = await keeper.attachTransport(adapter)
         await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
@@ -93,11 +100,12 @@ private struct MailPath {
         }
     }
 
-    func join(_ player: String, session: String) async -> String {
+    func join(_ player: String, session: String, generation: UInt64? = nil) async -> String {
         do {
             let result = try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player, isVerified: true), clientID: ClientID("c-\(session)"),
-                sessionID: SessionID(session), authInfo: nil, joinResponse: testJoinResponseBuilder(landID: "mail-path"))
+                sessionID: SessionID(session), authInfo: nil, connectionGeneration: generation,
+                joinResponse: testJoinResponseBuilder(landID: "mail-path"))
             return result.map { "joined \($0.playerID.rawValue) \($0.sessionID.rawValue) slot \($0.playerSlot)" } ?? "nil"
         } catch {
             return "threw \(error)"
@@ -110,8 +118,8 @@ private struct MailPath {
     }
 
     /// The join's answer, or "never answered".
-    func joinBounded(_ player: String, session: String) async -> String {
-        guard case .finished(.success(let answer)) = await raceDeadline(.seconds(10), { await join(player, session: session) }) else { return "never answered" }
+    func joinBounded(_ player: String, session: String, generation: UInt64? = nil) async -> String {
+        guard case .finished(.success(let answer)) = await raceDeadline(.seconds(10), { await join(player, session: session, generation: generation) }) else { return "never answered" }
         return answer
     }
 
@@ -350,7 +358,7 @@ struct MailedJoinPathTests {
 enum LandEnding: CaseIterable, Sendable {
     case permanent, abandoned, failure
 
-    fileprivate func end(_ adapter: TransportAdapter) async {
+    func end(_ adapter: TransportAdapter) async {
         switch self {
         case .permanent: await adapter.endSessionTicketsForTeardown(permanent: true)
         case .abandoned: await adapter.endSessionTicketsForTeardown(permanent: false)
@@ -360,7 +368,7 @@ enum LandEnding: CaseIterable, Sendable {
     }
 }
 
-private extension TransportAdapter {
+extension TransportAdapter {
     #if DEBUG
     /// Mail posted from now on waits in the mailbox until an entry takes it, or `gate` opens.
     func holdMailboxWakes(_ gate: TestGate) { core.hooks.onEdgeWakeHoldForTesting = { { await gate.arrive() } } }

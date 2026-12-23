@@ -14,6 +14,8 @@ package enum AdapterFlows {
     /// A disconnect's chain (#546 B3-1c PR 4): its lanes, then `detach`, the commit and the last
     /// link; the keeper leave is owed work after it.
     package static let disconnect = "disconnect"
+    /// A mail-mode disconnect (#546 cut 1, A6): its session's lane, then `detach`.
+    package static let mailedDisconnect = "mailedDisconnect"
     /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
     /// the last link.
     package static let joinEnd = "joinEnd"
@@ -118,6 +120,7 @@ package final class AdapterFlowBehavior: Sendable {
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let flipTimeoutStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let mailedDisconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
     // Only the adapter writes. The ledger worker borrows the end marker by key without an actor hop.
     let joinStartHosts = Mutex<[UInt64: TransportAdapter.JoinStartHost]>([:])
@@ -146,21 +149,24 @@ package final class AdapterFlowBehavior: Sendable {
         disconnectStart = set.add(Self.disconnect(holds: holds))
         joinStartStart = set.add(Self.joinStart(transport: transport, holds: holds))
         flipTimeoutStart = set.add(Self.flipTimeout(holds: holds))
+        mailedDisconnectStart = set.add(Self.mailedDisconnect(holds: holds))
         definitions = set.definitions
         precondition(disconnectStart.index == Self.disconnectIndex
-                     && joinStartStart.index == Self.joinStartIndex && flipTimeoutStart.index == Self.flipTimeoutIndex,
+                     && joinStartStart.index == Self.joinStartIndex && flipTimeoutStart.index == Self.flipTimeoutIndex
+                     && mailedDisconnectStart.index == Self.mailedDisconnectIndex,
                      "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
     }
 
     private static let disconnectIndex = 1
     private static let joinStartIndex = 2
     static let flipTimeoutIndex = 3
+    private static let mailedDisconnectIndex = 4
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
     /// the stamp's tag can't drift from the definition begun.
     static func membershipStartIndex(for item: MembershipItem) -> Int {
-        if item.disconnect { return disconnectIndex }
+        if item.disconnect { return item.byMail ? mailedDisconnectIndex : disconnectIndex }
         if item.joinStart { return joinStartIndex }
         if item.flipTimeout { return flipTimeoutIndex }
         preconditionFailure("AdapterFlowBehavior: a membership item of no kind (\(item.session))")
@@ -170,6 +176,7 @@ package final class AdapterFlowBehavior: Sendable {
     func membershipStart(for item: MembershipItem) -> FlowStart<AdapterMachine, FlowCaller, MembershipItem> {
         switch Self.membershipStartIndex(for: item) {
         case Self.disconnectIndex: disconnectStart
+        case Self.mailedDisconnectIndex: mailedDisconnectStart
         case Self.joinStartIndex: joinStartStart
         default: flipTimeoutStart
         }
@@ -239,13 +246,8 @@ extension AdapterFlowBehavior {
     /// `.keeperLeave` (or `.endSessionKeys` without a player). No wait between the decision and its apply; the flow ends at commit.
     static func disconnect(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self), holds: holds)
-            .validate("detach", yields: MembershipItem.self, commits: .cancelContract) { model, gated -> FlowVerdict<Void> in
-                let item = gated.value
-                guard item.clientID != nil else { return .refuse(DisconnectIgnored.noClient) }
-                guard !model.sessions.isOlderConnection(item.session, generation: item.generation) else {
-                    return .refuse(DisconnectIgnored.olderConnection)
-                }
-                return .accept(())
+            .validate("detach", yields: MembershipItem.self, commits: .cancelContract) { model, gated in
+                model.validateDetach(gated.value)
             } apply: { model, gated, _ in
                 let (end, endingKeys) = model.detachApply(gated.value)
                 return FlowOwing(gated.value, owes: [end.facts.player != nil ? .keeperLeave(end) : .endSessionKeys(end)],
@@ -257,6 +259,27 @@ extension AdapterFlowBehavior {
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// A mail-mode disconnect's chain (#546 cut 1, A6): its session's lane, behind a start of the
+    /// session still in its ledger read, then `detach`, which decides as `disconnect`'s does and
+    /// posts the attempts' ends. It takes no `.membership` place, so another session's held
+    /// OnLeave doesn't delay it: the order of two leaves is the keeper's, by its mailbox.
+    static func mailedDisconnect(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        sessionLaneLinks(AdapterMachine.flow(AdapterFlows.mailedDisconnect, call: MembershipItem.self), holds: holds)
+            .validate("detach", yields: MembershipItem.self, commits: .cancelContract) { model, gated in
+                model.validateDetach(gated.value)
+            } apply: { model, gated, _ in
+                let (detach, endingKeys) = model.mailedDetachApply(gated.value)
+                return FlowOwing(gated.value, owes: [.mailedDetach(detach)], endingKeys: endingKeys)
+            }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (`_onDisconnectImpl`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session)
             .end()
     }
 
@@ -305,7 +328,7 @@ extension AdapterFlowBehavior {
     /// `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
     static let joinStartLaneWaitLink = 1
 
-    /// The lane links a disconnect begins with, the only item on `.membership`:
+    /// The lane links a calls-mode disconnect begins with, the only item on `.membership`:
     /// `lane` and `membership` (back to back in the begin's step, so both places are taken
     /// there), then `wait`.
     private static func laneLinks(
@@ -322,7 +345,7 @@ extension AdapterFlowBehavior {
         return queuedAndWait(laned)
     }
 
-    /// A join start's lane links (#546 B3-3d D1), and a flip timeout's: `lane`, then `wait`, with
+    /// A join start's lane links (#546 B3-3d D1), a flip timeout's and a mail-mode disconnect's: `lane`, then `wait`, with
     /// no `.membership` place.
     private static func sessionLaneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>, FlowNoSignals>,

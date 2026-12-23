@@ -34,6 +34,9 @@ package struct MembershipItem: FlowValue, Equatable {
     package var key: UInt64? = nil
     /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
     package var disconnect: Bool = false
+    /// A disconnect of a mail-mode land (#546 cut 1, A6): it takes its session's lane only, and its
+    /// `detach` posts the attempts' ends in place of a keeper leave.
+    package var byMail: Bool = false
     /// A flip timeout still routes to its flow if its ticket is missing. Validation refuses it.
     package var flipTimeout: Bool = false
     package var flipTicket: SessionTicket? = nil
@@ -152,6 +155,22 @@ package struct DisconnectTransfer: Sendable, Equatable {
     /// The leaving player, for the land's permanent end to clear (`endMembershipForLand`).
     package var player: PlayerID? = nil
     package var acked: Bool = false
+    /// Mail mode (#546 cut 1, A2): the ends whose replies it waits for, by token. It has no owed
+    /// entry to acknowledge and holds no lane.
+    package var ends: [UInt64] = []
+    /// One of them came back as the keeper's end, not as the leave's result.
+    package var cut: Bool = false
+}
+
+/// A mail-mode disconnect whose ends' replies all came: its caller's answer (#546 cut 1, A2).
+@PlainData
+package struct DisconnectDone: Sendable, Equatable {
+    package let key: UInt64?
+    package let session: SessionID
+    /// The player the session was bound to; nil when it wasn't joined.
+    package let player: PlayerID?
+    /// The keeper ended first: the leave has no result, and the caller is answered `.ended`.
+    package let cut: Bool
 }
 
 /// A lane's owner and its waiters, oldest first, by item ID.
@@ -299,11 +318,11 @@ extension AdapterMachine {
         landLane.queue.append(item.id)
     }
 
-    /// Whether `item` owns its lanes: its body may run. A disconnect has both lanes; a join's
-    /// start (#546 B3-3d D1) and a flip timeout have only their session's.
+    /// Whether `item` owns its lanes: its body may run. A calls-mode disconnect has both lanes; a
+    /// mail-mode one, a join's start (#546 B3-3d D1) and a flip timeout have only their session's.
     func ownsLanes(_ item: MembershipItem) -> Bool {
         guard sessionLanes[item.session]?.owner == .item(item.id) else { return false }
-        return !item.disconnect || landLane.owner == .item(item.id)
+        return !item.disconnect || item.byMail || landLane.owner == .item(item.id)
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
