@@ -951,12 +951,10 @@ extension KeeperModel {
         case let .attemptRequested(join, token):
             // Behind a detach, the reply table has answered it: it begins nothing.
             if !membership.attemptRepliesEnded {
-                var call = join.call
                 #if DEBUG
-                // The keeper's own join sent as mail for a test: with its harness marks and its intake.
-                if let own = behavior.flowReads?.facadeJoins.withLock({ $0.take(token) }) { call = own }
-                // An adapter's join carries values only; an attached harness still counts its arrival.
-                if call.harnessMarks == nil { call.harnessMarks = behavior.flowReads?.mailedJoinMarks?(call.sessionID) }
+                let call = behavior.mailedJoinCall(join, token: token)
+                #else
+                let call = join.call
                 #endif
                 joinFlowBegin(behavior, store, &turn, call, answers: .conversation(token: token))
             }
