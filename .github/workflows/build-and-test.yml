@@ -851,6 +851,14 @@ jobs:
         python3 -I scripts/check-prose-readers.py --self-test
         python3 -I scripts/check-prose-readers.py
 
+    # Each citation of a checked document (Notes/design/engine-contracts.md) still names a token
+    # that occurs once in its file (#1720): a source change that removes or duplicates a cited
+    # token fails here. A change to the document alone is prose; plan-index.yml checks it then.
+    - name: Citations
+      run: |
+        python3 -I scripts/check-citations.py --self-test
+        python3 -I scripts/check-citations.py
+
     # Every local reusable-workflow call grants what the called workflow's `permissions:` blocks
     # ask for (#1079): GitHub checks them all when the run starts, `if:` or not, and one asking
     # more fails the caller's whole run (startup_failure, no jobs), as the Nightly did (#1078).
