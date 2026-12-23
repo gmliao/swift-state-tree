@@ -41,7 +41,8 @@ struct MembershipChannelTests {
             landFactory: { id in Land(id.stringValue, using: ChannelState.self) { Rules {} } },
             initialStateFactory: { _ in ChannelState() }
         )
-        #expect(manager.membershipChannel == process, "a LandManager")
+        let managers = await manager.membershipChannel
+        #expect(managers == process, "a LandManager")
         let detached = await Task.detached { makeAdapter().membershipChannel }.value
         #expect(detached == process, "an adapter made in a detached task")
     }
