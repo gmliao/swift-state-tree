@@ -290,6 +290,30 @@ jobs:
         scripts/check-test-run.sh "$log" "Tests, per-player sync tables off"
       timeout-minutes: 40
 
+    # The transport and NIO suites once more with every land's membership by mail (#546 cut 1,
+    # 1c-3): SST_MEMBERSHIP_CHANNEL makes it the process's mode, a detached task's included, so a
+    # new suite is covered without opting in; a row that holds only by calls says so with
+    # `.callsOnly(reason)`. The pin row proves the mode reached the adapters, and the step fails
+    # when it didn't run or the run had no tests.
+    - name: Tests, membership by mail
+      id: membership_mail
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash
+      env:
+        SST_MEMBERSHIP_CHANNEL: "mail"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/membership-by-mail.log"
+        swift test --skip-build --filter 'SwiftStateTreeTransportTests\.|SwiftStateTreeNIOTests\.' 2>&1 | tee "$log" \
+          || { echo "::error title=Tests, membership by mail::the tests failed"; exit 1; }
+        pin="the process's mode (SST_MEMBERSHIP_CHANNEL) reaches a direct adapter"
+        if ! grep -qF "✔ Test \"$pin" "$log"; then
+          echo "::error title=Tests, membership by mail::the test \"$pin\" did not run"
+          exit 1
+        fi
+        scripts/check-test-run.sh "$log" "Tests, membership by mail"
+      timeout-minutes: 40
+
     # The wall-clock tests, each in a process of its own: beside the parallel suite, CPU-heavy
     # neighbours can starve them. The cadence smoke runs once (it runs both sync paths itself,
     # `inTurn: [true, false]`); the turn core's stop tests run their four paths (#1076) and the
