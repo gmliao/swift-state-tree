@@ -100,8 +100,10 @@ struct FailedLandJoinCloseTests {
         try #require(await close.waitForArrivals(1), "the land never failed")
         // The handler, and the flip's end if that brings the answer: a task of its own.
         _ = try await f.harness.reply(of: call, session: "s1")
+        // Before the failure's own close, which could hide a router that made none.
+        #expect(await f.client.waitUntilClosed(), "the router made no close")
+        await f.client.expectEvents(["close 4016"])
         close.open()
-        #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
         await f.client.expectEvents(["close 4016"])
         #expect(await f.adapter.joinHostTablesForTesting() == "")
@@ -128,12 +130,67 @@ struct FailedLandJoinCloseTests {
         if abandoned {
             await f.adapter.endSessionTicketsForTeardown(permanent: false)
             _ = try await f.harness.reply(of: call, session: "s1")
+            #expect(await f.client.waitUntilClosed(), "the router made no close")
+            await f.client.expectEvents(["close 4016"])
         }
         close.open()
         #expect(await f.client.waitUntilClosed(), "never closed")
         await f.ended()
         await f.client.expectEvents(["close 4016"])
-        #expect(await f.adapter.joinHostTablesForTesting() == "")
+        // Abandoned: the router unbound the session, so its disconnect doesn't reach the adapter, and the
+        // joining record goes with the adapter. Production abandons a land only at a host shutdown's
+        // deadline, right before the transports stop. Nobody waits for anything in either form.
+        let tables = await f.adapter.joinHostTablesForTesting()
+        #expect(tables == "" || (abandoned && tables == "joining 1"))
+    }
+
+    /// What ends the flip of an answered join, other than its land.
+    enum WaiterEnd: CaseIterable, Sendable {
+        case timeout, inboundOverflow
+
+        var answer: [String] {
+            switch self {
+            case .timeout: ["\(ErrorCode.joinDenied.rawValue): \(JoinTimeoutPhase.flip.message)", "close 1000"]
+            case .inboundOverflow: ["\(ErrorCode.joinInboundOverflow.rawValue): Too many frames were sent before the join completed", "close 1000"]
+            }
+        }
+    }
+
+    /// The land failed: its gate is closed, in the failing segment, and its notice is still on the way
+    /// (`landFirst`). Then the join's flip times out, or its client sends too much. The land's failure is
+    /// the answer. The other order is the control: the router has its answer already. Mutant: only a
+    /// waiter the teardown ends reads the gate; the client gets that error and close 1000.
+    @Test("a flip that times out or overflows after the land failed: one 4016; before it: its own answer",
+          arguments: WaiterEnd.allCases.flatMap { [($0, true), ($0, false)] }, [MembershipChannel.calls, .mail])
+    func waiterEndsAroundTheFailure(order: (end: WaiterEnd, landFirst: Bool), channel: MembershipChannel) async throws {
+        let (end, landFirst) = order
+        let f = try await Fixture(channel)
+        let close = TestGate()
+        defer { close.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        await f.adapter.setDeferredInboundLimitForTesting(count: 1, bytes: 1 << 20)
+        let call = try await f.join()
+        try #require(await withinHangBound { await call.value })
+        await f.client.expectEvents([], "control: the join flipped")
+        let failure = LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase))
+        if landFirst { f.adapter.closeOutputs(for: failure) }
+        switch end {
+        case .timeout:
+            let fire = try #require(await f.adapter.flipTimeoutForTesting(SessionID("s1")), "control: no waiter")
+            #expect(await withinHangBound { await fire() })
+        case .inboundOverflow:
+            for _ in 0 ..< 2 { try await f.harness.send(Data("[]".utf8), from: "s1") }
+        }
+        _ = try await f.harness.reply(of: call, session: "s1")
+        #expect(await f.client.waitUntilClosed(), "never closed")
+        let expected = landFirst ? ["close 4016"] : end.answer
+        await f.client.expectEvents(expected)
+        await f.container.keeper.failLandForTesting(failure)
+        try #require(await close.waitForArrivals(1), "the land never failed")
+        close.open()
+        await f.ended()
+        await f.client.expectEvents(expected, "the failure's own close added something")
     }
 
     /// The join was answered, its flip held, when a final frame closed the session; the writer still has
