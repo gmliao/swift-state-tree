@@ -66,7 +66,8 @@ struct MailedEndsTests {
         defer { gate.open() }
         let ended = Task { await f.disconnectBounded("s1") }
         try #require(await gate.waitForArrivals(1))
-        await AdapterTestPort(adapter: f.adapter).waitForLeaveWorkDone()
+        // Decided, not answered: its E's OnLeave is held.
+        await AdapterTestPort(adapter: f.adapter).waitForDisconnectsDecided(1)
         #expect(await !f.adapter.isJoined(sessionID: SessionID("s1")))
         #expect(await f.adapter.openDisconnects == 1, "the caller was answered before the leave's result")
         #expect(await f.adapter.sessionsRead { $0.playerSlot(for: PlayerID("p1")) } != nil, "the player was cleared before the leave's result")
@@ -151,7 +152,7 @@ struct MailedEndsTests {
         wake.open()
         #expect(await second.value == "nil", "the refused join is answered after its own end")
         try #require(await leave.waitForArrivals(1))
-        await port.waitForLeaveWorkDone()
+        await port.waitForDisconnectsDecided(1)
         #expect(await f.adapter.openDisconnects == 1, "answered with the member's leave still running")
         leave.open()
         #expect(await ended.value == "ran")
