@@ -126,7 +126,10 @@ private func fireAndReadPruningStep(
     #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
     core.sendNoted(.destroyTimerFired)
     try #require(core.store.withSide { $0.destroyFiringIgnored })
-    // Step only the tick so no queued input can request teardown before the snapshot.
+    // Step only the tick so no queued input can request teardown before the snapshot. Inside an
+    // entry of its own, whose end hands off what the step owed: a mailed join's reply.
+    core.beginEntry()
+    defer { core.endEntryIfOpen() }
     core.core.step(.tickDue(), caller: nil)
     let result = (keeper.failure?.detail, core.core.read { $0.drainRequested })
     core.runSegment()
