@@ -354,6 +354,7 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
                 guard let waiter = joinWaiters[session], waiter.ticket == ticket, waiter.result == nil else { continue }
                 inTurnJoinFailures[.timeout, default: 0] += 1
                 timedOut = true
+                noteLandFailureClose(of: waiter, session)
                 waiter.settle(.failure(.timeout))
             case let .finalClose(session, generation, frame, spec):
                 let kind = spec.kind, close = spec.close
@@ -2559,12 +2560,16 @@ package actor TransportAdapter: TransportDelegate, DomainMember {
             joiningHosts.removeValue(forKey: sessionID)
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return nil }
-        // Before it resolves: its router reads the close at once (#1775).
-        if reason == .landClosed {
-            noteLandFailureClose(waiter.attemptEnd, closed: isEnded(sessionID) || joinAttempt(of: sessionID)?.closed == true)
-        }
+        noteLandFailureClose(of: waiter, sessionID)
         inTurnJoinFailures[reason, default: 0] += 1
         return waiter
+    }
+
+    /// A flip's waiter is about to fail, for any reason but a supersede, a host's removal or a
+    /// disconnect, which end the session themselves. Once the land has failed, its close is the answer
+    /// whatever ended the waiter (#1775). Before the waiter resolves: its router reads the close at once.
+    private func noteLandFailureClose(of waiter: JoinWaiter, _ sessionID: SessionID) {
+        noteLandFailureClose(waiter.attemptEnd, closed: isEnded(sessionID) || joinAttempt(of: sessionID)?.closed == true)
     }
 
     /// An admitted join, not flipped, ends with its land: if the land failed, its answer is the

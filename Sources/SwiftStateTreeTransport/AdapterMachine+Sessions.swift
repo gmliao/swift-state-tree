@@ -379,7 +379,7 @@ extension AdapterSessions {
             }
             flipped[attempt.startKey] = AttemptSuccess(entry: generation, player: attempt.requestedPlayer, slot: slot, requestSync: false)
         }
-        return AttemptCommands(effects: attempts.landEnded(flipped: flipped, failedAdmissions: failedAdmissions), failedFlips: failedFlips)
+        return AttemptCommands(effects: attempts.landEnded(flipped: flipped, failedAdmissions: failed ? failedAdmissions : nil), failedFlips: failedFlips)
     }
 
     /// The keeper's reply to one of a mail-mode attempt's messages (A3, A4): the ledger decides
