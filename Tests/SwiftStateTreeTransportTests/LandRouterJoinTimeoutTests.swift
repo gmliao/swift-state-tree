@@ -851,7 +851,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await admission.waitForArrivals(1))
         admission.open()
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the join never reached the frozen keeper")
-        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen) // order: the timer's own hold below, not this settle
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // The check has acted once it left the join to its handler (the count only says it began).
@@ -868,7 +868,7 @@ struct LandRouterJoinTimeoutTests {
         // when the row reads it empty.
         let executors = await h.fixture.settleExecutors()
         #expect(executors.isSettled, "\(executors)")
-        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen) // order: settleExecutors above waited for what a frame needs
         #expect(await connection.frames.isEmpty, "the client was answered while the land was frozen")
         #expect(!(await connection.closed), "the session was closed while the land was frozen")
         #expect(await keeper.playerCount() == 0, "the voided join inserted its player")
