@@ -227,8 +227,8 @@ struct MailedJoinPathTests {
     }
 
     /// With events merged into the state frame, a failed join's targeted events are in two places:
-    /// held for its flip, and still pending. Both are dropped with it, and counted. Mutant: the undo
-    /// counts the held ones only.
+    /// held for its flip, and still pending. Both are dropped with it, and counted. Through a join's
+    /// own overflow every event is held or dropped by then; `pendingEventsAreCounted` has a pending one.
     @Test("4a: the events a failed join drops are counted as by calls, held and pending", arguments: [
         TransportEncodingConfig.json, TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack),
     ])
@@ -243,6 +243,22 @@ struct MailedJoinPathTests {
         }
         #expect(dropped[.mail] == dropped[.calls])
         #expect(dropped[.mail] == 6, "\(dropped)")
+    }
+
+    /// The hand-off of an undone admission with an event still pending for its session. Driven by hand:
+    /// the overflow that fails a join takes every pending event with it, so no path leaves one here.
+    /// Mutant: the undo counts the held ones only.
+    @Test("an undone admission counts the events still pending for it")
+    func pendingEventsAreCounted() async throws {
+        let f = await MailPath(channel: .mail, encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        #expect(await f.joinBounded("p1", session: "s1").hasPrefix("joined"))
+        await f.adapter.sendEvent(AnyServerEvent(PathEvent(n: 1)), to: .session(SessionID("s1")))
+        let before = await f.adapter.eventsDroppedForJoiningSessions
+        let facts = await f.adapter.sessionsRead { $0.membershipFacts(SessionID("s1")) }
+        await f.adapter.runOwed([.attempts(AttemptCommands(), undone: UndoneAdmission(session: SessionID("s1"), startKey: 1, undo: .unbind, facts: facts, inboundDropped: 0))])
+        #expect(await f.adapter.eventsDroppedForJoiningSessions == before + 1)
+        await f.keeper.forceShutdown()
     }
 
     /// Cell 2: the session is superseded between its admission and its answer, here from its own
@@ -303,7 +319,7 @@ struct MailedJoinPathTests {
     /// The join is admitted, and its reply waits in the adapter's mailbox when the land ends. The
     /// teardown's entry takes the mailbox first, the failure's too, so the reply steps before the land's end: a flipped
     /// join is answered its success. One whose waiter failed is undone and waits for its end's
-    /// reply, so the land's end answers it. Neither leaves its admission behind.
+    /// reply; a land that didn't fail gives it the answer that was decided, a failed one its own. Neither leaves its admission behind.
     @Test("a join whose reply waits in the mailbox when the land ends is answered once and leaves nothing", arguments: LandEnding.allCases, [true, false])
     func replyWaitsAtTheLandsEnd(ending: LandEnding, flips: Bool) async throws {
         let wake = TestGate()
@@ -315,7 +331,7 @@ struct MailedJoinPathTests {
         #expect(await f.leftovers == "attempts 1, joining \(flips ? 0 : 1), records [\"open\"]", "control: the reply has stepped")
         await ending.end(f.adapter)
         wake.open()
-        #expect(await answer.value.hasPrefix(flips ? "joined p1 s1" : "threw landShuttingDown"))
+        #expect(await answer.value.hasPrefix(flips ? "joined p1 s1" : ending == .failure ? "threw landShuttingDown" : "threw eventOverflow"))
         #expect(await f.leftovers == "attempts 0, joining 0, records []")
         // A flipped join's resolved waiter stays for `awaitJoined`, as by calls (j1).
         #expect(await f.adapter.joinHostTablesForTesting() == (flips ? "waiters 1" : ""))
@@ -505,6 +521,55 @@ struct MailedJoinPathTests {
         }
         #expect(wires[.mail] == wires[.calls])
         #expect(wires[.mail]?.contains(ErrorCode.joinEventOverflow.rawValue) == true, "\(wires)")
+    }
+
+    /// The join overflowed and its answer is decided; the entry's OnLeave is held, so the answer waits
+    /// for the leave. Then a host abandons the land: the decided answer. Or the land fails: 4016 alone.
+    /// By calls that answer waits for a leave which the failed land ends only after its closes, so the
+    /// close comes first; by mail the land's end answers at once, here before the failure's own close.
+    /// Mutant: the land's end answers "retry", and nobody closes the connection.
+    @Test("4a, routed: an overflow decided before the land ends: its error and its close; a failed land's 4016", arguments: [MembershipChannel.calls, .mail], [false, true])
+    func decidedOverflowSurvivesTheLandsEnd(channel: MembershipChannel, fails: Bool) async throws {
+        let gate = TestGate()
+        defer { gate.open() }
+        let harness = try await MembershipChannel.$testDefault.withValue(channel) {
+            try await RoutedLandHarness<MailPathState>(landType: "mail-path", definition: { _ in MailPath.land(floods: ["s1"]) }, initialState: { _ in MailPathState() })
+        }
+        let instance = "overflow-\(channel)-\(UUID().uuidString)"
+        LeaveGates.set(gate, "\(LandID(landType: "mail-path", instanceId: instance))")
+        let container = try await harness.land(instance: instance)
+        #expect(container.transportAdapter.membershipChannel == channel)
+        await container.transportAdapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let client = ClientEventLog()
+        await harness.connect("s1", connection: client)
+        let join = try await harness.begin(join: "p1", session: "s1", instance: instance, connect: false)
+        try #require(await gate.waitForArrivals(1), "the refused join's entry never left")
+        let before = await client.events
+        #expect(before == [], "control: the join was answered before its leave ended")
+        let close = TestGate()
+        defer { close.open() }
+        if fails {
+            await container.transportAdapter.installHolds(HoldRegistry.at(.landFailureClose) { await close.arrive() })
+            await container.keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
+            try #require(await close.waitForArrivals(1), "the land never failed")
+            if channel == .mail {
+                #expect(await withinHangBound { await join.value }, "the land's end didn't answer the join")
+                #expect(await client.waitUntilClosed(), "the router made no close")
+                let received = await client.events
+                #expect(received == ["close 4016"])
+            }
+            close.open()
+        } else {
+            await container.transportAdapter.endSessionTicketsForTeardown(permanent: false)
+        }
+        gate.open()
+        #expect(await withinHangBound { await join.value }, "the join was never answered")
+        #expect(await client.waitUntilClosed(), "never closed")
+        await container.transportAdapter.waitForOutboundIdleForTesting()
+        let events = await client.events
+        #expect(events == (fails ? ["close 4016"] : ["\(ErrorCode.joinEventOverflow.rawValue): Too many events were held for the joining session", "close 1000"]))
+        #expect(await container.transportAdapter.joinHostTablesForTesting() == "")
+        await container.keeper.forceShutdown()
     }
 }
 

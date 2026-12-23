@@ -389,6 +389,7 @@ struct WebSocketSessionHandlerInboundBacklogTests {
         // Hold the loop; queue the removal, then let the backlog drain: its resume queues after
         // the removal.
         let gate = DispatchSemaphore(value: 0)
+        // blocking-wait: own thread (the NIO test event loop's queue)
         f.loop.execute { gate.wait() }
         let removed = f.loop.makePromise(of: Void.self)
         f.channel.pipeline.removeHandler(f.handler, promise: removed)
@@ -413,9 +414,11 @@ struct WebSocketSessionHandlerInboundBacklogTests {
         // the same read cycle), then the drain's resume hop.
         let blocker = DispatchSemaphore(value: 0)
         let refillGate = DispatchSemaphore(value: 0)
+        // blocking-wait: own thread (the NIO test event loop's queue)
         f.loop.execute { blocker.wait() }
         let channel = f.channel
         f.loop.execute {
+            // blocking-wait: own thread (the NIO test event loop's queue)
             refillGate.wait()
             for text in messages(6, size: 2) {
                 channel.pipeline.fireChannelRead(WebSocketFrame.client(fin: true, opcode: .text, data: ByteBuffer(string: text)))

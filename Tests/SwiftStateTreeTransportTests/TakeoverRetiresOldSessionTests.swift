@@ -754,7 +754,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await withinHangBound { _ = await flip.result }, "a caller of awaitJoined never returned")
         #expect(await !adapter.joinEndStateForTesting(id).waiter)
         // The close was the join's answer: the router reads this mark and sends nothing more.
-        #expect(attemptEnd.isAnsweredByClose, "a join ended by its session's close wasn't marked as answered by it")
+        #expect(attemptEnd.closeAnswer == .made, "a join ended by its session's close wasn't marked as answered by it")
         #expect(await adapter.joinEndStateForTesting(id).ended)
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
         // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.

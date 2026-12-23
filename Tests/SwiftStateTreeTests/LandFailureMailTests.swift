@@ -56,21 +56,39 @@ struct FailureMailBlockingAction: ActionPayload {
 }
 
 /// Holds the action's synchronous handler inside the keeper's step: it says it entered, then
-/// blocks its thread until the test releases it. One per row: a release left over from an
-/// earlier row would let the next row's handler through. A post from the test's thread then lands while
-/// the step runs.
+/// blocks its thread until `whileHeld`'s thread releases it. One per row: a release left over
+/// from an earlier row would let the next row's handler through.
+///
+/// The post and the release come from a Foundation Thread the row starts, never from pool work:
+/// the handler blocks a cooperative-pool thread, and with one pool thread
+/// (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`) an async test body could not run until it returned
+/// (#1721). Both waits are bounded, and a bound that is hit fails the row (`timedOut`).
 final class FailureMailStepHold: @unchecked Sendable {
     let entered = EventLog()
+    private let reached = DispatchSemaphore(value: 0)
     private let release = DispatchSemaphore(value: 0)
-    /// Bounded: a release that never comes lets the thread go after the hang bound, so the row
-    /// can't hold a cooperative thread forever; it then fails on its expectations. Assumes the
-    /// cooperative pool has a second thread for the test's post and release: on a one-core
-    /// runner the row times out at the bound instead of hanging.
     func block() {
         entered.append("entered")
+        reached.signal()
+        // blocking-wait: own thread (released by `whileHeld`'s Foundation Thread)
         if release.wait(timeout: .now() + .seconds(60)) == .timedOut { entered.append("timed out") }
     }
     func open() { release.signal() }
+    /// Starts a Foundation Thread that waits until the handler is held, runs `body` there (while
+    /// the step runs), then releases the handler.
+    func whileHeld(_ body: @escaping @Sendable () -> Void) {
+        Thread { [self] in
+            // blocking-wait: own thread (this Thread)
+            guard reached.wait(timeout: .now() + .seconds(60)) == .success else {
+                entered.append("never held")
+                return
+            }
+            body()
+            release.signal()
+        }.start()
+    }
+    /// Whether a bound was hit: the handler's or the thread's.
+    var timedOut: Bool { entered.events.contains { $0 == "timed out" || $0 == "never held" } }
 }
 
 private let mailFailure = LandFailure(kind: .syncPlan, detail: "f5-0", position: LandFailurePosition(stage: .syncPhase))
@@ -138,16 +156,12 @@ struct LandFailureMailTests {
         let port = CoreDiffTraceTransport(trace)
         await keeper.setTransport(port)
         port.armReportReentry(keeper)
-        let entries = hold.entered.events.count
+        hold.whileHeld { keeper.notePendingFailure(mailFailure) }
         let join = Task {
             try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the join whose batch is held
         }
-        guard await hold.entered.waitFor({ $0.count > entries }) else {
-            Issue.record("the join's OnJoin never ran"); return
-        }
-        keeper.notePendingFailure(mailFailure)
-        hold.open()
         _ = await join.result
+        #expect(!hold.timedOut, "a hold's bound ran out: \(hold.entered.events)")
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the land never failed")
         #expect(trace.all.contains("re-enter submitSyncStream from the report"), "the join report didn't re-enter: \(trace.all)")
         #expect(keeper.failure?.detail == mailFailure.detail, "the sentinel's cause won over the posted failure: \(String(describing: keeper.failure))")
@@ -234,7 +248,10 @@ struct LandFailureMailTests {
         }
         let keeper = LandKeeper(definition: definition, initialState: FailureMailState()) // keeper-entry: allow the step must be held inside its synchronous handler, which the harness has no seam for
         try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the sender of the held action
-        let entries = hold.entered.events.count
+        // The step is blocked in the handler: the thread's post lands while it runs. A note alone,
+        // as `closeAndNoteOutsideTurn`'s synchronous half posts before its submit: without the
+        // step's own take the note waits for a later step, and none comes here.
+        hold.whileHeld { keeper.notePendingFailure(mailFailure) }
         let envelope = ActionEnvelope(
             typeIdentifier: String(describing: FailureMailBlockingAction.self),
             payload: AnyCodable(FailureMailBlockingAction(value: 1))
@@ -242,16 +259,8 @@ struct LandFailureMailTests {
         let action = Task {
             try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the action whose step is held
         }
-        guard await hold.entered.waitFor({ $0.count > entries }) else {
-            Issue.record("the action's handler never ran"); return
-        }
-        // The step is blocked in the handler: this post lands while it runs. A note alone, as
-        // `closeAndNoteOutsideTurn`'s synchronous half posts before its submit: without the
-        // step's own take the note waits for a later step, and none comes here.
-        keeper.notePendingFailure(mailFailure)
-        hold.open()
         _ = await action.result
-        #expect(!hold.entered.events.contains("timed out"), "the handler's hold ran out before the release")
+        #expect(!hold.timedOut, "a hold's bound ran out: \(hold.entered.events)")
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the posted failure never failed the land")
         let failure = keeper.failure
         #expect(failure?.detail == mailFailure.detail, "\(String(describing: failure))")

@@ -178,7 +178,7 @@ struct KeeperJoinLandEndAnswers: Sendable {
         if let place, place.phase == .pendingInputTurn, inputTurnLinks.contains(place.link) {
             // The join's input waits in the pending inputs when the land ends. Dropped as the
             // land closes, main fails the waiter `LandInputRejection.landClosed` on any land
-            // (`dropPendingInputs`, LandKeeper.swift:5858-5866; case 12's ruling). On a failed
+            // (LandKeeper.swift's `dropPendingInputs`; case 12's ruling). On a failed
             // land the answer is by cause (case 3's ruling on #1278): tickless `landClosed`,
             // tick `landShuttingDown`.
             if !failed || isTickless { return LandInputRejection.landClosed }

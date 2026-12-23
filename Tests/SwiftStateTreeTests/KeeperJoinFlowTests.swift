@@ -1440,6 +1440,7 @@ struct KeeperVoidWakeRowsTests {
         let aInside = OneShot(), beforeLock = Countdown(2)
         credits.holdsForTesting.claimInsideBeforePost = { _ in
             guard aInside.fire() else { return }
+            // blocking-wait: own thread (a one-shot hold on the row's Thread)
             aHeld.signal(); aRelease.wait()
         }
         credits.holdsForTesting.claimBeforeLock = { _ in
@@ -1481,10 +1482,12 @@ struct KeeperVoidWakeRowsTests {
         let claimInside = OneShot(), retireInside = OneShot(), claimLock = OneShot(), retireLock = OneShot()
         credits.holdsForTesting.claimInsideBeforePost = { _ in
             guard claimFirst, claimInside.fire() else { return }
+            // blocking-wait: own thread (a one-shot hold on the row's Thread)
             firstHeld.signal(); firstRelease.wait()
         }
         credits.holdsForTesting.retireInsideLock = {
             guard !claimFirst, retireInside.fire() else { return }
+            // blocking-wait: own thread (a one-shot hold on the row's Thread)
             firstHeld.signal(); firstRelease.wait()
         }
         credits.holdsForTesting.claimBeforeLock = { _ in
@@ -1547,11 +1550,19 @@ struct KeeperVoidWakeRowsTests {
             let rig = try await VoidRig(tick: tick, players: 1)
             defer { rig.open() }
             let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-            rig.credits.holdsForTesting.voidSetterAfterUnlock = { held.signal(); release.wait() }
+            // One-shot, so only the test's setter Thread below can reach the hold: a post from the
+            // keeper's own executor passes (#1721).
+            let setterOnce = OneShot()
+            rig.credits.holdsForTesting.voidSetterAfterUnlock = {
+                guard setterOnce.fire() else { return }
+                // blocking-wait: own thread (a one-shot hold on the row's setter Thread)
+                held.signal(); release.wait()
+            }
             // The test setter, on a dedicated thread (it blocks there, so not a cooperative-pool
             // task, and not a task's cancel, whose handler runs under that task's status lock).
             let credits = rig.credits
             Thread { _ = credits.postVoid() }.start()
+            // blocking-wait: own thread (this Thread; the row awaits it)
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in Thread { held.wait(); c.resume() }.start() }
             rig.open()
             let task = rig.tasks[0]
@@ -1709,6 +1720,7 @@ private final class Countdown: @unchecked Sendable {
 
 /// Waits for `semaphore` on a dedicated thread, so no cooperative-pool thread blocks.
 private func waitOnThread(_ semaphore: DispatchSemaphore) async {
+    // blocking-wait: own thread (this Thread; the caller awaits it)
     await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in Thread { semaphore.wait(); c.resume() }.start() }
 }
 

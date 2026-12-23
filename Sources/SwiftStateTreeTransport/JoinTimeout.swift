@@ -182,6 +182,17 @@ package enum JoinExpiryDecision: Sendable, Equatable {
     case leftToHandler(ensureWake: Bool)
 }
 
+/// A close as a join's answer: who makes it.
+enum JoinCloseAnswer: Sendable, Equatable {
+    /// The server closed the connection already (a final frame, a lag close, the writer's ceiling, a
+    /// takeover): the router adds nothing.
+    case made
+    /// The router closes the connection, with this close: the land failed after it had admitted the
+    /// join (#1775). The land's own closes may miss the session, which the router unbinds when it
+    /// answers. Where they don't, they carry the same code, and the later one finds no connection.
+    case owed(SessionClose)
+}
+
 package final class JoinAttemptEnd: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
@@ -269,13 +280,12 @@ package final class JoinAttemptEnd: @unchecked Sendable {
     var membershipItemKey: UInt64? { lock.withLock { itemKey } }
     func recordMembershipItemKey(_ key: UInt64) { lock.withLock { if itemKey == nil { itemKey = key } } }
 
-    /// The admission was undone because its connection was closed by the server (a final frame,
-    /// the land's failure, a lag close, the writer's ceiling) with no failure to report
-    /// (#1097, I1): that close was the join's answer. The router reads it when the admission
-    /// returns no result, and then sends nothing and counts nothing.
-    private var answeredByClose = false
-    var isAnsweredByClose: Bool { lock.withLock { answeredByClose } }
-    func markAnsweredByClose() { lock.withLock { answeredByClose = true } }
+    /// The close that answers this join instead of a frame (#1097, I1; #1775), set by the adapter
+    /// before it resumes the join's caller or resolves its flip; the first one stays. The router
+    /// reads it before it answers anything but a success, and then sends nothing and counts nothing.
+    private var close: JoinCloseAnswer?
+    var closeAnswer: JoinCloseAnswer? { lock.withLock { close } }
+    func noteClose(_ answer: JoinCloseAnswer) { lock.withLock { if close == nil { close = answer } } }
 
     /// How the in-turn join's flip ended (#546 B3-3c): set once, by the adapter's flip waiter
     /// when it resolves, in the segment that resolves it.
