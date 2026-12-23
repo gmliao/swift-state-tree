@@ -132,7 +132,7 @@ struct MailedJoinInitializationWaiterTests {
         }
         let transport = RecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: HostedInitFailureState()) // keeper-entry: allow the keeper's initialization is held before any join, and the adapter is a mail one whatever the process runs
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "mailed-init-waiter", membershipChannel: .mail) // keeper-entry: allow join-budget a mail adapter whatever the process runs (the harness takes the channel from the process); the row's one join is answered when the initialization ends, long before a budget
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "mailed-init-waiter", joinsThroughRouter: false, membershipChannel: .mail) // keeper-entry: allow join-budget a mail adapter whatever the process runs (the harness takes the channel from the process); the row's one join is answered when the initialization ends, long before a budget
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         #expect(await HostedInitHeldForMailResolver.gate.waitForArrivals(1), "OnInitialize's resolver never ran")

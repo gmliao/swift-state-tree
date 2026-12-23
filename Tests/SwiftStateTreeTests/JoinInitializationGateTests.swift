@@ -241,7 +241,9 @@ struct JoinInitializationGateTests {
         try await Self.parkMailed("p2", "c2", token: 2, replies: replies, on: core, behind: 1)
         let called = try await Self.park("p3", "c3", on: core, behind: 2)
         let plain = Task { await keeper.awaitInitialization(); return "initialized" }
-        let waiting = await raceDeadline(.seconds(10), { await core.waitForWaitCountForTesting(.initialization, atLeast: 1, within: .seconds(10)) })
+        // The two mailed joins count as initialization waiters (C7 of the 1c-3 grouping) and the
+        // called one doesn't: the third is the plain caller (Review on #1797).
+        let waiting = await raceDeadline(.seconds(10), { await core.waitForWaitCountForTesting(.initialization, atLeast: 3, within: .seconds(10)) })
         guard case .finished = waiting else { Issue.record("the plain caller never waited"); return }
         #expect(replies.events == ["1 accepted", "2 accepted"])
 
